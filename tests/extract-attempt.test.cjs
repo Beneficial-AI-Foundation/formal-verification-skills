@@ -57,12 +57,19 @@ function attempted(ws, fields, extraEnv) {
   return { out, recorded };
 }
 
-const step = (ws, out, name) => engine(ws, ['run', '--out', out, '--step', name]);
+const step = (ws, out, name, extraEnv) => engine(ws, ['run', '--out', out, '--step', name], extraEnv);
+
+const editAttempt = (out, edit) => {
+  const file = path.join(out, 'attempt.json');
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  edit(record);
+  fs.writeFileSync(file, JSON.stringify(record, null, 2));
+};
 
 function complete(ws, fields, extraEnv) {
   const { out, recorded } = attempted(ws, fields, extraEnv);
   assert.equal(recorded.status, 0, recorded.stdout);
-  for (const name of ['charon', 'aeneas', 'publish']) assert.equal(step(ws, out, name).status, 0, name);
+  for (const name of ['charon', 'aeneas', 'publish']) assert.equal(step(ws, out, name, extraEnv).status, 0, name);
   return out;
 }
 
@@ -149,31 +156,98 @@ describe('extraction attempt: configuration contract and privacy', () => {
     }
   });
 
-  it('never passes, records or logs secret environment values, and leaves the attempt unsupported', () => {
+  it('never passes, records or logs secret environment values, and arbitrary caller variables do not make the attempt unsupported', () => {
     const ws = workspace();
-    const out = complete(ws, {}, { CARGO_REGISTRY_TOKEN: SECRET, CARGO_REGISTRIES_PRIVATE_TOKEN: SECRET });
+    const out = complete(ws, {}, { CARGO_REGISTRY_TOKEN: SECRET, CARGO_REGISTRIES_PRIVATE_TOKEN: SECRET, RUSTFLAGS: '-C opt-level=3', SOME_UNKNOWN_SETTING: 'x', RUSTUP_TOOLCHAIN: 'stable' });
     const attempt = JSON.parse(fs.readFileSync(path.join(out, 'attempt.json'), 'utf8'));
-    assert.equal(attempt.supported, false);
-    assert.deepEqual(attempt.residuals.map((r) => r.name), ['CARGO_REGISTRIES_PRIVATE_TOKEN', 'CARGO_REGISTRY_TOKEN']);
+    assert.equal(attempt.supported, true);
+    assert.deepEqual(attempt.residuals, []);
     assert.ok(!everyFileText(out).includes(SECRET), 'no record or log under OUT holds the value');
-    assert.ok(!fs.readFileSync(path.join(ws.release, 'seen-charon.json'), 'utf8').includes(SECRET), 'Charon never saw it');
-    assert.ok(!fs.readFileSync(path.join(ws.release, 'seen-aeneas.json'), 'utf8').includes(SECRET), 'Aeneas never saw it');
+    for (const tool of ['charon', 'aeneas']) {
+      const seen = JSON.parse(fs.readFileSync(path.join(ws.release, `seen-${tool}.json`), 'utf8')).env;
+      assert.ok(!JSON.stringify(seen).includes(SECRET), `${tool} never saw it`);
+      for (const name of ['RUSTFLAGS', 'SOME_UNKNOWN_SETTING']) assert.equal(seen[name], undefined, `${tool} did not see ${name}`);
+      assert.equal(seen.RUSTUP_TOOLCHAIN, 'nightly-2026-09-17', `${tool} runs under the pinned toolchain`);
+    }
+    assert.equal(engine(ws, ['attempt-status', '--out', out]).result.run.supported, true);
   });
 
-  it('keeps a removed influential setting unsupported even though the tools succeed', () => {
+  it('forwards a numeric CARGO_BUILD_JOBS to the tools at spawn only, outside the recorded environment and configuration', () => {
     const ws = workspace();
-    const out = complete(ws, {}, { RUSTFLAGS: '-C opt-level=3' });
-    const status = engine(ws, ['attempt-status', '--out', out]);
-    assert.equal(status.status, 0);
-    assert.equal(status.result.run.supported, false);
-    assert.deepEqual(status.result.run.residuals, [{ name: 'RUSTFLAGS', class: 'influential' }]);
+    const plain = complete(ws);
+    const out = complete(ws, {}, { CARGO_BUILD_JOBS: '2' });
+    const attempt = JSON.parse(fs.readFileSync(path.join(out, 'attempt.json'), 'utf8'));
+    assert.equal(attempt.supported, true);
+    assert.deepEqual(Object.keys(attempt.env).sort(), ['CARGO_HOME', 'HOME', 'PATH', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN'], 'not part of the recorded environment');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ws.release, 'seen-aeneas.json'), 'utf8')).env.CARGO_BUILD_JOBS, '2');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(plain, 'attempt.json'), 'utf8')).configSha256, attempt.configSha256, 'the configuration hash is the same with and without it');
+    // The replay shell has no CARGO_BUILD_JOBS: the recorded attempt is read as it was.
+    assert.equal(engine(ws, ['attempt-status', '--out', out]).status, 0);
   });
 
-  it('reports an unknown variable by name and a different toolchain override as influential', () => {
+  it('forwards CARGO_BUILD_JOBS to Charon, and still reads an attempt recorded without it', () => {
     const ws = workspace();
-    const { recorded } = attempted(ws, {}, { SOME_UNKNOWN_SETTING: 'x', RUSTUP_TOOLCHAIN: 'stable' });
-    assert.deepEqual(recorded.result.attempt.residuals, [{ name: 'RUSTUP_TOOLCHAIN', class: 'influential' }, { name: 'SOME_UNKNOWN_SETTING', class: 'unknown' }]);
-    assert.equal(recorded.result.attempt.supported, false);
+    const { out, recorded } = attempted(ws);
+    assert.equal(recorded.status, 0, recorded.stdout);
+    const charon = engine(ws, ['run', '--out', out, '--step', 'charon'], { CARGO_BUILD_JOBS: '16' });
+    assert.equal(charon.status, 0, charon.stdout);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ws.release, 'seen-charon.json'), 'utf8')).env.CARGO_BUILD_JOBS, '16');
+    for (const name of ['aeneas', 'publish']) assert.equal(step(ws, out, name).status, 0, name);
+  });
+
+  it('refuses a CARGO_BUILD_JOBS that is not a number from 1 to 999, without echoing it and before anything is spawned or recorded', () => {
+    for (const value of ['abc', '0', '-1', '2.5', '1000', '08', '', '2; touch x', '$(id)']) {
+      const ws = workspace();
+      const { out, recorded } = attempted(ws, {}, { CARGO_BUILD_JOBS: value });
+      assert.equal(recorded.status, 5, JSON.stringify(value));
+      assert.equal(recorded.result.code, 'invalid-input', JSON.stringify(value));
+      assert.match(recorded.result.message, /CARGO_BUILD_JOBS must be a whole number from 1 to 999/);
+      if (value !== '') assert.ok(!recorded.stdout.includes(value), `${JSON.stringify(value)} is not echoed`);
+      assert.equal(fs.existsSync(path.join(out, 'attempt.json')), false, 'nothing persisted');
+    }
+    // A bad value at a stage refuses before its pending record, so the attempt stays usable.
+    const ws = workspace();
+    const { out } = attempted(ws);
+    const refused = engine(ws, ['run', '--out', out, '--step', 'charon'], { CARGO_BUILD_JOBS: 'many' });
+    assert.equal(refused.status, 5, refused.stdout);
+    assert.equal(fs.existsSync(path.join(ws.release, 'seen-charon.json')), false, 'refused before spawning');
+    assert.deepEqual(fs.readdirSync(out).filter((name) => name.startsWith('stage-')), [], 'no stage record was begun');
+    assert.equal(step(ws, out, 'charon').status, 0);
+  });
+
+  it('accepts --no-code-duplication for Charon and -filter-trait-methods for Aeneas, passes both to the tools and keeps them on replay', () => {
+    const ws = workspace();
+    const out = complete(ws, { charonArgs: ['--no-code-duplication', '--opaque', 'a::b'], aeneasArgs: ['-filter-trait-methods'] });
+    const attempt = JSON.parse(fs.readFileSync(path.join(out, 'attempt.json'), 'utf8'));
+    assert.deepEqual(attempt.spec.aeneasArgs, ['-filter-trait-methods']);
+    const charon = JSON.parse(fs.readFileSync(path.join(ws.release, 'seen-charon.json'), 'utf8')).args;
+    assert.deepEqual(charon.slice(charon.indexOf('--no-code-duplication'), charon.indexOf('--no-code-duplication') + 3), ['--no-code-duplication', '--opaque', 'a::b']);
+    const aeneas = JSON.parse(fs.readFileSync(path.join(ws.release, 'seen-aeneas.json'), 'utf8')).args;
+    assert.deepEqual(aeneas.slice(-2), ['-filter-trait-methods', attempt.llbc], 'the extra option comes right before the LLBC');
+    assert.equal(engine(ws, ['attempt-status', '--out', out]).status, 0, 'both survive replay');
+    // Edited out of the record, the changed execution is refused before the first stage.
+    const other = attempted(ws, { aeneasArgs: ['-filter-trait-methods'] }).out;
+    editAttempt(other, (r) => { r.aeneas.argv = r.aeneas.argv.filter((token) => token !== '-filter-trait-methods'); });
+    assert.equal(step(ws, other, 'charon').status, 8);
+  });
+
+  it('refuses other Charon and Aeneas options, and the near misses of the two it allows', () => {
+    const cases = {
+      'Aeneas -split-files': [{ aeneasArgs: ['-split-files'] }, 'aeneasArgs[0]'],
+      'Aeneas option with a value': [{ aeneasArgs: ['-filter-trait-methods=x'] }, 'aeneasArgs[0]'],
+      'Charon --no-code-duplication with a value': [{ charonArgs: ['--no-code-duplication=true'] }, 'charonArgs[0]'],
+      'Charon option of the same family': [{ charonArgs: ['--no-merge-goto-chains'] }, 'charonArgs[0]'],
+      'Aeneas flag given to Charon': [{ charonArgs: ['-filter-trait-methods'] }, 'charonArgs[0]'],
+      'Charon flag given to Aeneas': [{ aeneasArgs: ['--no-code-duplication'] }, 'aeneasArgs[0]'],
+    };
+    for (const [label, [fields, where]] of Object.entries(cases)) {
+      const ws = workspace();
+      const { out, recorded } = attempted(ws, fields);
+      assert.equal(recorded.status, 5, label);
+      assert.equal(recorded.result.code, 'invalid-input', label);
+      assert.ok(recorded.result.message.startsWith(where), `${label}: ${recorded.result.message}`);
+      assert.equal(fs.existsSync(path.join(out, 'attempt.json')), false, `${label}: nothing persisted`);
+    }
   });
 
   it('hashes a present cargo configuration file without copying it, and leaves the attempt unsupported', () => {
@@ -307,13 +381,6 @@ describe('extraction attempt: stage protocol', () => {
 });
 
 describe('extraction attempt: the recorded attempt is the executed attempt', () => {
-  const editAttempt = (out, edit) => {
-    const file = path.join(out, 'attempt.json');
-    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
-    edit(record);
-    fs.writeFileSync(file, JSON.stringify(record, null, 2));
-  };
-
   it('refuses a cargo configuration file that appears, changes or disappears after the attempt is recorded', () => {
     for (const label of ['appears before Charon', 'appears before attempt-status', 'cargo home config appears', 'changes', 'disappears']) {
       const ws = workspace();

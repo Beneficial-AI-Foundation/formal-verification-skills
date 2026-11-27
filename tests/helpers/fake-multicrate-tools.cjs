@@ -23,7 +23,20 @@ function script(file, body) {
   fs.writeFileSync(file, `#!${process.execPath}\n'use strict';\nconst fs = require('fs'); const path = require('path');\n${body}\n`, { mode: 0o755 });
 }
 
-const CHARON = `${BEHAVIOUR}
+// Spans as real Charon writes them, kept from real output: the wrapped form of Charon 0.1.274 and the
+// plain form of 0.1.193, with the file table entries they point at (contents left out).
+const REAL_SPANS = {
+  untagged: { Untagged: { data: { file_id: 2, beg: { line: 667, col: 4 }, end: { line: 667, col: 40 } }, generated_from_span: null } },
+  flat: { data: { file_id: 0, beg: { line: 1, col: 0 }, end: { line: 3, col: 1 } }, generated_from_span: null },
+};
+const REAL_FILES = [
+  { id: 0, name: { Local: 'rust/debug/src/lib.rs' }, crate_name: 'libsignal_debug' },
+  { id: 1, name: { Local: '/rustc/library/core/src/lib.rs' }, crate_name: 'core' },
+  { id: 2, name: { Local: '/rustc/library/core/src/array/mod.rs' }, crate_name: 'core' },
+];
+
+const CHARON = `const REAL_SPANS = ${JSON.stringify(REAL_SPANS)};
+${BEHAVIOUR}
 if (args[0] === 'version') { console.log('0.1.315 (fake)'); process.exit(0); }
 const cwd = fs.realpathSync(process.cwd());
 const dest = args[args.indexOf('--dest-file') + 1];
@@ -57,6 +70,7 @@ for (const dep of me.deps) {
   sourcesOf(dep).forEach((file) => files.push({ id: files.length, name: { Local: rel(file) }, crate_name: mine.relabelForeign ?? crateOf(owner), contents: mine.alterForeign ? fs.readFileSync(file, 'utf8') + '// altered\\n' : null }));
 }
 files.push({ id: files.length, name: { Local: '/rustc/library/core/src/lib.rs' }, crate_name: 'core', contents: null });
+const extraFirst = files.length;
 for (const extra of mine.extraFiles ?? []) files.push({ id: files.length, contents: null, ...extra, name: extra.treeFile ? { Local: path.join(cwd, extra.treeFile) } : extra.name });
 const decl = (name, errors) => ({ def_id: 0, item_meta: { name: [{ Ident: [crateOf(pkg), 0] }, { Ident: [name, 0] }], has_errors: errors } });
 const decls = [{ ...decl('one', false), def_id: 0 }];
@@ -66,7 +80,16 @@ for (const dep of me.deps) {
   decls.push({ def_id: decls.length, item_meta: { name: [{ Ident: [crateOf(owner), 0] }, { Ident: ['one', 0] }], has_errors: false } });
 }
 decls.push({ def_id: decls.length, item_meta: { name: [{ Ident: ['core', 0] }, { Ident: ['mem', 0] }], has_errors: false } });
-(mine.extraCrates ?? []).forEach((crate) => decls.push({ def_id: decls.length, item_meta: { name: [{ Ident: [crate, 0] }, { Ident: ['f', 0] }], has_errors: false } }));
+// An extra crate is a label, or { crate, file } to say which of the extra files (by index) its item was translated from.
+(mine.extraCrates ?? []).forEach((extra) => {
+  const { crate, file, form = 'untagged' } = typeof extra === 'string' ? { crate: extra } : extra;
+  // The span is a copy of a real one with its file id replaced; form picks the pinned shape (untagged,
+  // flat) or an invented one (unknown: another wrapper key, extra: a second key beside Untagged).
+  const shaped = JSON.parse(JSON.stringify(REAL_SPANS[form === 'flat' ? 'flat' : 'untagged']));
+  (shaped.Untagged ?? shaped).data.file_id = extraFirst + file;
+  const span = file === undefined ? {} : { span: form === 'unknown' ? { Tagged: shaped.Untagged } : form === 'extra' ? { ...shaped, Other: 1 } : form === 'flat-extra' ? { ...JSON.parse(JSON.stringify(REAL_SPANS.flat)), other: 1, data: shaped.data ?? shaped.Untagged.data } : shaped };
+  decls.push({ def_id: decls.length, item_meta: { name: [{ Ident: [crate, 0] }, { Ident: ['f', 0] }], has_errors: false, ...span } });
+});
 const llbc = { charon_version: '0.1.315', has_errors: mine.hasErrors === true,
   translated: { crate_name: mine.llbcCrate ?? crateOf(pkg), options: { dest_file: dest, args }, files, fun_decls: decls, type_decls: [], global_decls: [], trait_decls: [], trait_impls: [] } };
 if (mine.charonLog) process.stderr.write(mine.charonLog);
@@ -80,6 +103,7 @@ const llbc = args[args.length - 1];
 const stem = path.basename(llbc).replace(/\\.llbc$/, '');
 const camel = stem.split('_').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('');
 const mine = b[stem] ?? {};
+fs.writeFileSync(path.join(path.dirname(process.argv[1]), 'seen-aeneas-' + stem + '.json'), JSON.stringify({ args }));
 fs.writeFileSync(path.join(dest, 'translation.json'), JSON.stringify({ crate: stem, functions: [{ def_id: 0, lean_file: camel + '.lean', is_local: true }] }));
 fs.writeFileSync(path.join(dest, camel + '.lean'), mine.lean ?? ('def ' + stem + '_one := 1\\n'));
 process.exit(mine.aeneasExit ?? 0);`;
@@ -127,6 +151,29 @@ const packages = [];
 })(cwd);
 console.log(JSON.stringify({ packages, workspace_root: cwd }));`;
 
+const RUSTC_PROXY = `const a = process.argv.slice(2);
+if (a[0] === '--print' && a[1] === 'sysroot') {
+  const file = path.join(path.dirname(process.argv[1]), 'sysroot.txt');
+  if (!fs.existsSync(file)) process.exit(1);
+  console.log(fs.readFileSync(file, 'utf8').trim());
+  process.exit(0);
+}
+console.log('rustc 1.100.0-nightly (fake)'); console.log('host: aarch64-apple-darwin');`;
+
+// A toolchain sysroot under SCRATCH that the rustc proxy of the fake cargo home points to: its own rustc
+// (the same identity unless `rustc` says otherwise) and, unless `lock` is null, the library Cargo.lock
+// that the rust-src component installs.
+function fakeSysroot(tools, { lock = null, rustc = RUSTC_PROXY } = {}) {
+  const sysroot = path.join(tools.scratch, 'sysroot');
+  script(path.join(sysroot, 'bin', 'rustc'), rustc);
+  if (lock !== null) {
+    fs.mkdirSync(path.join(sysroot, 'lib', 'rustlib', 'src', 'rust', 'library'), { recursive: true });
+    fs.writeFileSync(path.join(sysroot, 'lib', 'rustlib', 'src', 'rust', 'library', 'Cargo.lock'), lock);
+  }
+  fs.writeFileSync(path.join(tools.cargoHome, 'bin', 'sysroot.txt'), `${sysroot}\n`);
+  return sysroot;
+}
+
 // Installs a fake release under PROJECT/.aeneas/releases/... and a fake cargo home
 // under SCRATCH; returns their paths and a setter for the behaviour.
 function fakeMultiTools(project, scratch, behaviour = {}) {
@@ -139,7 +186,8 @@ function fakeMultiTools(project, scratch, behaviour = {}) {
   script(path.join(release, 'charon-driver'), 'process.exit(0);');
   script(path.join(release, 'aeneas'), AENEAS);
   const cargoHome = path.join(scratch, 'cargo-home');
-  script(path.join(cargoHome, 'bin', 'rustc'), "console.log('rustc 1.100.0-nightly (fake)'); console.log('host: aarch64-apple-darwin');");
+  // The proxy answers `--print sysroot` with the path in sysroot.txt next to it, and fails when there is none.
+  script(path.join(cargoHome, 'bin', 'rustc'), RUSTC_PROXY);
   script(path.join(cargoHome, 'bin', 'cargo'), CARGO);
   return { release, cargoHome, scratch, setBehaviour };
 }
@@ -244,4 +292,4 @@ function complete(ws, spec) {
   return out;
 }
 
-module.exports = { ENGINE, RELEASE, fakeMultiTools, engine, toyWorkspace, toySpec, cleanup, workspace, run, prepared, specFile, attempted, step, completeUnit, complete };
+module.exports = { ENGINE, RELEASE, REAL_SPANS, REAL_FILES, fakeMultiTools, fakeSysroot, engine, toyWorkspace, toySpec, cleanup, workspace, run, prepared, specFile, attempted, step, completeUnit, complete };

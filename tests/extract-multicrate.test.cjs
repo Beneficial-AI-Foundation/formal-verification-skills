@@ -14,7 +14,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const { tar, crateArchive, BLOCK } = require('./helpers/crate-archive.cjs');
-const { toySpec, cleanup, workspace, run: engine, prepared, specFile, attempted, step, completeUnit, complete } = require('./helpers/fake-multicrate-tools.cjs');
+const { REAL_SPANS, REAL_FILES, toySpec, cleanup, workspace, run: engine, prepared, specFile, attempted, step, completeUnit, complete, fakeSysroot } = require('./helpers/fake-multicrate-tools.cjs');
 
 after(cleanup);
 
@@ -66,6 +66,26 @@ describe('multi-crate extraction: the toy workspace', () => {
       if (unit.crate === run.crate) assert.deepEqual(one.run, main, 'the main crate\'s run is the top-level run');
     }
     assert.notEqual(run.units[0].attemptSha256, run.units[1].attemptSha256);
+  });
+
+  it('passes -filter-trait-methods to the Aeneas run of every crate that has it, from the base spec or its own entry, and keeps it on replay', () => {
+    const ws = workspace();
+    const spec = toySpec({ aeneasArgs: ['-filter-trait-methods'] });
+    spec.crates[0].aeneasArgs = [];
+    const out = complete(ws, spec);
+    const seen = (crate) => JSON.parse(fs.readFileSync(path.join(ws.release, `seen-aeneas-${crate}.json`), 'utf8')).args;
+    const unit = (crate) => JSON.parse(fs.readFileSync(path.join(out, 'units', crate, 'attempt.json'), 'utf8'));
+    assert.deepEqual(seen('toy_app').slice(-2), ['-filter-trait-methods', unit('toy_app').llbc], 'inherited from the base, right before the LLBC');
+    assert.deepEqual(unit('toy_app').spec.aeneasArgs, ['-filter-trait-methods']);
+    assert.equal(seen('toy_lib').includes('-filter-trait-methods'), false, 'the entry replaces the base list');
+    assert.deepEqual(unit('toy_lib').spec.aeneasArgs, []);
+    assert.equal(engine(ws, ['attempt-status', '--out', out]).status, 0, 'both chains replay');
+    const own = toySpec();
+    own.crates[1].aeneasArgs = ['-filter-trait-methods'];
+    const second = workspace();
+    complete(second, own);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(second.release, 'seen-aeneas-toy_app.json'), 'utf8')).args.slice(-2)[0], '-filter-trait-methods');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(second.release, 'seen-aeneas-toy_lib.json'), 'utf8')).args.includes('-filter-trait-methods'), false);
   });
 
   it('treats the library as a target: its sources arrive under its own label and are pinned by the tree record', () => {
@@ -262,20 +282,67 @@ describe('multi-crate extraction: the LLBC identity rule', () => {
       refusedRegistry({ link: 'package' }, /resolves to .*elsewhere.*, not to its place/);
     });
 
-    it('binds a registry file written with a parent step by the place it resolves to, and refuses one whose step crosses a link', () => {
-      const written = (home) => `${home}/registry/src/${INDEX}/${PACKAGE}/src/../src/lib.rs`;
-      const ws = registryWorkspace({});
-      ws.behaviour({ toy_app: { extraCrates: ['rand_core'], extraFiles: [{ name: { Local: written(ws.tools.cargoHome) }, crate_name: 'rand_core' }] } });
-      const out = complete(ws);
-      assert.equal(charonRecord(out, 'toy_app').llbc.foreignCrates.find((entry) => entry.crate === 'rand_core').checksum, hash(ARCHIVE));
-      // With src behind a link, the same written path leads to a file at another place.
-      const linked = registryWorkspace({ link: 'directory' });
-      linked.behaviour({ toy_app: { extraCrates: ['rand_core'], extraFiles: [{ name: { Local: written(linked.tools.cargoHome) }, crate_name: 'rand_core' }] } });
-      const { out: refusedOut } = attempted(linked);
-      const charon = step(linked, refusedOut, 'charon', 'toy_app');
+    // A parent step in the written name is judged before normalizing: dropping it would check another file
+    // than the one written (a link in the dropped part), or turn one root into another.
+    const PARENT = /the LLBC reads .*\.\..* \(crate "[a-z_]+"\), whose written name has a parent step \(\.\.\); such a name is never normalized or read/;
+    const writtenWith = (written, label = 'rand_core', options = {}) => {
+      const ws = registryWorkspace(options);
+      ws.behaviour({ toy_app: { extraCrates: [label], extraFiles: [{ name: { Local: written(ws.tools.cargoHome) }, crate_name: label }] } });
+      return ws;
+    };
+    const refusedWritten = (written, pattern = PARENT, label, options) => {
+      const ws = writtenWith(written, label, options);
+      const { out } = attempted(ws);
+      const charon = step(ws, out, 'charon', 'toy_app');
       assert.equal(charon.status, 9, charon.stdout);
-      assert.match(charon.result.message, /resolves to .*elsewhere.*, not to its place/);
+      assert.match(charon.result.message, pattern);
+    };
+
+    it('refuses a registry file written with a parent step, though the file it would normalize to is valid', () => {
+      refusedWritten((home) => `${home}/registry/src/${INDEX}/${PACKAGE}/src/../src/lib.rs`);
+      refusedWritten(() => `/cargo/registry/src/${INDEX}/${PACKAGE}/src/../src/lib.rs`);
     });
+
+    it('refuses a parent step behind a link that the normalized path would never cross', () => {
+      // link is a link to a directory elsewhere, so link/.. is the directory elsewhere, not the package.
+      for (const [label, written] of [['real cargo home', (home) => `${home}/registry/src/${INDEX}/${PACKAGE}/link/../src/lib.rs`], ['virtual /cargo', () => `/cargo/registry/src/${INDEX}/${PACKAGE}/link/../src/lib.rs`]]) {
+        const ws = writtenWith(written);
+        const home = ws.tools.cargoHome;
+        write(path.join(ws.root, 'elsewhere', 'deep', 'keep'), '');
+        write(path.join(ws.root, 'elsewhere', 'src', 'lib.rs'), 'pub fn elsewhere() {}\n');
+        fs.symlinkSync(path.join(ws.root, 'elsewhere', 'deep'), path.join(home, 'registry', 'src', INDEX, PACKAGE, 'link'));
+        const { out } = attempted(ws);
+        const charon = step(ws, out, 'charon', 'toy_app');
+        assert.equal(charon.status, 9, `${label}: ${charon.stdout}`);
+        assert.match(charon.result.message, PARENT, label);
+      }
+    });
+
+    it('refuses a parent step in a path of the copy, absolute or relative, and in any other path', () => {
+      for (const written of ['app/../app/src/lib.rs', 'app/src/./../src/lib.rs', '/home/someone/checkout/lib/../lib/src/lib.rs']) {
+        const ws = workspace({ toy_app: { extraFiles: [{ name: { Local: written }, crate_name: 'toy_app' }] } });
+        const { out } = attempted(ws);
+        const charon = step(ws, out, 'charon', 'toy_app');
+        assert.equal(charon.status, 9, charon.stdout);
+        assert.match(charon.result.message, PARENT, written);
+      }
+    });
+
+    it('does not let a /cargo path climb into the toolchain: its normalized form is not what was written', () => {
+      // Labelled core, the one label the toolchain accepts, so only the parent step can refuse them.
+      for (const written of ['/cargo/registry/src/../../../rustc/library/core/src/lib.rs', `/cargo/registry/src/${INDEX}/${PACKAGE}/../../../../../rustc/library/core/src/lib.rs`, '/cargo/../rustc/library/core/src/lib.rs', '/rustc/library/../../etc/x', '/rustc/library/../library/core/src/lib.rs', '/rustc/library/core/../../../etc/x']) {
+        refusedWritten(() => written, PARENT, 'core', { files: false });
+      }
+    });
+
+    it('accepts the standard library\'s vendored stdarch as real Charon writes it, with a parent step that never leaves library/', () => {
+      const hex = 'a'.repeat(40);
+      for (const written of ['/rustc/library/core/src/../../stdarch/crates/core_arch/src/mod.rs', `/rustc/${hex}/library/core/src/../../stdarch/crates/core_arch/src/mod.rs`, '/rustc/library/core/src/./x/../../stdarch/crates/core_arch/src/mod.rs']) {
+        const ws = workspace({ toy_app: { extraFiles: [{ name: { Local: written }, crate_name: 'core' }] } });
+        assert.doesNotThrow(() => complete(ws), written);
+      }
+    });
+
 
     it('refuses a file that is in the unpacked package but not in the valid archive whose checksum the lock records', () => {
       refusedRegistry({ unpacked: { 'src/lib.rs': LIB, 'src/injected.rs': 'pub fn injected() {}\n' }, reads: ['src/lib.rs', 'src/injected.rs'] }, /the registry file .*src\/injected\.rs \(crate "rand_core"\) is not a file of rand_core-0\.10\.1\.crate, whose checksum the lock records: the archive holds no rand_core-0\.10\.1\/src\/injected\.rs/);
@@ -334,7 +401,8 @@ describe('multi-crate extraction: the LLBC identity rule', () => {
     it('refuses a path that only looks like a registry path', () => {
       const looks = /which lies outside the extraction copy and is neither the toolchain nor a registry package/;
       refusedRegistry({ where: `/other-tree/registry/src/${INDEX}/rand_core-0.10.1/src/lib.rs` }, looks);
-      refusedRegistry({ where: `/cargo/registry/src/${INDEX}/rand_core-0.10.1/src/lib.rs` }, looks);
+      refusedRegistry({ where: `/cargo-other/registry/src/${INDEX}/rand_core-0.10.1/src/lib.rs` }, looks);
+      refusedRegistry({ where: `/cargo/registry/cache/${INDEX}/rand_core-0.10.1.crate` }, looks);
       const ws = registryWorkspace({ files: false });
       ws.behaviour({ toy_app: { extraCrates: ['rand_core'], extraFiles: [{ name: { Local: `${ws.tools.cargoHome}-other/registry/src/${INDEX}/rand_core-0.10.1/src/lib.rs` }, crate_name: 'rand_core' }] } });
       const { out } = attempted(ws);
@@ -354,17 +422,264 @@ describe('multi-crate extraction: the LLBC identity rule', () => {
       refusedRegistry({ files: false, reached: ['vendored'], lock: lockEntry({ name: 'vendored', version: '1.0.0', source: 'git+https://example.org/vendored#abc', checksum: null }) }, none);
     });
 
-    it('refuses one crate label that two different packages stand behind', () => {
-      const older = crateArchive(packageEntries({ 'src/lib.rs': LIB }, 'rand_core-0.9.0'));
-      const ws = registryWorkspace({ files: false, lock: lockEntry() + lockEntry({ version: '0.9.0', checksum: hash(older) }) });
+    // Two versions of one crate are two packages behind one label. Each file the LLBC reads is bound to its
+    // own package (by the directory cargo unpacked it into); the items of the label then have to say which
+    // file they were translated from, or nothing tells the packages apart.
+    const OLDER = crateArchive(packageEntries({ 'src/lib.rs': LIB }, 'rand_core-0.9.0'));
+    const twoVersions = ({ items }) => {
+      const ws = registryWorkspace({ files: false, lock: lockEntry() + lockEntry({ version: '0.9.0', checksum: hash(OLDER) }) });
       const home = ws.tools.cargoHome;
-      write(path.join(home, 'registry', 'cache', INDEX, 'rand_core-0.9.0.crate'), older);
+      write(path.join(home, 'registry', 'cache', INDEX, 'rand_core-0.9.0.crate'), OLDER);
       for (const version of ['0.10.1', '0.9.0']) write(path.join(home, 'registry', 'src', INDEX, `rand_core-${version}`, 'src', 'lib.rs'), LIB);
-      ws.behaviour({ toy_app: { extraCrates: ['rand_core'], extraFiles: ['0.10.1', '0.9.0'].map((version) => ({ name: { Local: `${home}/registry/src/${INDEX}/rand_core-${version}/src/lib.rs` }, crate_name: 'rand_core' })) } });
-      const { out } = attempted(ws);
-      const charon = step(ws, out, 'charon', 'toy_app');
-      assert.equal(charon.status, 9, charon.stdout);
-      assert.match(charon.result.message, /the LLBC gives crate "rand_core" two identities/);
+      ws.behaviour({ toy_app: { extraCrates: items, extraFiles: ['0.10.1', '0.9.0'].map((version) => ({ name: { Local: `${home}/registry/src/${INDEX}/rand_core-${version}/src/lib.rs` }, crate_name: 'rand_core' })) } });
+      return ws;
+    };
+
+    it('tells two versions of one crate apart by the source file of each item, and lists both packages', () => {
+      const out = complete(twoVersions({ items: [{ crate: 'rand_core', file: 0 }, { crate: 'rand_core', file: 1 }] }));
+      const entry = charonRecord(out, 'toy_app').llbc.foreignCrates.find((candidate) => candidate.crate === 'rand_core');
+      assert.deepEqual(entry, { crate: 'rand_core', kind: 'external', origin: 'registry', bindings: [
+        { origin: 'registry', package: 'rand_core', version: '0.10.1', checksum: hash(ARCHIVE) },
+        { origin: 'registry', package: 'rand_core', version: '0.9.0', checksum: hash(OLDER) },
+      ] });
+    });
+
+    it('refuses a crate label with several packages when an item names no source file that says which one it is', () => {
+      const none = /the LLBC gives crate "rand_core" 2 packages \(rand_core-0\.10\.1, rand_core-0\.9\.0\), and (1|2) of its items name no source file that says which one they belong to; nothing tells the packages apart/;
+      for (const items of [['rand_core'], ['rand_core', 'rand_core'], [{ crate: 'rand_core', file: 0 }, 'rand_core'], [{ crate: 'rand_core', file: 0 }, { crate: 'rand_core', file: 7 }]]) {
+        const ws = twoVersions({ items });
+        const { out } = attempted(ws);
+        const charon = step(ws, out, 'charon', 'toy_app');
+        assert.equal(charon.status, 9, charon.stdout);
+        assert.match(charon.result.message, none, JSON.stringify(items));
+      }
+    });
+
+    it('takes two files of one package for one identity', () => {
+      const ws = registryWorkspace({});
+      const base = `${ws.tools.cargoHome}/registry/src/${INDEX}/${PACKAGE}`;
+      ws.behaviour({ toy_app: { extraCrates: ['rand_core'], extraFiles: ['src/lib.rs', 'Cargo.toml'].map((name) => ({ name: { Local: `${base}/${name}` }, crate_name: 'rand_core' })) } });
+      const out = complete(ws);
+      assert.equal(charonRecord(out, 'toy_app').llbc.foreignCrates.find((entry) => entry.crate === 'rand_core').checksum, hash(ARCHIVE));
+    });
+
+    // The virtual /cargo of the standard library's own build is the recorded cargo home. The fixture
+    // has no /cargo directory at all: every disk access is to the mapped place under CARGO_HOME.
+    describe('a virtual /cargo path is the recorded cargo home', () => {
+      const VIRTUAL = `/cargo/registry/src/${INDEX}/${PACKAGE}/src/lib.rs`;
+
+      it('binds a registry source written under /cargo to the file and archive under CARGO_HOME, and records the package', () => {
+        const out = complete(registryWorkspace({ where: VIRTUAL }));
+        assert.deepEqual(charonRecord(out, 'toy_app').llbc.foreignCrates.find((entry) => entry.crate === 'rand_core'), { crate: 'rand_core', kind: 'external', origin: 'registry', package: 'rand_core', version: '0.10.1', checksum: hash(ARCHIVE) });
+        assert.doesNotThrow(() => complete(registryWorkspace({ where: VIRTUAL, contents: LIB })), 'contents the LLBC carries are checked against the archive too');
+      });
+
+      it('keeps the name Charon wrote in the messages and checks the bytes, the archive and the checksum as for a real path', () => {
+        refusedRegistry({ where: VIRTUAL, unpacked: { 'src/lib.rs': `${LIB}// patched after unpacking\n` } }, /the registry file \/cargo\/registry\/src\/index\.crates\.io-1949cf8c6b5b557f\/rand_core-0\.10\.1\/src\/lib\.rs \(crate "rand_core"\) differs from rand_core-0\.10\.1\/src\/lib\.rs in rand_core-0\.10\.1\.crate/);
+        refusedRegistry({ where: VIRTUAL, unpacked: null }, /the registry file \/cargo\/registry\/src\/.*src\/lib\.rs \(crate "rand_core"\) is missing from cargo's unpacked rand_core-0\.10\.1/);
+        refusedRegistry({ where: VIRTUAL, archive: 'different bytes', lock: lockEntry() }, /the archive rand_core-0\.10\.1\.crate in the cargo cache hashes to [0-9a-f]{64}, not the [0-9a-f]{64} that the Cargo\.lock records for it/);
+        refusedRegistry({ where: VIRTUAL, archive: crateArchive(packageEntries({ 'Cargo.toml': MANIFEST })) }, /the archive holds no rand_core-0\.10\.1\/src\/lib\.rs/);
+        refusedRegistry({ where: VIRTUAL, archive: crateArchive([{ name: `${PACKAGE}/src/lib.rs`, type: '2', link: '../../elsewhere.rs' }]) }, /rand_core-0\.10\.1\/src\/lib\.rs is not a regular file in rand_core-0\.10\.1\.crate/);
+        refusedRegistry({ where: VIRTUAL, contents: `${LIB}// not what is in the package\n` }, /the LLBC's contents of \/cargo\/registry\/src\/.*are not the bytes of rand_core-0\.10\.1\/src\/lib\.rs/);
+        refusedRegistry({ where: VIRTUAL, lock: null }, /but rand_core-0\.10\.1 is not a registry package of the Cargo\.lock in the copy/);
+      });
+
+      it('refuses a mapped file that is a link, or behind one, however the path is written', () => {
+        refusedRegistry({ where: VIRTUAL, link: 'file' }, /is a symbolic link; the source the LLBC read has to be a plain file/);
+        refusedRegistry({ where: VIRTUAL, link: 'directory' }, /resolves to .*elsewhere.*, not to its place/);
+        refusedRegistry({ where: VIRTUAL, link: 'package' }, /resolves to .*elsewhere.*, not to its place/);
+        refusedRegistry({ where: `/cargo/registry/src/${INDEX}/${PACKAGE}/src/../src/lib.rs`, link: 'directory' }, PARENT);
+      });
+
+      it('refuses a /cargo path that climbs out of the registry, or into another package that the lock does not list', () => {
+        const outside = /which lies outside the extraction copy and is neither the toolchain nor a registry package/;
+        refusedRegistry({ where: `/cargo/registry/src/${INDEX}/${PACKAGE}/../../../../../../etc/hosts` }, PARENT);
+        refusedRegistry({ where: `/cargo/registry/src/${INDEX}/${PACKAGE}/../../../../etc/hosts` }, PARENT);
+        refusedRegistry({ where: `/cargo/registry/src/${INDEX}/${PACKAGE}/src/../../other-0.1.0/src/lib.rs` }, PARENT);
+        refusedRegistry({ where: `/cargo/registry/src/${INDEX}` }, outside);
+        refusedRegistry({ where: `/cargo/registry/src/${INDEX}/${PACKAGE}` }, outside);
+      });
+    });
+
+    // The standard library's dependencies are locked by the toolchain's library/Cargo.lock, which the
+    // project's lock does not carry. It is read only when the project's lock lists no such package, so
+    // the project's hashbrown and the standard library's hashbrown are two packages behind one label.
+    describe('a package the project lock does not list is looked up in the toolchain lock', () => {
+      const archiveOf = (version, lib = `pub fn v${version.replace(/\W/g, '_')}() {}\n`) => crateArchive(packageEntries({ 'Cargo.toml': `[package]\nname = "hashbrown"\nversion = "${version}"\n`, 'src/lib.rs': lib }, `hashbrown-${version}`));
+      const PROJECT = { version: '0.14.5', archive: archiveOf('0.14.5') };
+      const STD = { version: '0.17.1', archive: archiveOf('0.17.1') };
+      const entryOf = (version, archive, extra = {}) => lockEntry({ name: 'hashbrown', version, checksum: hash(archive), ...extra });
+      const librarySuffix = (...parts) => path.join(...parts, 'lib', 'rustlib', 'src', 'rust', 'library', 'Cargo.lock');
+
+      // project / std: whether each hashbrown is read; stdLock replaces the toolchain's library lock text (null: no
+      // rust-src), sysroot is false for a toolchain that cannot be resolved, rustc is the sysroot's own rustc.
+      const stdWorkspace = ({ project = false, std = true, stdLock, projectLock, stdArchive = STD.archive, sysroot = true, rustc, virtual = true, items } = {}) => {
+        const ws = workspace();
+        const home = ws.tools.cargoHome;
+        const files = [];
+        const put = (version, archive, where) => {
+          write(path.join(home, 'registry', 'src', INDEX, `hashbrown-${version}`, 'src', 'lib.rs'), `pub fn v${version.replace(/\W/g, '_')}() {}\n`);
+          write(path.join(home, 'registry', 'src', INDEX, `hashbrown-${version}`, 'Cargo.toml'), `[package]\nname = "hashbrown"\nversion = "${version}"\n`);
+          if (archive !== null) write(path.join(home, 'registry', 'cache', INDEX, `hashbrown-${version}.crate`), archive);
+          files.push({ name: { Local: where }, crate_name: 'hashbrown' });
+        };
+        if (project) put(PROJECT.version, PROJECT.archive, `${home}/registry/src/${INDEX}/hashbrown-${PROJECT.version}/src/lib.rs`);
+        if (std) put(STD.version, stdArchive, `${virtual ? '/cargo' : home}/registry/src/${INDEX}/hashbrown-${STD.version}/src/lib.rs`);
+        fs.appendFileSync(path.join(ws.project, 'Cargo.lock'), (project ? entryOf(PROJECT.version, PROJECT.archive) : '') + (projectLock ?? ''));
+        const stdLockText = stdLock === undefined ? `version = 4\n${entryOf(STD.version, STD.archive)}` : stdLock;
+        const root = sysroot ? fakeSysroot(ws.tools, { lock: stdLockText, ...(rustc === undefined ? {} : { rustc }) }) : null;
+        ws.behaviour({ toy_app: { extraCrates: items ?? files.map((_, file) => ({ crate: 'hashbrown', file })), extraFiles: files } });
+        return { ws, root, stdLockText };
+      };
+      const refusedStd = (options, pattern) => {
+        const { ws } = stdWorkspace(options);
+        const { out } = attempted(ws);
+        const charon = step(ws, out, 'charon', 'toy_app');
+        assert.equal(charon.status, 9, charon.stdout);
+        assert.match(charon.result.message, pattern);
+        return JSON.parse(fs.readFileSync(path.join(out, 'units', 'toy_app', 'stage-1-charon.failed.json'), 'utf8'));
+      };
+      const hashbrown = (out) => charonRecord(out, 'toy_app').llbc;
+
+      it('binds the standard library\'s hashbrown by the toolchain lock and records where that lock was read', () => {
+        const { ws, root, stdLockText } = stdWorkspace({});
+        const llbc = hashbrown(complete(ws));
+        assert.deepEqual(llbc.foreignCrates.find((entry) => entry.crate === 'hashbrown'), { crate: 'hashbrown', kind: 'external', origin: 'registry', package: 'hashbrown', version: STD.version, checksum: hash(STD.archive), lock: 'toolchain' });
+        assert.deepEqual(llbc.toolchainLock, { origin: 'toolchain', path: fs.realpathSync(librarySuffix(root, '.')), sha256: hash(stdLockText) });
+      });
+
+      it('binds the project\'s hashbrown by the project lock alone, and never reads the toolchain lock for it', () => {
+        const { ws } = stdWorkspace({ project: true, std: false, sysroot: false });
+        const llbc = hashbrown(complete(ws));
+        assert.deepEqual(llbc.foreignCrates.find((entry) => entry.crate === 'hashbrown'), { crate: 'hashbrown', kind: 'external', origin: 'registry', package: 'hashbrown', version: PROJECT.version, checksum: hash(PROJECT.archive) });
+        assert.equal(llbc.toolchainLock, undefined);
+        assert.deepEqual(llbc.projectLock, { origin: 'project', path: 'Cargo.lock', sha256: hash(fs.readFileSync(path.join(ws.project, 'Cargo.lock'))) });
+      });
+
+      it('lets the project\'s hashbrown and the standard library\'s hashbrown both pass together, as two bindings of one label', () => {
+        const { ws, stdLockText } = stdWorkspace({ project: true });
+        const llbc = hashbrown(complete(ws));
+        const rows = llbc.foreignCrates.filter((entry) => entry.crate === 'hashbrown');
+        assert.equal(rows.length, 1, 'one row per crate label');
+        assert.deepEqual(rows[0], { crate: 'hashbrown', kind: 'external', origin: 'registry', bindings: [
+          { origin: 'registry', package: 'hashbrown', version: PROJECT.version, checksum: hash(PROJECT.archive) },
+          { origin: 'registry', package: 'hashbrown', version: STD.version, checksum: hash(STD.archive), lock: 'toolchain' },
+        ] });
+        assert.equal(llbc.toolchainLock.sha256, hash(stdLockText));
+        assert.equal(llbc.projectLock.origin, 'project');
+        // The same workspace with the standard library's copy written under the real cargo home.
+        const real = hashbrown(complete(stdWorkspace({ project: true, virtual: false }).ws));
+        assert.deepEqual(real.foreignCrates.find((entry) => entry.crate === 'hashbrown').bindings.map((binding) => binding.version), [PROJECT.version, STD.version]);
+      });
+
+      it('reads both span forms of real Charon output: the plain one (0.1.193) and the wrapped one (0.1.274)', () => {
+        for (const forms of [['flat', 'flat'], ['flat', 'untagged'], ['untagged', 'untagged']]) {
+          const { ws } = stdWorkspace({ project: true, items: forms.map((form, file) => ({ crate: 'hashbrown', file, form })) });
+          assert.equal(hashbrown(complete(ws)).foreignCrates.find((entry) => entry.crate === 'hashbrown').bindings.length, 2, forms.join('+'));
+        }
+      });
+
+      it('emits spans that are copies of the pinned real ones, with only the file id changed', () => {
+        const { ws } = stdWorkspace({ project: true });
+        const out = complete(ws);
+        const llbc = JSON.parse(fs.readFileSync(JSON.parse(fs.readFileSync(path.join(out, 'units', 'toy_app', 'attempt.json'), 'utf8')).llbc, 'utf8'));
+        const spans = llbc.translated.fun_decls.map((decl) => decl.item_meta.span).filter((span) => span !== undefined);
+        assert.equal(spans.length, 2);
+        const masked = (span) => JSON.stringify(span).replace(/"file_id":\d+/, '"file_id":0');
+        for (const span of spans) assert.equal(masked(span), masked(REAL_SPANS.untagged));
+        assert.deepEqual(Object.keys(REAL_SPANS.untagged), ['Untagged']);
+        assert.deepEqual(Object.keys(REAL_SPANS.flat), ['data', 'generated_from_span']);
+        assert.deepEqual(REAL_FILES.map((file) => Object.keys(file)), REAL_FILES.map(() => ['id', 'name', 'crate_name']));
+      });
+
+      it('refuses a span that is not one of those two forms, so an unknown wrapper never tells two packages apart', () => {
+        const none = /the LLBC gives crate "hashbrown" 2 packages \(hashbrown-0\.14\.5, hashbrown-0\.17\.1\), and 1 of its items name no source file that says which one they belong to/;
+        refusedStd({ project: true, items: [{ crate: 'hashbrown', file: 0, form: 'unknown' }, { crate: 'hashbrown', file: 1 }] }, none);
+        refusedStd({ project: true, items: [{ crate: 'hashbrown', file: 0 }, { crate: 'hashbrown', file: 1, form: 'extra' }] }, none);
+        refusedStd({ project: true, items: [{ crate: 'hashbrown', file: 0 }, { crate: 'hashbrown', file: 1, form: 'flat-extra' }] }, none);
+      });
+
+      it('refuses two hashbrown packages when its items name no source file', () => {
+        refusedStd({ project: true, items: ['hashbrown', 'hashbrown'] }, /the LLBC gives crate "hashbrown" 2 packages \(hashbrown-0\.14\.5, hashbrown-0\.17\.1\), and 2 of its items name no source file that says which one they belong to/);
+      });
+
+      it('says to install rust-src when the toolchain has no library lock, and when its sysroot cannot be resolved or is another rustc', () => {
+        const miss = /but hashbrown-0\.17\.1 is not a registry package of the Cargo\.lock in the copy \(the library lock of the toolchain was not used: /;
+        refusedStd({ stdLock: null }, new RegExp(`${miss.source}toolchain nightly-2026-09-17 has no .*library/Cargo\\.lock: the rust-src component is not installed; run \\\`rustup component add rust-src --toolchain nightly-2026-09-17\\\``));
+        refusedStd({ sysroot: false }, new RegExp(`${miss.source}the sysroot of toolchain nightly-2026-09-17 cannot be resolved`));
+        refusedStd({ rustc: "console.log('rustc 1.99.0 (another)');" }, new RegExp(`${miss.source}the rustc in the sysroot .* is not the rustc this attempt recorded`));
+      });
+
+      // A library lock that is there but cannot be used settles the Charon stage as failed, with an I/O
+      // diagnostic that is not the rust-src advice: it never throws after the pending record is written.
+      describe('an unreadable library lock', () => {
+        const unreadable = (label, damage, pattern) => it(`settles Charon as a failed stage when ${label}`, (t) => {
+          if (/permission/.test(label) && process.getuid?.() === 0) return t.skip('root reads a file with no permission bits');
+          const { ws, root } = stdWorkspace({});
+          const lock = path.join(root, 'lib', 'rustlib', 'src', 'rust', 'library', 'Cargo.lock');
+          const library = path.dirname(lock);
+          t.after(() => {
+            for (const target of [library, lock]) try { fs.chmodSync(target, 0o755); } catch { /* already gone */ }
+          });
+          damage({ lock, library });
+          const { out } = attempted(ws);
+          const charon = step(ws, out, 'charon', 'toy_app');
+          assert.equal(charon.status, 9, charon.stdout);
+          assert.match(charon.result.message, pattern);
+          assert.doesNotMatch(charon.result.message, /rust-src component is not installed/);
+          const names = fs.readdirSync(path.join(out, 'units', 'toy_app'));
+          assert.ok(names.includes('stage-1-charon.failed.json'), 'the stage is recorded as failed');
+          assert.deepEqual(names.filter((name) => name.endsWith('.pending.json')), [], 'no pending stage record is left');
+        });
+        unreadable('the lock has no permission bits', ({ lock }) => fs.chmodSync(lock, 0o000), /Cargo\.lock of toolchain nightly-2026-09-17 cannot be read \(EACCES\); this is an I\/O problem, not a missing rust-src component/);
+        unreadable('the library directory has no permission bits', ({ library }) => fs.chmodSync(library, 0o000), /cannot be read \((EACCES|ENOTDIR)\); this is an I\/O problem/);
+        unreadable('the lock is a broken link', ({ lock }) => {
+          fs.rmSync(lock);
+          fs.symlinkSync(path.join(path.dirname(lock), 'nowhere'), lock);
+        }, /cannot be read \(ENOENT\); this is an I\/O problem/);
+        unreadable('the lock is a directory', ({ lock }) => {
+          fs.rmSync(lock);
+          fs.mkdirSync(lock);
+        }, /Cargo\.lock is not a plain file of the sysroot/);
+        unreadable('a regular file stands where the library directory should be', ({ library }) => {
+          fs.rmSync(library, { recursive: true });
+          fs.writeFileSync(library, 'not a directory');
+        }, /cannot be read \(ENOTDIR\); this is an I\/O problem, not a missing rust-src component/);
+        unreadable('the lock has no permission bits and nothing else is wrong with it', ({ lock }) => fs.chmodSync(lock, 0o200), /cannot be read \(EACCES\)/);
+      });
+
+      it('names a missing archive and a bad checksum of the standard library\'s package, as for a project package', () => {
+        refusedStd({ stdArchive: null }, /the cargo cache holds no archive .*hashbrown-0\.17\.1\.crate/);
+        refusedStd({ stdLock: `version = 4\n${entryOf(STD.version, archiveOf('0.17.1', 'other'))}` }, /the archive hashbrown-0\.17\.1\.crate in the cargo cache hashes to [0-9a-f]{64}, not the [0-9a-f]{64} that the library Cargo\.lock of the toolchain records for it/);
+        refusedStd({ stdLock: `version = 4\n${lockEntry({ name: 'hashbrown', version: '0.17.1', checksum: null })}` }, /the library Cargo\.lock of the toolchain records no checksum for hashbrown-0\.17\.1/);
+        refusedStd({ stdArchive: null }, /so the checksum of hashbrown-0\.17\.1 in the library Cargo\.lock of the toolchain cannot be checked/);
+        refusedStd({ stdLock: `version = 4\n${lockEntry({ name: 'hashbrown', version: '0.17.1', source: null, checksum: null })}` }, /but hashbrown-0\.17\.1 is not a registry package of the Cargo\.lock in the copy or of the library lock of the toolchain/);
+        refusedStd({ stdLock: 'version = 4\n' }, /but hashbrown-0\.17\.1 is not a registry package of the Cargo\.lock in the copy or of the library lock of the toolchain/);
+      });
+
+      it('compares the standard library\'s source bytes with its archive as it does for a project package', () => {
+        const { ws, root } = stdWorkspace({});
+        write(path.join(ws.tools.cargoHome, 'registry', 'src', INDEX, 'hashbrown-0.17.1', 'src', 'lib.rs'), 'pub fn tampered() {}\n');
+        const { out } = attempted(ws);
+        const charon = step(ws, out, 'charon', 'toy_app');
+        assert.equal(charon.status, 9, charon.stdout);
+        assert.match(charon.result.message, /the registry file \/cargo\/registry\/src\/.*hashbrown-0\.17\.1\/src\/lib\.rs \(crate "hashbrown"\) differs from hashbrown-0\.17\.1\/src\/lib\.rs in hashbrown-0\.17\.1\.crate/);
+        assert.ok(root);
+      });
+
+      it('falls back only when the project lock has no such package: a bad checksum or a non-registry entry there stays a refusal', () => {
+        const bad = entryOf(STD.version, archiveOf('0.17.1', 'not the archive'));
+        const refusal = refusedStd({ projectLock: bad }, /the archive hashbrown-0\.17\.1\.crate in the cargo cache hashes to [0-9a-f]{64}, not the [0-9a-f]{64} that the Cargo\.lock records for it/);
+        assert.equal(refusal.llbc.toolchainLock, undefined, 'the toolchain lock was not consulted');
+        const git = refusedStd({ projectLock: lockEntry({ name: 'hashbrown', version: '0.17.1', source: 'git+https://github.com/rust-lang/hashbrown#abcdef', checksum: null }) }, /but hashbrown-0\.17\.1 is not a registry package of the Cargo\.lock in the copy;/);
+        assert.equal(git.llbc.toolchainLock, undefined, 'the toolchain lock was not consulted');
+        const noChecksum = refusedStd({ projectLock: lockEntry({ name: 'hashbrown', version: '0.17.1', checksum: null }) }, /the Cargo\.lock in the copy records no checksum for hashbrown-0\.17\.1/);
+        assert.equal(noChecksum.llbc.toolchainLock, undefined, 'the toolchain lock was not consulted');
+      });
+
+      it('refuses a toolchain source file the standard library\'s lock does not bind, even with the same label as a bound package', () => {
+        refusedStd({ items: ['hashbrown'], stdLock: `version = 4\n${entryOf('9.9.9', STD.archive)}` }, /but hashbrown-0\.17\.1 is not a registry package of the Cargo\.lock in the copy or of the library lock of the toolchain/);
+      });
     });
 
     it('accepts a toolchain library labelled core under another directory of the toolchain', () => {
@@ -587,8 +902,14 @@ describe('multi-crate extraction: the spec is checked before anything is written
     refused(away, /crates\[0\]\.dir missing holds no Cargo\.toml in the extraction copy/);
     const packaged = toySpec();
     packaged.crates[0].cargoArgs = ['--locked', '--package', 'toy-lib'];
-    refused(packaged, /crates\[0\]\.cargoArgs must not carry --package/);
+    refused(packaged, /crates\[0\]\.cargoArgs must not carry --package; name the Cargo package in the "package" field of crates\[0\]/);
+    refused(toySpec({ cargoArgs: ['--locked', '--package', 'toy-lib'] }), /^cargoArgs must not carry --package; name the Cargo package in the "package" field of crates\[0\]/);
     refused(toySpec({ crate: 'toy_app' }), /unsupported fields: crate/);
+    refused(toySpec({ aeneasArgs: ['-split-files'] }), /aeneasArgs\[0\] is outside the supported invocation \(unsupported\)/);
+    const own = toySpec();
+    own.crates[1].aeneasArgs = ['-filter-trait-methods', '-split-files'];
+    refused(own, /aeneasArgs\[1\] is outside the supported invocation \(unsupported\)/);
+    refused(toySpec({ charonArgs: ['--no-code-duplication', '--no-merge-goto-chains'] }), /charonArgs\[1\] is outside the supported invocation/);
     const twice = toySpec();
     twice.crates[1].crate = 'toy_lib';
     refused(twice, /crates names crate toy_lib more than once/);

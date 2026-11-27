@@ -98,7 +98,7 @@ function usage() {
     'the ledger or the source.',
     '',
     'attempt records one extraction attempt for a prepared copy: the spec (JSON: release,',
-    'crate, publishDir, charonArgs, cargoArgs) is checked against the supported invocation',
+    'crate, publishDir, charonArgs, cargoArgs, aeneasArgs) is checked against the supported invocation',
     'before anything is written, and the controlled environment, tool hashes and cargo',
     'configuration files are recorded. run executes one stage of that attempt, in order',
     '(charon, aeneas, publish), under the controlled environment, and records its outputs',
@@ -913,13 +913,10 @@ const CHARON_VALUED = { '--sysroot': /^default$/, '--opaque': ITEM, '--exclude':
 const CARGO_FLAGS = new Set(['--locked', '--no-default-features', '--all-features', '--lib']);
 const FEATURE = '[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)?';
 const CARGO_VALUED = { '--features': new RegExp(`^${FEATURE}(,${FEATURE})*$`), '--package': /^[A-Za-z0-9_-]+$/ };
-const SET_BY_RECORDER = new Set(['HOME', 'RUSTUP_HOME', 'CARGO_HOME', 'PATH', 'RUSTUP_TOOLCHAIN']);
-// __CF_USER_TEXT_ENCODING: macOS adds it to every process, children included.
-const IGNORED_ENV = [/^(TERM|COLORTERM|LANG|TMPDIR|USER|LOGNAME|SHELL|PWD|OLDPWD|SHLVL|_|__CF_USER_TEXT_ENCODING)$/, /^LC_/, /^TERM_/, /^AO_/];
-const INFLUENTIAL_ENV = [
-  /^(RUSTFLAGS|RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_INCREMENTAL|CARGO_TARGET_DIR|SDKROOT|MACOSX_DEPLOYMENT_TARGET)$/,
-  /^CARGO_ENCODED_/, /^CARGO_(BUILD|PROFILE|TARGET|UNSTABLE|REGISTRIES|REGISTRY|SOURCE|NET|HTTP)_/, /^CHARON_/, /^AENEAS_/,
-];
+// The one caller setting a tool run takes: a worker count for cargo's build, so a run can be kept
+// light on a shared machine. It reaches the child only at spawn, never the recorded environment or
+// its hash, so a replay on another machine does not depend on it.
+const BUILD_JOBS = /^[1-9]\d{0,2}$/;
 
 // The class of an argument outside the contract. Refusals name the position and
 // this class, never the value, so a credential in an override is never echoed.
@@ -954,29 +951,11 @@ function checkArgs(where, tokens, flags, valued) {
   return checked;
 }
 
-// Names only: a value is read solely for RUSTUP_TOOLCHAIN, to compare it with the pin.
-function callerResiduals(env, channel) {
-  const residuals = [];
-  for (const name of Object.keys(env).sort()) {
-    if (SET_BY_RECORDER.has(name)) {
-      if (name === 'RUSTUP_TOOLCHAIN' && env[name] !== channel) residuals.push({ name, class: 'influential' });
-    } else if (INFLUENTIAL_ENV.some((pattern) => pattern.test(name))) {
-      residuals.push({ name, class: 'influential' });
-    } else if (!IGNORED_ENV.some((pattern) => pattern.test(name))) {
-      residuals.push({ name, class: 'unknown' });
-    }
-  }
-  return residuals;
-}
-
-function controlledEnv(env, channel) {
-  const home = env.HOME;
-  const rustupHome = env.RUSTUP_HOME ?? (home && path.join(home, '.rustup'));
-  const cargoHome = env.CARGO_HOME ?? (home && path.join(home, '.cargo'));
-  for (const [name, value] of [['HOME', home], ['RUSTUP_HOME', rustupHome], ['CARGO_HOME', cargoHome]]) {
-    if (typeof value !== 'string' || !path.isAbsolute(value)) refuse('invalid-input', `${name} must be an absolute path`);
-  }
-  return { HOME: home, RUSTUP_HOME: rustupHome, CARGO_HOME: cargoHome, PATH: `${path.join(cargoHome, 'bin')}:/usr/bin:/bin`, RUSTUP_TOOLCHAIN: channel };
+function buildJobs(env = process.env) {
+  const value = env.CARGO_BUILD_JOBS;
+  if (value === undefined) return {};
+  if (!BUILD_JOBS.test(value)) refuse('invalid-input', 'CARGO_BUILD_JOBS must be a whole number from 1 to 999, or unset');
+  return { CARGO_BUILD_JOBS: value };
 }
 
 // Every cargo configuration file cargo would read for a build in the copy: path
@@ -1164,7 +1143,10 @@ function multiUnits(spec, manifest) {
     if (!Object.hasOwn(manifest.final.files, path.posix.join(dir, 'Cargo.toml'))) refuse('invalid-input', `${where}.dir ${dir} holds no Cargo.toml in the extraction copy; add it to extraction.inputs`, { field: `${where}.dir` });
     const cargoArgs = entry.cargoArgs ?? spec.cargoArgs ?? [];
     if (!Array.isArray(cargoArgs)) refuse('invalid-input', `${where}.cargoArgs must be an array of strings`);
-    if (cargoArgs.includes('--package')) refuse('invalid-input', `${where}.cargoArgs must not carry --package; set package instead`);
+    if (cargoArgs.includes('--package')) {
+      const source = entry.cargoArgs !== undefined ? `${where}.cargoArgs` : 'cargoArgs';
+      refuse('invalid-input', `${source} must not carry --package; name the Cargo package in the "package" field of ${where} (crates[].package) instead`);
+    }
     return {
       crate: entry.crate,
       package: entry.package,
@@ -1264,9 +1246,9 @@ function deriveInvocation(out, manifest, spec, homes, targets = [], nonTargets =
   }
   refuseLinkedDirectory(projectRoot, publishRelative);
   if (typeof spec.release !== 'string') refuse('invalid-input', 'spec.release must name the Aeneas/Charon release directory');
-  const charonArgs = checkArgs('charonArgs', spec.charonArgs ?? [], new Set(), CHARON_VALUED);
+  const charonArgs = checkArgs('charonArgs', spec.charonArgs ?? [], new Set(['--no-code-duplication']), CHARON_VALUED);
   const cargoArgs = checkArgs('cargoArgs', spec.cargoArgs ?? [], CARGO_FLAGS, CARGO_VALUED);
-  checkArgs('aeneasArgs', spec.aeneasArgs ?? [], new Set(), {});
+  const aeneasArgs = checkArgs('aeneasArgs', spec.aeneasArgs ?? [], new Set(['-filter-trait-methods']), {});
   if (spec.moduleRoot !== undefined && (typeof spec.moduleRoot !== 'string' || !LEAN_MODULE.test(spec.moduleRoot))) {
     refuse('invalid-input', 'spec.moduleRoot must be the Lean module name of the published directory, such as Project.Extraction.Crate');
   }
@@ -1281,7 +1263,7 @@ function deriveInvocation(out, manifest, spec, homes, targets = [], nonTargets =
   const aeneasDest = path.join(out, 'aeneas-dest');
   return {
     spec: {
-      release: spec.release, crate: spec.crate, publishDir: publishRelative, charonArgs, cargoArgs, aeneasArgs: [],
+      release: spec.release, crate: spec.crate, publishDir: publishRelative, charonArgs, cargoArgs, aeneasArgs,
       ...(spec.moduleRoot !== undefined ? { moduleRoot: spec.moduleRoot } : {}),
       ...(substitutions.length > 0 ? { substitutions } : {}),
       ...(stitch.length > 0 ? { stitch } : {}),
@@ -1296,7 +1278,7 @@ function deriveInvocation(out, manifest, spec, homes, targets = [], nonTargets =
     tools: release.tools,
     env,
     charon: { argv: ['cargo', '--preset=aeneas', '--dest-file', llbc, ...charonArgs, ...(cargoArgs.length > 0 ? ['--', ...cargoArgs] : [])], cwd: manifest.tree },
-    aeneas: { argv: ['-backend', 'lean', '-emit-json', '-dest', aeneasDest, llbc], cwd: projectRoot },
+    aeneas: { argv: ['-backend', 'lean', '-emit-json', '-dest', aeneasDest, ...aeneasArgs, llbc], cwd: projectRoot },
     // The declared crates of a multi-crate attempt (absent for a single crate), so the
     // Charon stage can tell another declared crate's sources from an undeclared one.
     ...(targets.length > 0 ? { targets } : {}),
@@ -2284,7 +2266,8 @@ function checkRoster(out, record, bad) {
 
 function recordAttempt(out, manifest, manifestSha256, spec, targets = [], nonTargets = [], roster = null) {
   const invocation = deriveInvocation(out, manifest, spec, homesOf(process.env), targets, nonTargets);
-  const residuals = callerResiduals(process.env, invocation.env.RUSTUP_TOOLCHAIN);
+  buildJobs();
+  const residuals = [];
   const cargoConfig = cargoConfigFiles(manifest.tree, invocation.env.CARGO_HOME);
   for (const file of cargoConfig.filter((entry) => entry.present)) residuals.push({ name: file.path, class: 'cargo-config' });
   const credentials = ['credentials', 'credentials.toml'].map((name) => ({ path: path.join(invocation.env.CARGO_HOME, name), present: lexists(path.join(invocation.env.CARGO_HOME, name)) }));
@@ -2542,17 +2525,19 @@ function crateEntries(archive) {
 // has to hold the archive entry's bytes; contents the LLBC carries have to be those bytes too. A
 // changed, missing, redirected or non-archive file is a problem, whatever the checksum says.
 function registrySourceProblems(entry, kind, entries) {
+  // where is the name Charon wrote, for messages; every disk access is to kind.local, the place that
+  // name has under the recorded cargo home (the same text when Charon wrote that home itself).
   const where = entry.name.Local;
-  const normal = path.posix.normalize(where);
+  const disk = kind.local;
   const label = JSON.stringify(entry.crate_name);
   const archiveName = `${kind.directory}.crate`;
-  const relative = normal.slice(`${kind.home}/registry/src/${kind.index}/${kind.directory}/`.length);
+  const relative = kind.relative;
   const expected = path.join(realOrSelf(kind.home), 'registry', 'src', kind.index, kind.directory, ...relative.split('/'));
   let stat;
   let real;
   try {
-    stat = fs.lstatSync(where, { throwIfNoEntry: false });
-    if (stat?.isFile()) real = fs.realpathSync(where);
+    stat = fs.lstatSync(disk, { throwIfNoEntry: false });
+    if (stat?.isFile()) real = fs.realpathSync(disk);
   } catch (error) {
     return [`the registry file ${where} (crate ${label}) cannot be examined (${error.code ?? error.message}), so it cannot be compared with ${archiveName}`];
   }
@@ -2567,7 +2552,7 @@ function registrySourceProblems(entry, kind, entries) {
   const problems = [];
   let bytes;
   try {
-    bytes = fs.readFileSync(where);
+    bytes = fs.readFileSync(disk);
   } catch (error) {
     return [`the registry file ${where} (crate ${label}) cannot be read (${error.code ?? error.message}), so it cannot be compared with ${archiveName}`];
   }
@@ -2585,23 +2570,49 @@ function registrySourceProblems(entry, kind, entries) {
 // a path relative to the copy (or absolute, under it) is a file of the copy; /rustc/library/... is
 // the toolchain; <cargo home>/registry/src/<index>/<name>-<version>/... is a registry package, but
 // only under the cargo home the tools were run with (CARGO_HOME of the invocation), never a path
-// that merely ends like one. Any other form (a Virtual or NotReal name, a path elsewhere, a git
+// that merely ends like one. The virtual /cargo that rustc writes for the cargo home of its own
+// standard-library build is the same registry, and is read as the recorded cargo home; the disk
+// path it maps to is returned, and the written name stays the one shown in messages. Any other form (a Virtual or NotReal name, a path elsewhere, a git
 // checkout, a build-script output) has not been checked against real output and is named in a refusal.
+const VIRTUAL_CARGO_HOME = '/cargo';
+
 function llbcPathClass(name, treeRoots, cargoHomes = []) {
   const keys = isObject(name) ? Object.keys(name) : [];
   if (keys.length !== 1 || keys[0] !== 'Local' || typeof name.Local !== 'string' || name.Local === '') {
     return { form: 'unsurveyed', shown: keys.length === 1 ? `a ${keys[0]} name` : JSON.stringify(name) };
   }
+  // A parent step is judged on the written name, before anything is normalized: normalizing drops the
+  // step and the link it may cross, and can turn one root into another. Real Charon writes one only in
+  // the toolchain's vendored stdarch (/rustc/library/core/src/../../stdarch/...), which is accepted when
+  // the steps never climb above library/ and the result stays under it; nothing else may carry one.
+  if (name.Local.split('/').includes('..')) {
+    const library = /^(\/rustc\/(?:[0-9a-f]{40}\/)?library\/)(.*)$/.exec(name.Local);
+    let depth = 0;
+    let climbs = false;
+    for (const part of (library?.[2] ?? '').split('/')) {
+      if (part === '..') depth -= 1;
+      else if (part !== '' && part !== '.') depth += 1;
+      if (depth < 0) climbs = true;
+    }
+    if (library === null || climbs || !path.posix.normalize(name.Local).startsWith(library[1])) return { form: 'outside', shown: name.Local, parent: true };
+    return { form: 'toolchain' };
+  }
   const normal = path.posix.normalize(name.Local);
   if (!path.posix.isAbsolute(normal)) {
-    return normal === '..' || normal.startsWith('../') ? { form: 'outside', shown: name.Local } : { form: 'tree', relative: normal };
+    return { form: 'tree', relative: normal };
   }
   for (const root of treeRoots) if (normal.startsWith(`${root}/`)) return { form: 'tree', relative: normal.slice(root.length + 1) };
   if (/^\/rustc\/(?:[0-9a-f]{40}\/)?library\//.test(normal)) return { form: 'toolchain' };
+  const registryAt = (home, written) => {
+    const registry = normal.startsWith(`${written}/registry/src/`) ? /^([^/]+)\/([^/]+)\/(.+)$/.exec(normal.slice(`${written}/registry/src/`.length)) : null;
+    return registry ? { form: 'registry', home, index: registry[1], directory: registry[2], relative: registry[3], local: path.join(home, 'registry', 'src', registry[1], registry[2], ...registry[3].split('/')) } : null;
+  };
   for (const home of cargoHomes) {
-    const registry = normal.startsWith(`${home}/registry/src/`) ? /^([^/]+)\/([^/]+)\/.+$/.exec(normal.slice(`${home}/registry/src/`.length)) : null;
-    if (registry) return { form: 'registry', home, index: registry[1], directory: registry[2] };
+    const found = registryAt(home, home);
+    if (found) return found;
   }
+  const virtual = cargoHomes.length > 0 ? registryAt(cargoHomes[0], VIRTUAL_CARGO_HOME) : null;
+  if (virtual) return virtual;
   return { form: 'outside', shown: name.Local };
 }
 
@@ -2622,6 +2633,54 @@ function llbcErrorItems(llbc, translated) {
   return { hasErrors: llbc?.has_errors === true || items.length > 0, items: items.slice(0, MAX_ERROR_ITEMS), itemCount: items.length };
 }
 
+// The id of the source file an item was translated from, read only from the two forms of real output:
+// { data: { file_id } } (Charon 0.1.193) and { Untagged: { data: { file_id } } } (0.1.263 to 0.1.315), the second
+// being the only key of its object (the plain form has no key but data and generated_from_span). Any
+// other span says nothing about its file.
+function spanFileId(span) {
+  if (!isObject(span)) return undefined;
+  const keys = Object.keys(span);
+  const plain = keys.length > 0 && keys.every((key) => key === 'data' || key === 'generated_from_span') && Object.hasOwn(span, 'data');
+  const data = keys.length === 1 && keys[0] === 'Untagged' ? span.Untagged?.data : plain ? span.data : undefined;
+  return Number.isInteger(data?.file_id) ? data.file_id : undefined;
+}
+
+// The dependencies of the standard library are locked by the toolchain's own library/Cargo.lock, which
+// the rust-src component installs. It is read only when a registry source file is not a package of
+// the project's lock (a miss, never a bad entry), and only from the sysroot of the toolchain the
+// attempt recorded: the sysroot is resolved once, without letting rustup install anything, and its
+// rustc has to be the rustc of the recorded identity.
+function readToolchainLock(invocation, identity) {
+  const channel = invocation.env.RUSTUP_TOOLCHAIN;
+  const env = { ...invocation.env, RUSTUP_AUTO_INSTALL: '0' };
+  const printed = firstOutput('rustc', ['--print', 'sysroot'], env, invocation.tree);
+  if (printed === null || !path.isAbsolute(printed)) return { problem: `the sysroot of toolchain ${channel} cannot be resolved, so the library ${LOCK_FILE} of its standard library cannot be read` };
+  if (identity?.rustc === null || identity?.rustc === undefined || firstOutput(path.join(printed, 'bin', 'rustc'), ['-vV'], env, invocation.tree) !== identity.rustc) {
+    return { problem: `the rustc in the sysroot ${printed} is not the rustc this attempt recorded, so its library ${LOCK_FILE} cannot stand for the toolchain` };
+  }
+  const library = path.join(printed, 'lib', 'rustlib', 'src', 'rust', 'library');
+  const file = path.join(library, LOCK_FILE);
+  let real;
+  let bytes;
+  try {
+    // Absent (ENOENT), not unreadable: no rust-src component. Every other failure (permission, a link that leads
+    // nowhere, a read error) is an I/O problem and is named as one.
+    try {
+      fs.lstatSync(file);
+    } catch (error) {
+      if (error.code === 'ENOENT') return { problem: `toolchain ${channel} has no ${file}: the rust-src component is not installed; run \`rustup component add rust-src --toolchain ${channel}\`` };
+      throw error;
+    }
+    real = fs.realpathSync(file);
+    const root = fs.realpathSync(printed);
+    if (!real.startsWith(`${root}${path.sep}`) || !fs.statSync(real).isFile()) return { problem: `${file} is not a plain file of the sysroot ${printed}` };
+    bytes = fs.readFileSync(real);
+  } catch (error) {
+    return { problem: `${file} of toolchain ${channel} cannot be read (${error.code ?? error.message}); this is an I/O problem, not a missing rust-src component` };
+  }
+  return { packages: lockPackages(bytes.toString('utf8')), info: { origin: 'toolchain', path: real, sha256: sha256(bytes) } };
+}
+
 // Structural problems in Charon's LLBC that the identity record relies on, and
 // what the record keeps about it. For one crate every source of the copy must be
 // labelled with that crate and carry its exact contents. With declared crates
@@ -2630,7 +2689,7 @@ function llbcErrorItems(llbc, translated) {
 // labelled with its owner; its bytes are pinned by the recorded tree (verify-tree
 // ran before and after Charon) and checked exactly by that crate's own attempt.
 // A source under no declared crate, or labelled with another crate, is refused.
-function inspectLlbc(file, invocation, sources) {
+function inspectLlbc(file, invocation, sources, identity = null) {
   let llbc;
   try {
     llbc = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -2661,14 +2720,26 @@ function inspectLlbc(file, invocation, sources) {
   const treeRoots = [...new Set([invocation.tree, realOrSelf(invocation.tree)].filter((root) => typeof root === 'string'))];
   const lock = lockPackages(fs.existsSync(path.join(invocation.tree, LOCK_FILE)) ? fs.readFileSync(path.join(invocation.tree, LOCK_FILE), 'utf8') : '');
   const externals = new Map();
+  const bindingOfFile = new Map();
+  let projectBound = false;
+  let toolchainLock;
+  const toolchainPackages = () => {
+    toolchainLock ??= readToolchainLock(invocation, identity);
+    return toolchainLock;
+  };
   const cargoHomes = [...new Set([invocation.env?.CARGO_HOME, realOrSelf(invocation.env?.CARGO_HOME ?? '')].filter((home) => typeof home === 'string' && home !== '' && path.isAbsolute(home)))];
   const archives = new Map();
-  // A crate label has exactly one identity: the toolchain, or one package of the Cargo.lock with its
-  // checksum. A second, different one is refused.
-  const bind = (crate, identity, where) => {
-    const known = externals.get(crate);
-    if (known === undefined) externals.set(crate, identity);
-    else if (JSON.stringify(known) !== JSON.stringify(identity)) problems.push(`the LLBC gives crate ${JSON.stringify(crate)} two identities (${JSON.stringify(known)} and ${JSON.stringify(identity)}; the second at ${where})`);
+  // A crate label is bound per source: the toolchain, or one package of a Cargo.lock (the directory
+  // cargo unpacks it into) with its checksum. A package has one identity, so a second, different one
+  // for the same source is refused. A label that several packages stand behind (two versions of one
+  // crate) is told apart below, by the source file each of its items comes from.
+  const bind = (crate, source, binding, where, fileId) => {
+    const known = externals.get(crate) ?? new Map();
+    externals.set(crate, known);
+    const prior = known.get(source);
+    if (prior === undefined) known.set(source, binding);
+    else if (JSON.stringify(prior) !== JSON.stringify(binding)) problems.push(`the LLBC gives crate ${JSON.stringify(crate)} two identities (${JSON.stringify(prior)} and ${JSON.stringify(binding)}; the second at ${where})`);
+    if (Number.isInteger(fileId)) bindingOfFile.set(fileId, `${crate}\0${source}`);
   };
   const declaredLabels = new Set([invocation.crate, ...declared.map((entry) => entry.crate)]);
   // Every file of the LLBC lands in exactly one class or the stage fails: a file of the prepared copy,
@@ -2678,7 +2749,7 @@ function inspectLlbc(file, invocation, sources) {
     const kind = llbcPathClass(entry?.name, treeRoots, cargoHomes);
     if (kind.form === 'toolchain') {
       if (!TOOLCHAIN_CRATES.has(entry.crate_name)) problems.push(`the LLBC reads a toolchain source file ${entry.name.Local} but labels it with crate ${label}, which is not a crate of the toolchain`);
-      else bind(entry.crate_name, { origin: 'toolchain' }, entry.name.Local);
+      else bind(entry.crate_name, 'toolchain', { origin: 'toolchain' }, entry.name.Local, entry.id);
       continue;
     }
     if (kind.form === 'registry') {
@@ -2688,19 +2759,37 @@ function inspectLlbc(file, invocation, sources) {
       // a plain file in its place in cargo's unpacked copy, holding the bytes of the archive's entry.
       // The label may be neither a declared crate (whose sources are files of the copy) nor a crate
       // of the toolchain, whatever the path looks like.
-      const locked = lock.get(kind.directory);
+      let locked = lock.get(kind.directory);
+      let lockedBy = 'project';
+      let unavailable = null;
+      const lockLabel = () => (lockedBy === 'toolchain' ? `library ${LOCK_FILE} of the toolchain` : LOCK_FILE);
+      // Only a package the project's lock does not list at all is looked up in the toolchain's lock: a
+      // listed package with a bad checksum or a source that is not a registry stays refused as it is.
+      if (locked === undefined) {
+        const fallback = toolchainPackages();
+        if (fallback.problem === undefined) {
+          locked = fallback.packages.get(kind.directory);
+          lockedBy = 'toolchain';
+        } else unavailable = fallback.problem;
+      }
       const archive = path.join(kind.home, 'registry', 'cache', kind.index, `${kind.directory}.crate`);
       if (typeof entry.crate_name !== 'string' || declaredLabels.has(entry.crate_name) || TOOLCHAIN_CRATES.has(entry.crate_name)) {
         problems.push(`the LLBC labels the registry source ${entry.name.Local} with crate ${label}, which is a declared crate or a crate of the toolchain; a registry package cannot be either`);
       } else if (!locked || typeof locked.source !== 'string' || !locked.source.startsWith('registry+')) {
-        problems.push(`the LLBC reads ${entry.name.Local} (crate ${label}), but ${kind.directory} is not a registry package of the ${LOCK_FILE} in the copy`);
+        problems.push(`the LLBC reads ${entry.name.Local} (crate ${label}), but ${kind.directory} is not a registry package of the ${LOCK_FILE} in the copy${lockedBy === 'toolchain' ? ' or of the library lock of the toolchain' : ''}${unavailable === null ? '' : ` (the library lock of the toolchain was not used: ${unavailable})`}`);
       } else if (locked.checksum === null) {
-        problems.push(`the ${LOCK_FILE} in the copy records no checksum for ${kind.directory}, so the source the LLBC reads (${entry.name.Local}, crate ${label}) cannot be bound to the package`);
+        problems.push(`the ${lockedBy === 'toolchain' ? lockLabel() : `${LOCK_FILE} in the copy`} records no checksum for ${kind.directory}, so the source the LLBC reads (${entry.name.Local}, crate ${label}) cannot be bound to the package`);
       } else if (!fs.existsSync(archive)) {
-        problems.push(`the cargo cache holds no archive ${archive}, so the checksum of ${kind.directory} in the ${LOCK_FILE} cannot be checked against the package the LLBC reads (${entry.name.Local}, crate ${label}); fetch it with the same CARGO_HOME`);
+        problems.push(`the cargo cache holds no archive ${archive}, so the checksum of ${kind.directory} in the ${lockLabel()} cannot be checked against the package the LLBC reads (${entry.name.Local}, crate ${label}); fetch it with the same CARGO_HOME`);
       } else {
         if (!archives.has(archive)) {
-          const bytes = fs.readFileSync(archive);
+          let bytes;
+          try {
+            bytes = fs.readFileSync(archive);
+          } catch (error) {
+            problems.push(`the cargo cache archive ${archive} cannot be read (${error.code ?? error.message}), so the checksum of ${kind.directory} cannot be checked against the package the LLBC reads (${entry.name.Local}, crate ${label})`);
+            continue;
+          }
           const hash = sha256(bytes);
           let entries = null;
           let unreadable = null;
@@ -2718,19 +2807,24 @@ function inspectLlbc(file, invocation, sources) {
           if (!loaded.reported) {
             loaded.reported = true;
             problems.push(loaded.hash !== locked.checksum
-              ? `the archive ${kind.directory}.crate in the cargo cache hashes to ${loaded.hash}, not the ${locked.checksum} that the ${LOCK_FILE} records for it`
-              : `the archive ${kind.directory}.crate in the cargo cache has the checksum the ${LOCK_FILE} records, but it cannot be read as a package: ${loaded.unreadable}`);
+              ? `the archive ${kind.directory}.crate in the cargo cache hashes to ${loaded.hash}, not the ${locked.checksum} that the ${lockLabel()} records for it`
+              : `the archive ${kind.directory}.crate in the cargo cache has the checksum the ${lockLabel()} records, but it cannot be read as a package: ${loaded.unreadable}`);
           }
         } else {
           const found = registrySourceProblems(entry, kind, loaded.entries);
           problems.push(...found);
-          if (found.length === 0) bind(entry.crate_name, { origin: 'registry', package: locked.name, version: locked.version, checksum: locked.checksum }, entry.name.Local);
+          if (found.length === 0) {
+            projectBound ||= lockedBy === 'project';
+            bind(entry.crate_name, kind.directory, { origin: 'registry', package: locked.name, version: locked.version, checksum: locked.checksum, ...(lockedBy === 'toolchain' ? { lock: 'toolchain' } : {}) }, entry.name.Local, entry.id);
+          }
         }
       }
       continue;
     }
     if (kind.form === 'outside') {
-      problems.push(`the LLBC reads ${kind.shown} (crate ${label}), which lies outside the extraction copy and is neither the toolchain nor a registry package: another tree, or a file Charon found by an absolute path`);
+      problems.push(kind.parent
+        ? `the LLBC reads ${kind.shown} (crate ${label}), whose written name has a parent step (..); such a name is never normalized or read, because normalizing it would check another file than the one written`
+        : `the LLBC reads ${kind.shown} (crate ${label}), which lies outside the extraction copy and is neither the toolchain nor a registry package: another tree, or a file Charon found by an absolute path`);
       continue;
     }
     if (kind.form === 'unsurveyed') {
@@ -2768,14 +2862,32 @@ function inspectLlbc(file, invocation, sources) {
   const foreignCrates = [...reachedCrates(translated)].filter((crate) => crate !== invocation.crate).sort().map((crate) => {
     if (targets.some((entry) => entry.crate === crate)) return { crate, kind: 'target' };
     if (nonTargets.some((entry) => entry.crate === crate)) return { crate, kind: 'non-target' };
-    const known = externals.get(crate) ?? (TOOLCHAIN_CRATES.has(crate) ? { origin: 'toolchain' } : null);
+    const bindings = externals.get(crate);
+    if (bindings !== undefined && bindings.size > 1) {
+      // One label, several packages (two versions of one crate): every item of the crate has to name the
+      // source file it was translated from, and that file has to be one the LLBC bound to a package of
+      // this label. An item that does not says nothing about which package it belongs to.
+      const sources = [...bindings.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      let undistinguished = 0;
+      for (const kind of LLBC_ITEM_KINDS) {
+        for (const decl of Array.isArray(translated?.[kind]) ? translated[kind] : []) {
+          if (decl?.item_meta?.name?.[0]?.Ident?.[0] !== crate) continue;
+          if (!(bindingOfFile.get(spanFileId(decl.item_meta.span)) ?? '').startsWith(`${crate}\0`)) undistinguished += 1;
+        }
+      }
+      if (undistinguished > 0) {
+        problems.push(`the LLBC gives crate ${JSON.stringify(crate)} ${sources.length} packages (${sources.map(([source]) => source).join(', ')}), and ${undistinguished} of its items name no source file that says which one they belong to; nothing tells the packages apart`);
+      }
+      return { crate, kind: 'external', origin: 'registry', bindings: sources.map(([, binding]) => binding) };
+    }
+    const known = bindings === undefined ? (TOOLCHAIN_CRATES.has(crate) ? { origin: 'toolchain' } : null) : [...bindings.values()][0];
     if (known === null) {
       problems.push(`the LLBC reaches crate ${crate}, which is not a declared crate or the toolchain and has no source file of a registry package of the ${LOCK_FILE} in the copy; nothing establishes where it comes from`);
       return { crate, kind: 'external', origin: 'unknown' };
     }
     return { crate, kind: 'external', ...known };
   });
-  return { problems, info: { crate: translated.crate_name, ...llbcErrorItems(llbc, translated), foreignSources: foreign.sort(byFile), nonTargetSources: nonTargetSources.sort(byFile), foreignCrates } };
+  return { problems, info: { crate: translated.crate_name, ...llbcErrorItems(llbc, translated), foreignSources: foreign.sort(byFile), nonTargetSources: nonTargetSources.sort(byFile), foreignCrates, ...(projectBound ? { projectLock: { origin: 'project', path: LOCK_FILE, sha256: sources[LOCK_FILE]?.sha256 ?? null } } : {}), ...(toolchainLock?.info ? { toolchainLock: toolchainLock.info } : {}) } };
 }
 
 function beginStage(chain, stage) {
@@ -2797,7 +2909,7 @@ function settle(files, record, reasons) {
 function runTool(file, argv, cwd, env, log) {
   const fd = fs.openSync(log, 'wx');
   try {
-    const run = spawnSync(file, argv, { cwd, env, stdio: ['ignore', fd, fd] });
+    const run = spawnSync(file, argv, { cwd, env: { ...env, ...buildJobs() }, stdio: ['ignore', fd, fd] });
     return { exitCode: run.status, signal: run.signal, error: run.error ? run.error.code ?? run.error.message : null };
   } finally {
     fs.closeSync(fd);
@@ -2830,6 +2942,7 @@ function stageBase(chain, stage) {
 function runCharon(chain) {
   const inv = chain.invocation;
   const { out } = chain.attempt;
+  buildJobs();
   if (lexists(inv.llbc)) refuse('attempt-refused', `${inv.llbc} already exists; the LLBC must be produced by this attempt`);
   const copy = copyRoot(out);
   verifyTree({ out: copy });
@@ -2847,7 +2960,7 @@ function runCharon(chain) {
   let info = null;
   if (!llbc?.sha256) reasons.push(`Charon produced no LLBC file at ${inv.llbc}`);
   else if (reasons.length === 0) {
-    const checked = inspectLlbc(inv.llbc, inv, chain.manifest.final.files);
+    const checked = inspectLlbc(inv.llbc, inv, chain.manifest.final.files, chain.attempt.identity);
     reasons.push(...checked.problems);
     info = checked.info;
   }
@@ -2877,6 +2990,7 @@ function runAeneas(chain) {
   const inv = chain.invocation;
   const { out } = chain.attempt;
   const charon = chain.stages.charon.record;
+  buildJobs();
   if (fileState(inv.llbc)?.sha256 !== charon.llbcSha256) refuse('attempt-refused', 'the LLBC differs from the one the Charon stage recorded');
   try {
     fs.mkdirSync(inv.aeneasDest);
