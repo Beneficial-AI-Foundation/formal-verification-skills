@@ -27,30 +27,18 @@ const REPOSITORY_URL = 'https://github.com/Beneficial-AI-Foundation/formal-verif
 const MARKETPLACE_ID = 'beneficial-ai-foundation';
 const SCRIPT_FILES = [
   'fvs-auto.mjs',
-  'fvs-auto-driver.mjs',
   'fvs-auto-agreement.mjs',
   'fvs-auto-permissions.mjs',
   'fvs-auto-push.mjs',
-  'fvs-auto-actor-permissions.py',
   'fvs-execution.mjs',
-  'fvs-auto-resume.mjs',
-  'fvs-auto-transitions.mjs',
   'fvs-auto-bundle.mjs',
-  'fvs-auto-respec.mjs',
-  'fvs-auto-reduced.mjs',
-  'fvs-project-memory.mjs',
   'fvs-checker.mjs',
-  'fvs-checker-auto.mjs',
   'fvs-build-check.mjs',
   'fvs-checker-build.mjs',
   'FvsKernelAudit.lean',
-  'fvs-closure-plan.mjs',
-  'fvs-contract-registry.mjs',
   'fvs-codex-think.mjs',
   'fvs-extract-patches.mjs',
   'fvs-kb-query.py',
-  'fvs-lean-constants.mjs',
-  'fvs-lean-graph.mjs',
   'fvs-lean-style-check.mjs',
   'fvs-refactor-report.mjs',
   'fvs-model-external.mjs',
@@ -58,7 +46,6 @@ const SCRIPT_FILES = [
   'fvs-probe-inventory.mjs',
   'fvs-probe-linux.mjs',
   'fvs-review-grounding.mjs',
-  'fvs-rust-identity.mjs',
   'fvs-spec-review.mjs',
 ];
 
@@ -91,11 +78,11 @@ Source artifact version: ${VERSION}. This is not evidence that an npm version,
 public tag, catalog pin or release is available. Public source: ${REPOSITORY_URL}.
 Native help source: ${REPOSITORY_URL}/blob/main/commands/fvs/help.md.
 
-For an unpublished prerelease, use the complete immutable source lane below. The
-source version does not promise an npm or marketplace pin. After verifying that
-complete sourceRoot, its fv-skills/references/auto-setup.md gives the SWVF host,
-per-worker installation and optional existing-store memory checklist. Setup does
-not initialize Beads or start a verification run.
+For an unpublished version, use the complete immutable source lane below. The
+source version does not promise an npm or marketplace pin. After you verify that
+complete sourceRoot, its fv-skills/references/auto-setup.md covers installing FVS
+for each worker and the optional Beads memory. Setup does not initialize Beads or
+start a verification run.
 
 ## Consent
 

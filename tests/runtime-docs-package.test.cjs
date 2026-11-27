@@ -194,15 +194,15 @@ if (process.argv.includes('--package-fixture')) {
     assert.ok(readme.includes('https://github.com/open-gsd/gsd-core'));
     assert.ok(readme.includes('https://pi.dev/packages/fv-skills-baif'));
     const flatReadme = readme.replace(/\s+/g, ' ');
-    assert.ok(flatReadme.includes('The agreed scope stays explicit. The optional strict lane also needs an execution grant.'));
-    assert.ok(flatReadme.includes('decides what is accepted on the default path.'));
+    assert.ok(flatReadme.includes('The agreed scope stays explicit. Project memory is optional.'));
+    assert.ok(!flatReadme.includes('strict lane'));
     assert.ok(!flatReadme.includes('Initial scope and execution grants remain explicit'));
   });
   it('rc3 onboarding separates exact source installation from optional project memory', () => {
     const setup = fs.readFileSync(path.join(ROOT, 'fv-skills/references/auto-setup.md'), 'utf8');
     const rc = setup.slice(setup.indexOf('## Rc3 exact-source installation'), setup.indexOf('## V2 run policy'));
     for (const token of ['FVS_SHA=', 'git -C "$FVS_SOURCE" rev-parse HEAD', '--claude --local',
-      'pi install "$FVS_SOURCE" --local', 'each worker worktree', 'existing Beads', '1.3.1', 'worker-readonly']) {
+      'pi install "$FVS_SOURCE" --local', 'each worker worktree', 'Beads is optional']) {
       assert.ok(rc.includes(token), token);
     }
     const flatRc = rc.replace(/\s+/g, ' ');
@@ -210,7 +210,7 @@ if (process.argv.includes('--package-fixture')) {
     assert.match(flatRc, /in the sandbox's home with a global install, or in each worktree with a local one/);
     assert.match(flatRc, /A worktree does not share an ignored local install/);
     assert.match(flatRc, /FVS installs none of it and checks for none/);
-    assert.match(rc, /installing FVS never runs `bd init`/);
+    assert.match(rc, /FVS never runs `bd init`/);
     assert.match(rc, /local markdown issues/);
     assert.match(rc, /user-assisted Aeneas/);
     assert.match(rc, /version string.*floating branch/s);
@@ -223,50 +223,18 @@ if (process.argv.includes('--package-fixture')) {
     for (const token of ['hooks/dist/fvs-check-update.js', 'hooks/dist/fvs-statusline.js',
       'raw Git checkout', 'mcpServers.lean-lsp', 'before native startup', 'externally prepared',
       'profile-blocked', 'identity, correspondence and eligibility',
-      'uncertain reservation with no closure route', 'retain the old run as a partial',
-      'failed-attempt history and applicable limits/accounting',
-      'Start a fresh run root only after the old launch and any created session are conclusively stopped or absent',
-      'existing authorization covers the new attempt', 'If termination remains uncertain, HOLD',
-      'not a same-run resume', 'do not synthesize an after-event or delete the pending reservation',
-      'its worker can never acknowledge', 'marker is not beside the packet file', 'only still pending is not this case',
       "approves the controller's commands in the controller's own session", "only after the owner's yes, writes a minimal project allowlist",
       'it writes no other permission setting',
       'one simple, auditable command per step', 'an unattended prompt may be aborted',
-      'reshape it to avoid review', 'denied before it started had no effect', 'is uncertain: the effect may have run',
-      'never assume it did nothing', 'cannot promise that a host permission classifier allows any command',
-      'no run of the strict lane has reached a checker acceptance or rejection', 'belong to the optional strict lane',
-      'a missing Aeneas or Charon is a warning', 'a released specification author cannot be closed',
-      "register each node's contract in dependency order", 'fvs-contract-registry.mjs" register --plan',
-      'Exit 6 with state `needs-review` is the expected result', 'first proposal is `review-or-revise`',
-      'only under the fresh-root conditions above', 'for projects whose pinned packages provide it',
-      'Resume the bootstrap recipe', 'and no old assignment', "continues through the reviewer's close",
-      'the stop records that absence',
-      'The reviewer must be a different session and run', 'Never hand-write start markers, progress or',
-      'Closing a proof worker after a completed proof', 'not the automatic path from no specifications',
-      'HOLD continuation after it', 'Do not let the controller propose or launch anything until',
-      'the checker returns a typed error (for example `audit-failed`)', 'reports the effect as `execution-unverified`',
-      'The orchestration layer has no typed rejection', 'Continue only through a conclusive failure route the engine admits',
-      'a real action with its exact before, completion, basis and current head']) assert.ok(rc.includes(token), token);
-    for (const gone of ['continue with a fresh proof attempt', 'Reconcile with the action instead', 'refuses its receipt as `transition-command-unverified`']) assert.ok(!rc.includes(gone), gone);
-    const unblock = rc.slice(rc.indexOf('a released specification author cannot be closed'));
-    const steps = ['lake exe cache get', '/fvs:auto-init', 'register each node', 'status', 'first proposal is'].map(token => unblock.indexOf(token));
-    assert.ok(steps.every((at, i) => at >= 0 && (i === 0 || at > steps[i - 1])), 'manual unblock order ' + steps);
-    const transitions = fs.readFileSync(path.join(ROOT, 'fv-skills/references/auto-transitions.md'), 'utf8');
-    const recipe = section(transitions, '### Bootstrap: agreement to first dispatch', '### Actors and permissions');
-    for (const token of ['`redactAOProfile` and `transitionSnapshot` come from', '`acknowledgeWorkPacket` come from',
-      '`runId` and `ao` stay fixed for the run', 'Never reuse a', 'normally returns a verified `facts-recorded-partial`', 'admitted only by its own',
-      'still consumes the result', 'including the coordinator session','Prepare every request fresh',
-      'Stop instead at a refusal or a blocking'])assert.ok(recipe.includes(token), token);
-    const boot = recipe.slice(recipe.indexOf('1. **Agreement.**'));
-    const order =["phase:'start'", 'recordCheckpoint', 'redactAOProfile', 'advanceOnce', 'runPairedEffect', 'recordAfter',
-      'verifyWorkerStartup', 'same directory as the packet', 'transition-marker-invalid', 'acknowledgeWorkPacket'].map(token => boot.indexOf(token));
-    assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), 'bootstrap recipe order ' + order);
+      'reshape it to avoid review', 'cannot promise that a host permission classifier allows any command',
+      'a missing Aeneas or Charon is a warning']) assert.ok(rc.includes(token), token);
+    for (const gone of ['strict lane', 'closure route', 'start marker']) assert.ok(!rc.includes(gone), gone);
     const help = section(fs.readFileSync(path.join(ROOT, 'commands/fvs/help.md'), 'utf8'),
       '### Auto (`/fvs:auto`)', '### Context (`/fvs:context`)');
     assert.doesNotMatch(help, /milestone 2 functionality not yet available|is safe to rerun/);
     for (const token of ['fresh adversarial reviewer', 'formal/specs/Specs', 'fresh clean copy',
-      'new draft pull requests', 'uncertain effect']) assert.ok(help.includes(token), token);
-    assert.doesNotMatch(help, /authorized v2 controller context|production driver/);
+      'new draft pull requests', 'any environment that starts workers in their own worktrees']) assert.ok(help.includes(token), token);
+    assert.doesNotMatch(help, /authorized v2 controller context|production driver|strict lane|Agent Orchestrator/);
     for (const file of ['commands/fvs/auto-init.md', 'fv-skills/workflows/auto-init.md']) {
       const body = fs.readFileSync(path.join(ROOT, file), 'utf8');
       assert.match(body, /Fresh rc3 setup requires the declared Aeneas/);

@@ -41,7 +41,7 @@ it('real negatives detect omission of each core identity/replay guard', { skip: 
     };
     const reference = compile('reference', c.before), candidate = compile('candidate', c.after);
     const script = path.join(root, 'fvs-checker.mjs'), helper = path.join(root, 'FvsKernelAudit.lean');
-    fs.copyFileSync(rootScript, script); const original = fs.readFileSync(rootHelper, 'utf8');
+    fs.copyFileSync(rootScript, script); fs.copyFileSync(path.resolve(__dirname, '../scripts/fvs-execution.mjs'), path.join(root, 'fvs-execution.mjs')); const original = fs.readFileSync(rootHelper, 'utf8');
     assert.equal(original.split(c.from).length, 2, 'mutation must identify one exact logical guard');
     fs.writeFileSync(helper, original.replace(c.from, c.to).replace('open Lean\n', 'open Lean\nset_option linter.unusedVariables false\n'));
     fs.writeFileSync(path.join(root, 'mutation.json'), JSON.stringify({ guard: c.name, logicalOmission: c.from, replacement: c.to,

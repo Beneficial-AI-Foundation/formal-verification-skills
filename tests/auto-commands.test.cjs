@@ -26,9 +26,11 @@ const PLATFORM = 'aarch64-apple-darwin';
 const TMP = fs.realpathSync(os.tmpdir());
 const temporaryDirectories = [];
 let auto = null;
+let readOnlyRun = null;
 
 before(async () => {
   auto = await import(pathToFileURL(SCRIPT).href);
+  ({ readOnlyRun } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'fvs-probe-inventory.mjs')).href));
 });
 
 after(() => {
@@ -63,6 +65,12 @@ function withStubs(bin, fn) {
       else process.env[key] = value;
     }
   }
+}
+
+// Whether the profile's confined version checks can run for this project root and tool directory. A stub
+// that exits 0 under the same confinement stands in for the checks, so what it says is what the profile gets.
+function confinedAt(root, bin = BIN) {
+  return withStubs(bin, () => readOnlyRun('/bin/sh', ['-c', 'exit 0'], root, { projectRoot: root }).ok);
 }
 
 function binWithout(...absent) {
@@ -206,7 +214,7 @@ describe('auto-init setup state', () => {
     const root=project(),result=init(root,{source:CHOICES.source,scope:CHOICES.scope,limits:{}});
     assert.equal(result.code,'created');const state=JSON.parse(fs.readFileSync(stateFile(root),'utf8'));
     assert.equal(state.schemaVersion,2);assert.deepEqual(state.choices.limits,{workers:3});
-    assert.deepEqual(state.choices.budget,{kind:'none'});assert.deepEqual(state.choices.memory,{mode:'disabled'});
+    assert.deepEqual(state.choices.budget,{kind:'none'});assert.equal(Object.hasOwn(state.choices,'memory'),false,'no memory policy is recorded');
   });
 
   it('missing or invalid choices are refused before anything is written', () => {
@@ -448,9 +456,12 @@ describe('auto-extract extraction record: recorded extraction attempt', () => {
       '## Decisions\n```fvs-auto-agreement\n' + JSON.stringify(agreement) + '\n```\n');
     auto.recordAgreement({ projectRoot: root, agreement });
     const history = auto.readState({ projectRoot: root }).state.agreements;
-    const { fakeStore } = require('./helpers/memory-fixture.cjs');
-    auto.recordMemory({ projectRoot: root, registration: fakeStore(root) });
+    // A state written by an earlier release can carry memory bindings; they stay readable and are kept.
+    const recorded = JSON.parse(fs.readFileSync(stateFile(root), 'utf8'));
+    recorded.memoryBindings = [];
+    fs.writeFileSync(stateFile(root), JSON.stringify(recorded, null, 2) + '\n');
     const memoryBindings = auto.readState({ projectRoot: root }).state.memoryBindings;
+    assert.deepEqual(memoryBindings, []);
     const out = attempted(root);
     const result = record(root, out, 0);
     assert.equal(result.code, 'recorded', JSON.stringify(result));
@@ -836,18 +847,20 @@ describe('auto-extract extraction record', () => {
     assert.match(auto.readState({ projectRoot: root }).nextAction, /\/fvs:auto-extract/);
   });
 
-  it('without a probe the stage runs reduced with a warning, and installing it refreshes only the profile', () => {
+  it('without a probe the stage is still ready, and installing it refreshes only the profile', () => {
     const root = project();
-    assert.equal(init(root, CHOICES, { bin: binWithout('probe-aeneas') }).code, 'created');
+    const lackingProbe = binWithout('probe-aeneas');
+    assert.equal(init(root, CHOICES, { bin: lackingProbe }).code, 'created');
     const { out } = prepared(root);
     assert.equal(record(root, out, 0).code, 'recorded');
     const blocked = auto.readState({ projectRoot: root });
-    assert.equal(blocked.readiness.find((entry) => entry.stage === 'auto-top-specs').status, 'ready-reduced');
+    // Where lake --version cannot be confined for this root the stage reads ready-unchecked; it advances either way.
+    assert.equal(blocked.readiness.find((entry) => entry.stage === 'auto-top-specs').status, confinedAt(root, lackingProbe) ? 'ready' : 'ready-unchecked');
     assert.equal(blocked.phase, 'specs');
-    assert.match(blocked.nextAction, /^Run \/fvs:auto-top-specs from the orchestrator session for the spec phase: .* Warning: auto-top-specs: ready, reduced - without probe-aeneas; /);
-    assert.match(blocked.nextAction, /To restore, the owner can install probe-aeneas \(or set its path override\), then rerun \/fvs:auto-init/);
-    assert.match(blocked.warnings[0], /^auto-top-specs: ready, reduced - without probe-aeneas; /);
-    assert.match(blocked.warnings[1], /^no agreement is recorded: .*the spec phase does not wait for it$/);
+    assert.match(blocked.nextAction, /^Run \/fvs:auto-top-specs from the orchestrator session for the spec phase/);
+    assert.doesNotMatch(blocked.nextAction, /reduced|probe-aeneas/);
+    assert.match(blocked.warnings[0], /^no agreement is recorded: .*the spec phase does not wait for it$/);
+    assert.equal(blocked.warnings.length, 1);
 
     // The owner installs probe-aeneas; the agent reruns init-state with the same choices.
     const refreshed = init(root);
@@ -856,7 +869,7 @@ describe('auto-extract extraction record', () => {
     assert.deepEqual(after.extraction, blocked.state.extraction, 'the extraction is kept');
     assert.deepEqual(after.choices, blocked.state.choices);
     assert.equal(after.choicesGeneration, blocked.state.choicesGeneration, 'a refresh is not a choice change');
-    assert.equal(after.profile.probes.find((entry) => entry.id === 'probe-aeneas').status, 'present-unqualified');
+    assert.equal(after.profile.probes.find((entry) => entry.id === 'probe-aeneas').status, confinedAt(root) ? 'present-unqualified' : 'not-checked');
     assert.match(refreshed.nextAction, /^Run \/fvs:auto-top-specs from the orchestrator session for the spec phase/);
     assert.doesNotMatch(refreshed.nextAction, /ready, reduced/);
     const bytes = fs.readFileSync(stateFile(root));
@@ -887,7 +900,7 @@ describe('auto-extract extraction record', () => {
     assert.equal(refreshed.code, 'state-changed', JSON.stringify(refreshed));
     const state = JSON.parse(fs.readFileSync(stateFile(root), 'utf8'));
     assert.equal(state.roadmap.decision, 'declined', 'the newer decision survives');
-    assert.equal(state.profile.probes.find((entry) => entry.id === 'probe-aeneas').status, 'present-unqualified', 'the stale refresh wrote nothing');
+    assert.equal(state.profile.probes.find((entry) => entry.id === 'probe-aeneas').status, confinedAt(root) ? 'present-unqualified' : 'not-checked', 'the stale refresh wrote nothing');
     assert.equal(fs.existsSync(`${stateFile(root)}.lock`), false);
 
     const retried = init(root, CHOICES, { bin: binWithout('probe-aeneas') });
@@ -952,14 +965,12 @@ describe('auto-extract extraction record', () => {
     state.profile.probes = ['probe-aeneas', 'probe-rust', 'scip', 'rust-analyzer', 'probe-lean']
       .map((id) => ({ id, status: 'present-unqualified', path: `/opt/${id}`, lost: null }));
     fs.writeFileSync(stateFile(root), JSON.stringify(state));
-    const unverified = /^auto-top-specs: ready, unverified - probe-aeneas, probe-rust, scip, rust-analyzer, probe-lean not qualified/;
     const first = auto.readState({ projectRoot: root });
     assert.equal(first.phase, 'specs');
     assert.match(first.nextAction, /^Run \/fvs:auto-top-specs from the orchestrator session for the spec phase: .*draft spec PR on the project's own repository/);
     assert.doesNotMatch(first.nextAction, /grants|stage profile \(|permission-ready|Before \/fvs/);
-    assert.equal(first.warnings.length, 2);
-    assert.match(first.warnings[0], unverified);
-    assert.match(first.warnings[1], /^no agreement is recorded/);
+    assert.equal(first.warnings.length, 1);
+    assert.match(first.warnings[0], /^no agreement is recorded/);
 
     const agree = (execution, generation, contextVersion) => {
       const agreement = {
@@ -978,16 +989,37 @@ describe('auto-extract extraction record', () => {
     agree(null, 0, 1);
     const agreed = auto.readState({ projectRoot: root });
     assert.equal(agreed.phase, 'specs', 'an agreement without an execution grant does not hold the spec phase');
-    assert.equal(agreed.warnings.length, 1);
-    assert.match(agreed.warnings[0], unverified);
-    assert.match(agreed.nextAction, /Warning: auto-top-specs: ready, unverified - /);
+    assert.equal(agreed.warnings.length, 0);
+    assert.doesNotMatch(agreed.nextAction, /Warning:/);
 
     const advanced = JSON.parse(fs.readFileSync(stateFile(root), 'utf8'));
     advanced.choicesGeneration += 1;
     fs.writeFileSync(stateFile(root), JSON.stringify(advanced));
     const outdated = auto.readState({ projectRoot: root });
     assert.equal(outdated.phase, 'specs');
-    assert.match(outdated.warnings[1], /^the recorded agreement covers earlier choices: .*does not wait for it$/);
+    assert.match(outdated.warnings[0], /^the recorded agreement covers earlier choices: .*does not wait for it$/);
+  });
+
+  it('a recorded launcher failure holds the run at setup, and an unperformed check does not', () => {
+    const root = project();
+    init(root);
+    const { out } = prepared(root);
+    assert.equal(record(root, out, 0).code, 'recorded');
+    const withLean = (change) => {
+      const state = JSON.parse(fs.readFileSync(stateFile(root), 'utf8'));
+      const lean = state.profile.items.find((entry) => entry.id === 'lean');
+      Object.assign(lean, change(lean));
+      fs.writeFileSync(stateFile(root), JSON.stringify(state));
+      return auto.readState({ projectRoot: root });
+    };
+    const failed = withLean((lean) => ({ verdict: 'available-but-unverified', reason: 'lake is on PATH but lake --version failed in the project: error: toolchain not installed',
+      nextStep: 'Run lake --version in the project root; elan may first need to install leanprover/lean4:v4.31.0.', evidence: { ...lean.evidence, lakeCheck: 'failed' } }));
+    assert.equal(failed.phase, 'setup');
+    assert.match(failed.nextAction, /^\/fvs:auto-top-specs cannot run here yet: it is not able to run lean: lake --version failed\. First, the owner must run lake --version in the project root; elan may first need to install /);
+    const unperformed = withLean((lean) => ({ verdict: 'available-but-unverified', reason: 'lake is on PATH; its version was not checked: no read-only confinement',
+      evidence: { ...lean.evidence, lakeCheck: 'not-performed' } }));
+    assert.equal(unperformed.phase, 'specs', 'a check that was not performed does not stop the spec phase');
+    assert.doesNotMatch(unperformed.nextAction, /cannot run here/);
   });
 
   it('no flag lets a caller state the result', () => {
@@ -1240,9 +1272,7 @@ describe('auto command and workflow text', () => {
     }
   });
 
-  it('no workflow or command asks for an ao command anywhere, and the strict lane note is the only place that names the CLI', () => {
-    // The one sentence of the two stage workflows that says the optional strict lane needs the ao CLI in this release.
-    const STRICT_NOTE = /\(in\s+3\.0\.0-rc3\s+it\s+drives\s+an\s+Agent\s+Orchestrator\s+controller\s+and\s+needs\s+its\s+`ao`\s+CLI\)/;
+  it('no auto workflow or command names an ao command or a development environment', () => {
     const AO_COMMAND = /\bao\s+(?:spawn|send|session|report|review|project|preview|browser|artifact|kill|steer|get|ls|claim-pr)\b/;
     const PROBE = /command -v\s+ao\b|which\s+ao\b|ao\s+--version/;
     const NAMES = /\bao\b|\bAO\b|AO_|Agent Orchestrator/;
@@ -1250,28 +1280,15 @@ describe('auto command and workflow text', () => {
     assert.match('## Step 2: Inspect\n\n```bash\ncommand -v ao >/dev/null || exit 1\n```', PROBE);
     assert.match('Run `ao send --session x --message hi` to tell the worker.', AO_COMMAND);
     assert.match('Start the worker with Agent Orchestrator.', NAMES);
-    assert.match('The strict lane needs its `ao` CLI.', NAMES);
-    assert.doesNotMatch('Sentence one. (in 3.0.0-rc3 it drives an Agent Orchestrator controller and needs its `ao` CLI) Sentence two.'.replace(STRICT_NOTE, ''), NAMES, 'the note itself is the only text taken out');
-    assert.match('The worker needs its `ao` CLI (in 3.0.0-rc3 it drives an Agent Orchestrator controller and needs its `ao` CLI).'.replace(STRICT_NOTE, ''), NAMES, 'an ao mention outside the note stays caught');
-    for (const name of members) {
-      const workflow = read(`fv-skills/workflows/${name}.md`);
-      const command = read(`commands/fvs/${name}.md`);
-      for (const [label, body] of [['workflow', workflow], ['command', command]]) {
-        // A probe of the ao CLI is never part of any step, in the strict part either.
-        assert.doesNotMatch(body, PROBE, `${name} ${label} probes for ao`);
-        assert.doesNotMatch(body, AO_COMMAND, `${name} ${label} names an ao command`);
-      }
-      // Outside the strict lane note and the init workflow's strict section no text names an environment.
-      const openWorkflow = (name === 'auto-init' ? workflow.slice(0, workflow.indexOf('\n## Optional strict lane')) : workflow).replace(STRICT_NOTE, '');
-      assert.doesNotMatch(openWorkflow, NAMES, `${name} workflow names an environment outside the strict lane`);
-      assert.doesNotMatch(command, NAMES, `${name} command names an environment`);
-    }
-    // The init workflow says nothing about ao before its strict section, and its strict section is marked optional.
-    const init = read('fv-skills/workflows/auto-init.md');
-    assert.ok(init.indexOf('\n## Optional strict lane') > 0);
-    assert.match(init, /Everything above works without this section, and the relaxed path never calls what is in it/);
-    for (const name of ['auto-top-specs', 'auto-execute']) {
-      assert.match(read(`fv-skills/workflows/${name}.md`), STRICT_NOTE, `${name} keeps the strict lane note`);
+    assert.match('The worker needs its `ao` CLI.', NAMES);
+    const files = [...fs.readdirSync(path.join(ROOT, 'fv-skills/workflows')).filter((f) => /^auto.*\.md$/.test(f)).map((f) => `fv-skills/workflows/${f}`),
+      ...fs.readdirSync(path.join(ROOT, 'commands/fvs')).filter((f) => /^auto.*\.md$/.test(f)).map((f) => `commands/fvs/${f}`)];
+    assert.ok(files.length >= 8, files.join(', '));
+    for (const file of files) {
+      const body = read(file);
+      assert.doesNotMatch(body, PROBE, `${file} probes for ao`);
+      assert.doesNotMatch(body, AO_COMMAND, `${file} names an ao command`);
+      assert.doesNotMatch(body, NAMES, `${file} names a development environment`);
     }
   });
 
@@ -1362,7 +1379,6 @@ describe('auto command and workflow text', () => {
     assert.doesNotMatch(body, /with AO, set the project's default branch/);
     assert.match(body, /If your environment does not let you write into a worker's worktree, tell the worker to fetch its own packages with `lake exe cache get`/);
     assert.match(body, /If your environment does not let you read a reviewer's worktree, have the reviewer return the report text in its final reply/);
-    assert.match(body, /in 3\.0\.0-rc3 it drives an Agent Orchestrator controller and needs its `ao` CLI/);
     assert.match(body, /The spec and proof pull requests use it as their base unless the agreement says otherwise/);
     assert.match(body, /Spawn one author first\. Check that its worktree head is the working branch head and that a new spec file compiles there, and only then spawn the rest/);
     assert.match(body, /Read the public items of the in-scope Rust modules and cross-check the list against the generated Lean/);
@@ -1444,13 +1460,6 @@ describe('auto command and workflow text', () => {
     assert.match(body, /new draft pull request/);
   });
 
-  it('top-specs says how agreement boundaries reach the closure plan as allowed axioms', () => {
-    const body = text('auto-top-specs').replace(/\s+/g, ' ');
-    assert.match(body, /Prose agreement boundaries do not match axioms automatically, so the orchestrator translates them once into exact Lean names and passes them with `--allow-axioms`/);
-    assert.doesNotMatch(body, /assumption-accepted|allowed automatically|came from where/, 'the planner does not yet allow recorded externals or record where an allowed axiom came from');
-    assert.doesNotMatch(body, /Run13|\bticket\b/);
-  });
-
   it('auto-extract hands off to the shared extractor and records every attempt through the script', () => {
     const body = text('auto-extract');
     assert.match(body, /\/fvs:aeneas-extract "\$CRATE_ROOT"/);
@@ -1500,13 +1509,8 @@ describe('auto command and workflow text', () => {
       'the record step is named as owner-run');
     assert.match(body, /The helper never records the agreement\s+and never edits the roadmap or the state/);
     assert.match(body, /Never write that reply yourself/);
-    assert.match(body, /"\$AUTO" read-state --project-root \. --require-agreement/);
     assert.match(body, /Do not ask Keep\/Change/);
     assert.match(body, /A recorded decline is not asked again/);
-    assert.match(body, /actual referenced owner response/);
-    assert.match(body, /conflicting\/missing\/superseding canonical statement stops/);
-    assert.match(body, /stored-context-current/);
-    assert.match(body, /Routine Status log appends outside the fence/);
     assert.match(body, /there is no per-round human contract approval/);
     assert.match(body, /Final PR acceptance remains human/);
     assert.match(body, /Write the scope in the\s+agreement's `boundaries` and `claims`; its `mode` keeps the first-release name `nonpublic-intent`,\s+which does not limit the scope to non-public items/);
@@ -1514,27 +1518,52 @@ describe('auto command and workflow text', () => {
     assert.ok(!/visibility join|separately permitted|ticket11/.test(body), 'the mode sentence names no landing condition');
     assert.match(body, /only `record-agreement` is the owner's, and\s+the orchestrator runs the other state-changing steps itself/);
     assert.match(body, /Agreement storage alone launches no workers/);
-    assert.match(body, /fv-skills\/references\/auto-transitions\.md/);
-    assert.match(body, /Do not infer dispatch permission from a stored agreement/);
-    assert.match(body, /verifyReconciliation/);
     assert.doesNotMatch(body, /Production driver|prepareCurrentRequest|advanceOnce|runPairedEffect/);
     assert.match(read('commands/fvs/roadmap.md'), /`\.formalising\/auto-fv\/ROADMAP\.md`; `\/fvs:auto-init`/);
     assert.match(read('fv-skills/workflows/roadmap.md'), /\*\.md\) FILE=\$ROADMAP_PATH/);
     assert.match(read('fv-skills/workflows/roadmap.md'), /Generic roadmaps outside auto-init require no machine envelope/);
   });
 
-  it('the relaxed path of init, top-specs and execute never calls the strict lane', () => {
-    const strict = /--require-agreement|record-memory|refresh-memory|prime-memory|verifyReconciliation|verifyMemoryBootstrap|fvs-auto-driver|fvs-auto-respec|run-owned|ack-work|execute-transition|prepare-review|import-review/;
-    for (const name of ['auto-init', 'auto-top-specs', 'auto-execute']) {
-      const workflow = read(`fv-skills/workflows/${name}.md`);
-      const marker = workflow.indexOf('## Optional strict lane');
-      const relaxed = marker === -1 ? workflow : workflow.slice(0, marker);
-      assert.doesNotMatch(relaxed, strict, `${name} relaxed text calls the strict lane`);
-      assert.match(relaxed, /"\$AUTO" read-state --project-root \.\n/, `${name} reads state plainly`);
-      assert.doesNotMatch(read(`commands/fvs/${name}.md`), strict, `${name} command text calls the strict lane`);
+  it('no auto workflow or command calls a retired strict-lane verb, and the engine refuses each', () => {
+    const RETIRED = ['record-memory', 'prime-memory', 'refresh-memory', 'checkpoint', 'state', 'next-transition', 'execute-transition', 'verify-transition',
+      'verify-startup', 'ack-work', 'run-owned', 'record-progress', 'observe-progress', 'read-progress', 'freeze', 'check', 'accept'];
+    const CALL = new RegExp(`"\\$AUTO" (?:${RETIRED.join('|')})\\b|fvs-auto\\.mjs (?:${RETIRED.join('|')})\\b`);
+    assert.match('"$AUTO" run-owned --input "$REQUEST"', CALL, 'the check can fail');
+    const other = /verifyReconciliation|verifyMemoryBootstrap|prepare-review|import-review|strict lane|stored-context/i;
+    assert.match('the strict lane', other, 'the check can fail');
+    const files = [...fs.readdirSync(path.join(ROOT, 'fv-skills/workflows')).filter((f) => /^auto.*\.md$/.test(f)).map((f) => `fv-skills/workflows/${f}`),
+      ...fs.readdirSync(path.join(ROOT, 'commands/fvs')).filter((f) => /^auto.*\.md$/.test(f)).map((f) => `commands/fvs/${f}`)];
+    for (const file of files) {
+      assert.doesNotMatch(read(file), CALL, `${file} calls a retired verb`);
+      assert.doesNotMatch(read(file), other, `${file} names the strict lane`);
     }
-    assert.doesNotMatch(read('commands/fvs/auto.md'), strict);
-    assert.match(read('fv-skills/workflows/auto-init.md'), /^## Optional strict lane$/m);
+    for (const name of ['auto-init', 'auto-top-specs', 'auto-execute']) {
+      assert.match(read(`fv-skills/workflows/${name}.md`), /"\$AUTO" read-state --project-root \.\n/, `${name} reads state plainly`);
+    }
+    // Every script an auto command or workflow names is shipped, so a deleted or misspelled name fails here.
+    const SCRIPT_NAME = /\bfvs-[A-Za-z0-9_-]+\.(?:mjs|py)\b/g;
+    const shipped = new Set(fs.readdirSync(path.join(ROOT, 'scripts')));
+    assert.deepEqual('see fvs-not-shipped.mjs, fvs-auto_helper.mjs, fvs-Mixed_Case.py and fvs-auto.mjs'.match(SCRIPT_NAME).filter((name) => !shipped.has(name)),
+      ['fvs-not-shipped.mjs', 'fvs-auto_helper.mjs', 'fvs-Mixed_Case.py'], 'the check can fail');
+    const named = new Set();
+    for (const file of files) {
+      for (const name of read(file).match(SCRIPT_NAME) ?? []) {
+        named.add(name);
+        assert.ok(shipped.has(name), `${file} names ${name}, which scripts/ does not ship`);
+      }
+    }
+    assert.ok(named.has('fvs-auto.mjs') && named.size >= 3, 'the scan found the scripts the auto pages name');
+    const help = cli('--help').stdout;
+    for (const verb of RETIRED) {
+      assert.doesNotMatch(help, new RegExp(`fvs-auto\\.mjs (?:[a-z-]+\\|)*${verb}(?:\\||\\s)`), `help lists ${verb}`);
+      const refused = cli(verb);
+      assert.equal(refused.status, 2, `${verb}: ${refused.stdout}${refused.stderr}`);
+      assert.match(refused.stderr, /unknown subcommand/, verb);
+    }
+    for (const verb of ['profile', 'init-state', 'read-state', 'record-agreement', 'record-roadmap', 'record-extraction', 'record-scope', 'record-externals',
+      'record-spec', 'spec-status', 'record-override', 'list-items', 'allowed-axioms', 'record-pr']) {
+      assert.match(help, new RegExp(`fvs-auto\\.mjs ${verb}\\b`), `help lacks ${verb}`);
+    }
   });
 });
 

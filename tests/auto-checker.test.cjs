@@ -21,38 +21,27 @@ it('a worker PASS is not a check request and creates no checker record', () => {
   assert.equal(fs.existsSync(out), false);
 });
 
-it('auto dispatch cannot promote a standalone result or worker receipt', () => {
-  for (const command of ['freeze', 'check', 'accept']) {
-    const dir = scratch(), request = path.join(dir, 'forged.json'), out = path.join(dir, 'output');
-    fs.writeFileSync(request, JSON.stringify({ schema: `fvs-checker/${command}-request`, version: 1, purpose: 'auto',
-      runId: 'worker-pass', deadlineMs: Date.now() + 10000, status: 'PASS', authority: 'canonical-checker', axioms: [] }));
-    const run = spawnSync(process.execPath, [path.resolve(__dirname, '../scripts/fvs-auto.mjs'), command, '--request', request, '--out', out], { encoding: 'utf8' });
-    assert.equal(run.status, 5, run.stdout + run.stderr);
-    assert.equal(JSON.parse(run.stdout).status, 'unverified');
-    assert.equal(fs.existsSync(out), false);
-  }
+it('the standalone checker refuses the retired auto purpose and accept command', () => {
+  const dir = scratch(), request = path.join(dir, 'forged.json'), out = path.join(dir, 'output');
+  fs.writeFileSync(request, JSON.stringify({ schema: 'fvs-checker/check-request', version: 1, purpose: 'auto',
+    runId: 'worker-pass', deadlineMs: Date.now() + 10000, status: 'PASS', authority: 'canonical-checker', axioms: [] }));
+  const forged = spawnSync(process.execPath, [SCRIPT, 'check', '--request', request, '--out', out], { encoding: 'utf8' });
+  assert.equal(forged.status, 5, forged.stdout + forged.stderr);
+  assert.equal(JSON.parse(forged.stdout).status, 'unverified');
+  assert.equal(fs.existsSync(out), false);
+  const accept = spawnSync(process.execPath, [SCRIPT, 'accept', '--request', request, '--out', out], { encoding: 'utf8' });
+  assert.equal(accept.status, 2, accept.stdout + accept.stderr);
+  assert.equal(JSON.parse(accept.stdout).code, 'usage');
+  assert.equal(fs.existsSync(out), false);
 });
 
-it('an interrupted accepted store is pending, never an empty accepted history', async () => {
-  const { readAcceptedStore } = await import('../scripts/fvs-checker-auto.mjs');
-  const dir = scratch();
-  assert.equal(readAcceptedStore(path.join(dir, 'absent')).headSha256, null);
-  fs.mkdirSync(path.join(dir, 'lock'));
-  assert.throws(() => readAcceptedStore(dir), /pending/);
-});
-
-it('duplicate JSON authority fields and exhausted deadlines create no auto records', () => {
-  const cases = [
-    ['duplicate', '{"schema":"fvs-checker/check-request","version":1,"purpose":"auto","purpose":"auto","runId":"duplicate","deadlineMs":9999999999999}', 5],
-    ['expired', JSON.stringify({ schema: 'fvs-checker/check-request', version: 1, purpose: 'auto', runId: 'expired', deadlineMs: 1 }), 8],
-  ];
-  for (const [name, body, exit] of cases) {
-    const dir = scratch(), request = path.join(dir, `${name}.json`), out = path.join(dir, 'output'); fs.writeFileSync(request, body);
-    const run = spawnSync(process.execPath, [SCRIPT, 'check', '--request', request, '--out', out], { encoding: 'utf8' });
-    assert.equal(run.status, exit, run.stdout + run.stderr);
-    assert.equal(JSON.parse(run.stdout).status, 'unverified');
-    assert.equal(fs.existsSync(out), false);
-  }
+it('duplicate JSON authority fields create no records', () => {
+  const dir = scratch(), request = path.join(dir, 'duplicate.json'), out = path.join(dir, 'output');
+  fs.writeFileSync(request, '{"schema":"fvs-checker/check-request","version":1,"purpose":"standalone","purpose":"standalone","runId":"duplicate","deadlineMs":9999999999999}');
+  const run = spawnSync(process.execPath, [SCRIPT, 'check', '--request', request, '--out', out], { encoding: 'utf8' });
+  assert.equal(run.status, 5, run.stdout + run.stderr);
+  assert.equal(JSON.parse(run.stdout).status, 'unverified');
+  assert.equal(fs.existsSync(out), false);
 });
 
 it('binds observed dependencies to actual compiler origins and frozen bytes (protocol fixture)', async (t) => {
@@ -110,42 +99,4 @@ it('refuses project modules that shadow the pinned checker toolchain before exec
   const run = spawnSync(process.execPath, [SCRIPT, 'audit', '--request', request, '--out', out], { encoding: 'utf8' });
   assert.equal(run.status, 6, run.stdout + run.stderr); assert.match(JSON.parse(run.stdout).message, /project module shadows the pinned toolchain/);
   assert.equal(fs.existsSync(out), false);
-});
-
-it('immutable Git inventory disables lazy fetching in the actual subprocess and its receipt', async () => {
-  const { sourceInventory } = await import('../scripts/fvs-checker-auto.mjs');
-  const cp = require('node:child_process'), { syncBuiltinESMExports } = require('node:module');
-  const dir = fs.realpathSync(scratch()), repo = path.join(dir, 'repo'), out = path.join(dir, 'out'); fs.mkdirSync(repo); fs.mkdirSync(out);
-  const git = (...args) => {
-    const run = spawnSync('/usr/bin/git', args, { cwd: repo, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' } });
-    assert.equal(run.status, 0, run.stdout + run.stderr); return run.stdout.trim();
-  };
-  git('init', '-b', 'fixture'); fs.writeFileSync(path.join(repo, 'Tracked.lean'), '-- local object inventory fixture\n'); git('add', 'Tracked.lean');
-  git('-c', 'user.name=Local checker fixture', '-c', 'user.email=fixture@localhost', '-c', 'commit.gpgsign=false', 'commit', '-m', 'test(checker): provide local inventory input');
-  const source = { kind: 'git', root: repo, commit: git('rev-parse', 'HEAD'), expectedTree: git('rev-parse', 'HEAD^{tree}') };
-  const original = cp.spawnSync; let observed, result;
-  cp.spawnSync = (command, args, options) => {
-    assert.equal(command, '/usr/bin/git'); assert.ok(args.includes('ls-tree'));
-    assert.equal(options.env.GIT_NO_LAZY_FETCH, '1', 'missing objects must never start a promisor fetch');
-    observed = { ...options.env }; return original(command, args, options);
-  };
-  syncBuiltinESMExports();
-  try { result = sourceInventory(source, Date.now() + 10000, out, 'inventory'); }
-  finally { cp.spawnSync = original; syncBuiltinESMExports(); }
-  assert.ok(observed); assert.deepEqual(result.files, ['Tracked.lean']);
-  const inventory = JSON.parse(fs.readFileSync(result.evidence.file));
-  const attempt = JSON.parse(fs.readFileSync(inventory.attempt.file));
-  assert.deepEqual(attempt.env, observed); assert.equal(attempt.exit, 0);
-});
-
-it('declared overlay modules use normalized omitted, dot and subdirectory roots', async () => {
-  const { overlayModule } = await import('../scripts/fvs-checker-auto.mjs');
-  assert.equal(overlayModule('Specs/Proof.lean'), 'Specs.Proof');
-  assert.equal(overlayModule('Specs/Proof.lean', '.'), 'Specs.Proof');
-  assert.equal(overlayModule('lean/Specs/Proof.lean', 'lean'), 'Specs.Proof');
-  assert.equal(overlayModule('Specs/Proof.lean', 'lean'), null);
-  assert.equal(overlayModule('lean-other/Specs/Proof.lean', 'lean'), null);
-  assert.equal(overlayModule('lean/../Escape.lean', 'lean'), null);
-  assert.equal(overlayModule('./Specs/Proof.lean', '.'), null);
-  assert.equal(overlayModule('Specs/Proof.lean', '/absolute'), null);
 });

@@ -392,7 +392,7 @@ describe('agreement drafting helper', () => {
   });
 
   it('is not part of the checker engine identity and is shipped as a plugin script', () => {
-    const checker = fs.readFileSync(path.join(ROOT, 'scripts/fvs-checker-auto.mjs'), 'utf8');
+    const checker = fs.readFileSync(path.join(ROOT, 'scripts/fvs-checker.mjs'), 'utf8');
     assert.ok(!checker.includes('fvs-auto-agreement'), 'the helper must not change the engine identity');
     const build = fs.readFileSync(path.join(ROOT, 'scripts/build-plugin.cjs'), 'utf8');
     assert.ok(build.includes("'fvs-auto-agreement.mjs'"));

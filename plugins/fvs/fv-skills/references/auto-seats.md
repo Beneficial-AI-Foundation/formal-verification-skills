@@ -28,7 +28,7 @@ The orchestrator session uses these capabilities of the development environment 
 | Stop a worker | `ao session kill ID` | not checked: see the Orca guide on recovery and cleanup |
 | Set the base of new worktrees | the project's default branch | `--base-branch REF`, or `orca repo set-base-ref --repo id:REPO --ref origin/BRANCH` |
 
-Beads (`bd`) is optional: only the project memory (`auto-memory.md`) uses it, and only when the agreement records memory.
+Beads (`bd`) is optional. If you use it, it holds decisions and pointers only; `auto-setup.md` says how.
 
 ## Engine operations: `fvs-auto.mjs`
 
@@ -48,45 +48,13 @@ Beads (`bd`) is optional: only the project memory (`auto-memory.md`) uses it, an
 | `allowed-axioms` | orchestrator | In a multi-crate run, writes the list of axioms each crate's statements may rest on, for the commit the build check will check (the open proof pull request's head, else HEAD); the build check takes the file with `--allow-axioms`. It refuses in a one-crate project and when the list cannot be derived. |
 | `list-items` | any | Lists the Rust functions Aeneas translated, narrowed by a scope you give; reads `translation.json` and changes nothing. It records no visibility, so the list holds candidates for the public API. |
 | `record-override` | orchestrator | Records a run decision made after the agreement, such as a changed pull request base, so a resumed run keeps it. It is append-only and does not amend the agreement. |
-| `record-memory` | orchestrator | Registers the project memory once. |
-| `refresh-memory` | orchestrator | The coordinator route; it is the only route that may write memory. |
-| `prime-memory` | worker | The read-only route a worker runs at start and on resume. The orchestrator runs it too before dispatch, with the coordinator request. |
-| `checkpoint` | orchestrator | Records a paired checkpoint transition. |
-| `state` | orchestrator | Reconciles the recorded run state. |
-| `next-transition` | orchestrator | Reads scheduling facts; it is not permission to dispatch. |
-| `execute-transition` | orchestrator | Applies one authorized transition. |
-| `verify-transition` | orchestrator | Checks a transition's result. |
-| `verify-startup` | orchestrator | Checks the worker's startup acknowledgement. |
-| `ack-work` | worker | The worker's own acknowledgement; it starts only when this returns `mayStart:true`. |
-| `run-owned` | worker | Compiler and checker commands inside the assigned worktree. |
-| `record-progress` | orchestrator | Records periodic progress observed from the session. |
-| `observe-progress` | orchestrator | A fresh observation of the assigned session and worktree. |
-| `read-progress` | any | Reads retained progress facts. |
-| `freeze` | orchestrator | Freezes the checker context. |
-| `check` | orchestrator | The independent checker's provisional check. |
-| `accept` | orchestrator | Serial checker acceptance. A worker's VERIFIED result is candidate evidence only. |
-
-## Driver operations: `fvs-auto-driver.mjs`
-
-The driver runs in the orchestrator's context, from the one fixed trusted engine. A worker never runs it.
-
-| Operation | Seat | Notes |
-|-----------|------|-------|
-| `prepare` | orchestrator | Builds the current request. |
-| `advance` | orchestrator | Advances the run by one authorized step. |
-| `effect` | orchestrator | Runs a paired effect with its before and after records. |
-| `after` | orchestrator | Records the effect's after state. |
-| `prepare-review` | orchestrator | Prepares a fresh review of the current contract. |
-| `import-review` | orchestrator | Imports the reviewer's response; a review that is stale or not independent is refused. |
 
 ## Related scripts
 
 | Script | Seat | Notes |
 |--------|------|-------|
 | `fvs-auto-agreement.mjs` | orchestrator drafts, owner records | Drafts the agreement fence and prints its digest. It never records. |
-| `fvs-contract-registry.mjs` (`register`, `revise`, `status`) | orchestrator | Appends contract records for closure-plan nodes. |
-| `fvs-auto-bundle.mjs` (`build`, `verify`, `trust`, `rulings`) | orchestrator | Collects and checks the human review bundle. `trust` and `rulings` read the run records and print the trust section of the proof pull request body and the ruling list of the spec pull request body; they write nothing. |
-| `fvs-auto-actor-permissions.py` | orchestrator | Run once per actor for an explicitly granted Claude gate profile. |
+| `fvs-auto-bundle.mjs` (`trust`, `rulings`) | orchestrator | Read the run records and print the trust section of the proof pull request body and the ruling list of the spec pull request body; they write nothing. |
 
 What the agreement helper's path checks cover. `--out` must name a new file. The helper resolves the destination and the protected places through every link and compares real paths, so it refuses a destination inside the project's `.formalising` directory, inside its `auto-fv` area (each protected where it really lives, also when it is a link) or among the engine scripts. The dry run keeps its scratch copy in a temporary directory outside the project. A new file elsewhere, even inside the project, is allowed.
 

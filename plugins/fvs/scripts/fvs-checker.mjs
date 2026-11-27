@@ -18,7 +18,6 @@ const EXIT = { ok: 0, usage: 2, internal: 2, 'audit-failed': 4, 'invalid-input':
 const HELPER = fileURLToPath(new URL('./FvsKernelAudit.lean', import.meta.url));
 const SCRIPT = fileURLToPath(import.meta.url);
 const EXECUTION = fileURLToPath(new URL('./fvs-execution.mjs', import.meta.url));
-const EXECUTION_DATA = fileURLToPath(new URL('./fvs-project-memory.mjs', import.meta.url));
 const sha = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 const textList = (a) => Array.isArray(a) && a.every((s) => typeof s === 'string' && s.length > 0);
 
@@ -233,7 +232,7 @@ export async function freeze({ request, out }, services = {}) {
   const compiled = Object.fromEntries(built.modules.flatMap((m) => [...m.parts, m.parts[0].replace(/\.olean$/, '.ir'), m.ilean]).filter((p) => fs.existsSync(p)).map((p) => [path.relative(root, p).split(path.sep).join('/'), sha(fs.readFileSync(p))]));
   const checker = { scriptSha256: sha(fs.readFileSync(SCRIPT)), helperSha256: sha(fs.readFileSync(HELPER)), nodeSha256: sha(fs.readFileSync(process.execPath)),
     buildSha256: sha(fs.readFileSync(fileURLToPath(new URL('./fvs-checker-build.mjs', import.meta.url)))),
-    policy: Object.fromEntries(['fvs-probe-inventory.mjs', 'fvs-probe-linux.mjs', 'fvs-execution.mjs', 'fvs-project-memory.mjs'].map((name) => {
+    policy: Object.fromEntries(['fvs-probe-inventory.mjs', 'fvs-probe-linux.mjs', 'fvs-execution.mjs'].map((name) => {
       const file = fileURLToPath(new URL(name, import.meta.url)); return [file, sha(fs.readFileSync(file))];
     })) };
   const externalBindings = Object.fromEntries(meaning.attempt.imports.filter((m) => !m.project).flatMap((m) => m.parts.map((p) => [p.file, p.sha256])).sort(([a], [b]) => a.localeCompare(b)));
@@ -374,7 +373,7 @@ function* kernelAuditSteps({ request, out }, { baseline = false } = {}, expected
   const irFiles = [...job.modules, ...job.referenceModules].map((m) => m.parts[0].replace(/\.olean$/, '.ir')).filter((p) => fs.existsSync(p));
   const runtimes = nativeRuntimeFiles(job.lean.path);
   const scopeTools=expectedVersion===2&&services.inheritGroup?[executionScopeTool().file]:[];
-  const paths = [...new Set([path.resolve(request), job.lean.path, process.execPath, SCRIPT, HELPER, EXECUTION, EXECUTION_DATA, ...scopeTools, ...job.modules.flatMap((m) => m.parts), ...job.referenceModules.flatMap((m) => m.parts), ...irFiles, ...runtimes])];
+  const paths = [...new Set([path.resolve(request), job.lean.path, process.execPath, SCRIPT, HELPER, EXECUTION, ...scopeTools, ...job.modules.flatMap((m) => m.parts), ...job.referenceModules.flatMap((m) => m.parts), ...irFiles, ...runtimes])];
   const inputs = Object.fromEntries(paths.map((p) => [p, sha(fs.readFileSync(p))]));
   if (inputs[job.lean.path] !== job.lean.sha256) refuse('stale-input', 'the Lean executable differs from its controller binding');
   try { fs.mkdirSync(out); } catch (e) { refuse('invalid-input', `exclusive audit output unavailable: ${e.code}`); }
@@ -527,7 +526,7 @@ export async function runKernelAuditV2(options, flags = {}) {
 export async function runCommand(argv, services = {}) {
   if (argv.length === 0 || argv.includes('--help')) return { code: 'usage', message: 'Usage: fvs-checker.mjs check --request FILE --out DIR' };
   const [command, ...rest] = argv;
-  if (!['check', 'audit', 'freeze', 'accept'].includes(command)) refuse('usage', `unknown command ${JSON.stringify(command)}`);
+  if (!['check', 'audit', 'freeze'].includes(command)) refuse('usage', `unknown command ${JSON.stringify(command)}`);
   const flags = {};
   while (rest.length) {
     const flag = rest.shift();
@@ -540,10 +539,6 @@ export async function runCommand(argv, services = {}) {
   const job = readJson(flags.request);
   const dispatch = async executionServices => {
     const audit = job.version === 2 ? (options, mode = {}) => runKernelAuditV2(options, { ...executionServices, ...mode }) : runKernelAudit;
-    if (job?.purpose === 'auto' || command === 'accept') {
-      const { runAuto } = await import('./fvs-checker-auto.mjs');
-      return await runAuto(command, flags, { runKernelAudit: audit, verifyBuildImports, HELPER, SCRIPT, executionServices });
-    }
     return command === 'audit' ? await audit(flags) : command === 'freeze' ? await freeze(flags, executionServices) : await check(flags, executionServices);
   };
   return job.version === 2 && services.cli ? withProcessCancellation(extra => dispatch({ ...services, ...extra, inheritGroup: ['transition-v2','owned-work-v2'].includes(process.env.FVS_OWNED_EXECUTION_SCOPE) })) : dispatch(services);
@@ -563,5 +558,4 @@ export async function checkerCli(argv) {
 }
 let direct = false;
 try { direct = fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch {}
-// Finish module loading before the auto adapter imports the shared lexer.
 if (direct) checkerCli(process.argv.slice(2));

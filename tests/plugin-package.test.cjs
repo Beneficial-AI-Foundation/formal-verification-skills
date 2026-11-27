@@ -132,32 +132,31 @@ describe('published FVS plugin package', () => {
     assert.deepEqual(
       filesUnder(path.join(PLUGIN_ROOT, 'scripts')),
       [
-        'fvs-execution.mjs', 'fvs-auto.mjs', 'fvs-auto-resume.mjs', 'fvs-auto-transitions.mjs', 'fvs-auto-bundle.mjs', 'fvs-auto-respec.mjs', 'fvs-auto-reduced.mjs',
-        'fvs-auto-driver.mjs', 'fvs-auto-agreement.mjs', 'fvs-auto-actor-permissions.py', 'fvs-auto-permissions.mjs', 'fvs-auto-push.mjs',
-        'fvs-closure-plan.mjs',
-        'fvs-contract-registry.mjs',
+        'fvs-execution.mjs', 'fvs-auto.mjs', 'fvs-auto-bundle.mjs', 'fvs-auto-agreement.mjs', 'fvs-auto-permissions.mjs', 'fvs-auto-push.mjs',
         'fvs-checker.mjs',
-        'fvs-checker-auto.mjs',
         'fvs-build-check.mjs',
         'fvs-checker-build.mjs',
         'FvsKernelAudit.lean',
         'fvs-codex-think.mjs',
         'fvs-extract-patches.mjs',
         'fvs-kb-query.py',
-        'fvs-lean-constants.mjs',
-        'fvs-lean-graph.mjs',
         'fvs-lean-style-check.mjs',
         'fvs-refactor-report.mjs',
         'fvs-model-external.mjs',
         'fvs-model-review.mjs',
         'fvs-probe-inventory.mjs',
         'fvs-probe-linux.mjs',
-        'fvs-project-memory.mjs',
         'fvs-review-grounding.mjs',
-        'fvs-rust-identity.mjs',
         'fvs-spec-review.mjs',
       ].sort(),
     );
+  });
+
+  it('ships the no-GitHub-comments rule in the packaged auto skills', () => {
+    for (const name of ['auto-init', 'auto-top-specs', 'auto-execute']) {
+      assert.match(fs.readFileSync(path.join(PLUGIN_ROOT, 'skills', name, 'SKILL.md'), 'utf8'), /They never post comments or reviews\s+on GitHub/, name);
+      assert.match(fs.readFileSync(path.join(ROOT, 'pi/skills/fvs-' + name, 'SKILL.md'), 'utf8'), /They never post comments or reviews\s+on GitHub/, name);
+    }
   });
 
   it('uses the portable plugin-root inventory helper in map-code and trust-audit', () => {

@@ -102,15 +102,10 @@ Usage: `/fvs:sync-aeneas-verif`
 
 ### Auto (`/fvs:auto`)
 
-Human re-specification after end/partial results is unsupported in 3.0.0-rc3. Keep feedback and
-whole-scope partial reasons; AUTO does not start revision effects or providers for that request.
-Initial specification/review/revise/prove and ordinary safe resume retain their existing gates.
-
 The FVS auto track, coordinated by an orchestrator session of your development environment (any
 environment that starts workers in their own worktrees; FVS requires no particular one). Every command reports
 the recorded state, the next action and any pending decision. State lives in `.formalising/auto-fv/`
-and changes through the shipped FVS helpers. A pending or uncertain effect stops continuation; a
-rerun is not permission to repeat that effect.
+and changes through the shipped FVS helpers.
 
 **`/fvs:auto-init`**
 Run the compatibility profile and reuse or record the initial roadmap agreement, source revision,

@@ -18,10 +18,10 @@ function node(args, input) {
   return spawnSync(process.execPath, args, { cwd: SCRIPTS, encoding: 'utf8', input });
 }
 
-const FOUR = ['fvs-spec-review.mjs', 'fvs-model-review.mjs', 'fvs-model-external.mjs', 'fvs-auto-driver.mjs'];
+const THREE = ['fvs-spec-review.mjs', 'fvs-model-review.mjs', 'fvs-model-external.mjs'];
 const BUILD_CHECK = 'fvs-build-check.mjs';
 
-for (const name of [...FOUR, 'fvs-auto.mjs', BUILD_CHECK]) {
+for (const name of [...THREE, 'fvs-auto.mjs', BUILD_CHECK]) {
   describe(`${name} main check`, () => {
     it('runs nothing and prints nothing when its text is read from stdin', () => {
       const result = node(['--input-type=module', '-'], fs.readFileSync(path.join(SCRIPTS, name), 'utf8'));
@@ -37,7 +37,7 @@ for (const name of [...FOUR, 'fvs-auto.mjs', BUILD_CHECK]) {
       assert.equal(result.status, 0);
     });
 
-    if (FOUR.includes(name)) {
+    if (THREE.includes(name)) {
       it('still runs its command line when started as a file', () => {
         const result = node([name]);
         assert.match(result.stdout + result.stderr, /Usage: fvs-[a-z-]+\.mjs/);

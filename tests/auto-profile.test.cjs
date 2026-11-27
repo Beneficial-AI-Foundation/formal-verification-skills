@@ -21,10 +21,11 @@ const temporaryDirectories = [];
 // CONFINED holds for the persistent fixtures; a copied fixture under the
 // system temp directory needs confinedAt, because bubblewrap refuses /tmp.
 let readOnlyRun = null;
+let CONFINEMENT_UNAVAILABLE = null;
 let CONFINED = false;
 
 before(async () => {
-  ({ readOnlyRun } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'fvs-probe-inventory.mjs')).href));
+  ({ readOnlyRun, CONFINEMENT_UNAVAILABLE } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'fvs-probe-inventory.mjs')).href));
   CONFINED = confinedAt(FIXTURES);
 });
 
@@ -73,9 +74,9 @@ function withStubEnvironment(bin, fn) {
 
 // Runs the exported profile in-process under the stub environment, so
 // verdicts do not depend on what the test machine has installed.
-async function profileOf(projectRoot, { bin, platform = PLATFORM, script = SCRIPT } = {}) {
+async function profileOf(projectRoot, { bin, platform = PLATFORM, script = SCRIPT, readOnly } = {}) {
   const { profile } = await import(pathToFileURL(script).href);
-  return withStubEnvironment(bin, () => profile({ projectRoot, platform }));
+  return withStubEnvironment(bin, () => profile({ projectRoot, platform, ...(readOnly ? { readOnly } : {}) }));
 }
 
 // A copy of the scripts whose pinned probe-aeneas digest is the stub's, so the
@@ -129,6 +130,11 @@ function extractedPilot() {
   });
 }
 
+// What a stage reads as when the profile can reach it: ready where the confined lake --version ran,
+// ready-unchecked where it could not run for this fixture root and tool directory. Either way the stage advances.
+const lakeStage = (root, bin = BIN) => (confinedAt(root, root, bin) ? 'ready' : 'ready-unchecked');
+const stageOf = (result, name = 'auto-top-specs') => result.readiness.find((entry) => entry.stage === name);
+
 function item(result, id) {
   const found = result.items.find((entry) => entry.id === id);
   assert.ok(found, `no ${id} item`);
@@ -181,8 +187,11 @@ describe('fvs-auto profile verdicts', () => {
 
   it('checks no development environment: the same items with and without an ao on PATH', async () => {
     const fresh = path.join(FIXTURES, 'fresh');
-    const withAo = await profileOf(fresh);
-    const withoutAo = await profileOf(fresh, { bin: binWithout('ao') });
+    const withAoBin = binWithout();
+    const withoutAoBin = binWithout('ao');
+    assert.ok(fs.existsSync(path.join(withAoBin, 'ao')) && !fs.existsSync(path.join(withoutAoBin, 'ao')));
+    const withAo = await profileOf(fresh, { bin: withAoBin });
+    const withoutAo = await profileOf(fresh, { bin: withoutAoBin });
     assert.deepEqual(withAo.items.map((entry) => entry.id), ['host', 'rust', 'lean', 'aeneas', 'probe']);
     // The stub directories differ, so tool paths in the evidence differ; the verdicts and next steps must not.
     const summary = (result) => result.items.map(({ id, verdict, nextStep }) => ({ id, verdict, nextStep }));
@@ -511,7 +520,8 @@ describe('fvs-auto profile output', () => {
 
 describe('fvs-auto profile: probes are optional', () => {
   it('lists every probe with its status and states what a missing one loses', async () => {
-    const result = await profileOf(extractedPilot(), { bin: binWithout('probe-aeneas', 'probe-rust') });
+    const root = extractedPilot(), bin = binWithout('probe-aeneas', 'probe-rust');
+    const result = await profileOf(root, { bin });
     const probes = Object.fromEntries(result.probes.map((entry) => [entry.id, entry]));
     assert.deepEqual(Object.keys(probes), ['probe-aeneas', 'probe-rust', 'scip', 'rust-analyzer', 'probe-lean']);
     for (const id of ['probe-aeneas', 'probe-rust']) {
@@ -529,8 +539,10 @@ describe('fvs-auto profile: probes are optional', () => {
     assert.match(probe.nextStep, /^Not needed for setup or extraction: /);
     const stages = Object.fromEntries(result.readiness.map((entry) => [entry.stage, entry]));
     assert.deepEqual(Object.keys(stages), ['auto-top-specs', 'auto-execute']);
-    assert.equal(stages['auto-top-specs'].status, 'ready-reduced');
-    assert.match(stages['auto-top-specs'].line, /ready, reduced - without [^;]*probe-aeneas, probe-rust/);
+    assert.equal(stages['auto-top-specs'].status, lakeStage(root, bin), 'missing probes do not change what a stage can do');
+    assert.match(stages['auto-top-specs'].line, stages['auto-top-specs'].status === 'ready'
+      ? /^auto-top-specs: ready - lake --version worked here; probes only add evidence$/
+      : /^auto-top-specs: ready, not confirmed - the lake --version check was not performed here/);
   });
 
   it('reports an unsupported host as not needed for setup, pointing to the stage lines', async () => {
@@ -577,185 +589,282 @@ describe('fvs-auto readiness: what each stage can do, computed from a profile', 
   before(async () => { ({ readiness } = await import(pathToFileURL(SCRIPT).href)); });
 
   const ids = ['probe-aeneas', 'probe-rust', 'scip', 'rust-analyzer', 'probe-lean'];
-  const profileWith = ({ lean = 'available-but-unverified', probes = {} } = {}) => ({
+  const profileWith = ({ lean = 'available-but-unverified', lakeCheck = 'ok', probes = {} } = {}) => ({
     items: [
-      { id: 'lean', verdict: lean, nextStep: 'Install elan, then rerun the profile.' },
+      { id: 'lean', verdict: lean, nextStep: 'Install elan, then rerun the profile.', evidence: { lakeCheck } },
     ],
     probes: ids.map((id) => ({ id, status: 'qualified', ...(probes[id] ?? {}) })),
   });
   const topSpecs = (profile) => readiness(profile).find((entry) => entry.stage === 'auto-top-specs');
 
-  it('is full only when every probe is qualified', () => {
-    for (const entry of readiness(profileWith())) assert.equal(entry.status, 'full', entry.stage);
+  it('is ready whatever the probes say, as long as Lean is usable', () => {
+    const states = [{}, { 'probe-lean': { status: 'present-unqualified' } }, { 'probe-aeneas': { status: 'missing' }, 'probe-lean': { status: 'missing' } },
+      { scip: { status: 'not-checked', reason: 'FVS_SCIP_PATH is not absolute' } }, { scip: { status: 'usable-somehow' } }, { 'probe-lean': { status: 'unverified-blocked' } }];
+    for (const probes of states) {
+      for (const lean of ['available-but-unverified', 'ready']) {
+        const stages = readiness(profileWith({ lean, probes }));
+        assert.deepEqual(stages.map((entry) => entry.stage), ['auto-top-specs', 'auto-execute']);
+        for (const entry of stages) {
+          assert.equal(entry.status, 'ready', entry.stage);
+          assert.equal(entry.firstMissing, null);
+          assert.equal(entry.line, `${entry.stage}: ready - lake --version worked here; probes only add evidence`);
+        }
+      }
+    }
   });
 
-  it('is ready but unverified when a probe is present but not qualified, as a warning', () => {
-    const stage = topSpecs(profileWith({ probes: { 'probe-lean': { status: 'present-unqualified' } } }));
-    assert.equal(stage.status, 'ready-unverified');
-    assert.equal(stage.firstMissing, null);
-    assert.match(stage.line, /ready, unverified - probe-lean not qualified .*warning, not a stop/);
-  });
-
-  it('is ready but reduced when probes are missing, naming the losses, the acceptance refusal and the restoring step', () => {
-    const stage = topSpecs(profileWith({ probes: { 'probe-aeneas': { status: 'missing' }, 'probe-lean': { status: 'missing' } } }));
-    assert.equal(stage.status, 'ready-reduced');
-    assert.deepEqual(stage.missing, ['probe-aeneas', 'probe-lean']);
-    assert.deepEqual(stage.firstMissing, { need: 'probe-aeneas', supplier: 'owner',
-      step: 'install probe-aeneas (or set its path override), then rerun /fvs:auto-init with the recorded choices so the recorded profile is refreshed' });
-    assert.match(stage.line, /^auto-top-specs: ready, reduced - without probe-aeneas, probe-lean; output labelled reduced\. Lost: probe-aeneas: .*probe-lean: the Lean atom list/);
-    assert.match(stage.line, /Reduced output never promises strict acceptance \(freeze, check, accept\), even when probe-lean is present; strict acceptance needs the Lean graph from probe-lean\. Build-check acceptance \(a full build in a clean copy\) needs no probe\./);
-    assert.doesNotMatch(stage.line, /\baccepted\b|fvs-auto-reduced/, 'no readiness line says accepted or names the progress helper');
-    assert.match(stage.line, /To restore, the owner can install probe-aeneas .*\(warning, not a stop\)$/);
-    const rustOnly = topSpecs(profileWith({ probes: { 'probe-rust': { status: 'missing' } } })).line;
-    assert.match(rustOnly, /Reduced output never promises strict acceptance .*Build-check acceptance \(a full build in a clean copy\) needs no probe\./, 'any reduced stage disclaims strict acceptance');
-    assert.doesNotMatch(rustOnly, /needs the Lean graph from probe-lean/, 'the probe-lean need is named only when probe-lean is lost');
-  });
-
-  it('reads a profile recorded without probes (an rc1 profile) as ready, reduced, with an agent refresh as the restoring step', () => {
+  it('reads a profile recorded without probes (an rc1 profile) as ready', () => {
     const { probes, ...rc1 } = profileWith();
-    for (const entry of readiness(rc1)) {
-      assert.equal(entry.status, 'ready-reduced', entry.stage);
-      assert.deepEqual(entry.missing, ids);
-      assert.deepEqual(entry.firstMissing, { need: 'probe-aeneas', supplier: 'agent',
-        step: 'rerun /fvs:auto-init with the recorded choices so the recorded profile is refreshed: it did not check the probes' });
-      assert.match(entry.line, /without probe-aeneas \(not checked\), probe-rust \(not checked\)/);
-      assert.match(entry.line, /To restore, the agent can rerun \/fvs:auto-init .*\(warning, not a stop\)$/);
+    assert.ok(probes.length > 0);
+    for (const entry of readiness(rc1)) assert.equal(entry.status, 'ready', entry.stage);
+    assert.equal(topSpecs({ items: profileWith().items }).status, 'ready');
+  });
+
+  it('does not call Lean usable when the lake --version check was not performed, and says so', () => {
+    const stages = readiness(profileWith({ lakeCheck: 'not-performed' }));
+    assert.deepEqual(stages.map((entry) => entry.stage), ['auto-top-specs', 'auto-execute']);
+    for (const entry of stages) {
+      assert.equal(entry.status, 'ready-unchecked', entry.stage);
+      assert.equal(entry.firstMissing, null, 'an unperformed check does not stop the stage');
+      assert.match(entry.line, /^auto-(?:top-specs|execute): ready, not confirmed - the lake --version check was not performed here, so Lean is not shown to work; run lake --version in the project root$/);
+      assert.doesNotMatch(entry.line, /usable|worked/);
     }
-    const partial = topSpecs({ ...rc1, probes: probes.filter((entry) => entry.id !== 'probe-lean') });
-    assert.equal(partial.status, 'ready-reduced');
-    assert.deepEqual(partial.missing, ['probe-lean']);
-    const noLean = topSpecs({ ...rc1, items: rc1.items.map((entry) => entry.id === 'lean' ? { ...entry, verdict: 'missing' } : entry) });
-    assert.equal(noLean.status, 'no-route', 'a missing Lean is still no route when the probes were not recorded');
+    // A profile recorded before the check outcome was kept counts as ok only when it kept the lake version.
+    const legacy = profileWith();
+    delete legacy.items[0].evidence;
+    assert.equal(topSpecs(legacy).status, 'ready-unchecked');
+    legacy.items[0].reason = 'lake is on PATH; its version was not checked: no read-only confinement';
+    assert.equal(topSpecs(legacy).status, 'ready-unchecked');
+    legacy.items[0].evidence = { lakeVersion: 'Lake version 5.0.0' };
+    assert.equal(topSpecs(legacy).status, 'ready');
+    // A launcher failure recorded before lakeCheck existed is still a failure, not an unperformed check.
+    const failedLegacy = profileWith();
+    delete failedLegacy.items[0].evidence;
+    failedLegacy.items[0].reason = 'lake is on PATH but lake --version failed in the project: error: toolchain not installed';
+    assert.equal(topSpecs(failedLegacy).status, 'no-route');
+    // A profile recorded when the sandbox wrapper itself was refused never ran lake, so it is not a failure.
+    const refusedLegacy = profileWith();
+    delete refusedLegacy.items[0].evidence;
+    refusedLegacy.items[0].reason = 'lake is on PATH but lake --version failed in the project: sandbox-exec: sandbox_apply: Operation not permitted';
+    assert.equal(topSpecs(refusedLegacy).status, 'ready-unchecked');
+    assert.match(topSpecs(failedLegacy).line, /not able to run lean: lake --version failed/);
+    // A wrapper that ran but could not find lake (execvp) is a launched failure, not a sandbox start refusal.
+    const execvpLegacy = profileWith();
+    delete execvpLegacy.items[0].evidence;
+    execvpLegacy.items[0].reason = "lake is on PATH but lake --version failed in the project: sandbox-exec: execvp() of 'lake' failed: No such file or directory";
+    assert.equal(topSpecs(execvpLegacy).status, 'no-route');
   });
 
-  it('labels present but unqualified probes alongside a reduced route', () => {
-    const stage = topSpecs(profileWith({ probes: { 'probe-lean': { status: 'missing' }, scip: { status: 'present-unqualified' } } }));
-    assert.equal(stage.status, 'ready-reduced');
-    assert.match(stage.line, /scip not qualified for this toolchain tuple: output labelled unverified\./);
-  });
-
-  it('has no route when Lean is missing, even if only probes are missing besides', () => {
-    const stage = topSpecs(profileWith({ lean: 'missing', probes: { 'probe-lean': { status: 'missing' } } }));
-    assert.equal(stage.status, 'no-route');
-    assert.deepEqual(stage.missing, ['lean', 'probe-lean']);
-    assert.equal(stage.firstMissing.need, 'lean');
-  });
-
-  it('has no route without Lean, using the lean item next step and naming the refresh', () => {
-    const stage = topSpecs(profileWith({ lean: 'missing' }));
-    assert.equal(stage.status, 'no-route');
-    assert.equal(stage.firstMissing.need, 'lean');
-    assert.equal(stage.firstMissing.step,
-      'install elan, then rerun /fvs:auto-init with the recorded choices so the recorded profile is refreshed');
-  });
-
-  it('ignores an ao item recorded by an earlier build: it neither blocks a stage nor appears in a stage line', () => {
-    const recorded = profileWith();
-    recorded.items.unshift({ id: 'ao', verdict: 'missing', nextStep: 'Install it, then rerun the profile.' });
-    for (const entry of readiness(recorded)) {
-      assert.equal(entry.status, 'full', entry.stage);
-      assert.doesNotMatch(entry.line, /\bao\b/, entry.stage);
+  it('has no route when lake --version ran and failed, with the lean item next step', () => {
+    const profile = profileWith({ lakeCheck: 'failed' });
+    profile.items[0].nextStep = 'Run lake --version in the project root; elan may first need to install leanprover/lean4:v4.36.0.';
+    for (const entry of readiness(profile)) {
+      assert.equal(entry.status, 'no-route', entry.stage);
+      assert.deepEqual(entry.firstMissing, { need: 'lean', supplier: 'owner',
+        step: 'run lake --version in the project root; elan may first need to install leanprover/lean4:v4.36.0, then rerun /fvs:auto-init with the recorded choices so the recorded profile is refreshed' });
+      assert.match(entry.line, /^auto-(?:top-specs|execute): no route here - not able to run lean: lake --version failed; first, the owner must run lake --version/);
+      assert.doesNotMatch(entry.line, /missing lean/);
     }
+  });
+
+  // The sandbox wrapper and the tool it runs fail in different places. On macOS the real readOnlyRun is
+  // driven with a stub wrapper: one that cannot start (exit 71 for any command) and one that runs the
+  // command. Elsewhere a runner returns the same two results, because the Linux wrapper is bubblewrap.
+  const wrapperFailsToStart = () => {
+    if (process.platform === 'darwin') {
+      const wrapper = path.join(temporaryDirectory(), 'sandbox-exec-refuses');
+      fs.writeFileSync(wrapper, '#!/bin/sh\necho "sandbox-exec: sandbox_apply: Operation not permitted" >&2\nexit 71\n', { mode: 0o755 });
+      return (bin, args, cwd, options) => readOnlyRun(bin, args, cwd, { ...options, sandboxExec: wrapper });
+    }
+    return () => ({ ok: false, stdout: '', output: '', confinementError: 'Linux confinement unavailable: bwrap: No permissions to create new namespace' });
+  };
+  const lakeExits = () => {
+    if (process.platform === 'darwin') {
+      const wrapper = path.join(temporaryDirectory(), 'sandbox-exec-runs');
+      fs.writeFileSync(wrapper, '#!/bin/sh\nshift 2\nexec "$@"\n', { mode: 0o755 });
+      return (bin, args, cwd, options) => readOnlyRun(bin, args, cwd, { ...options, sandboxExec: wrapper });
+    }
+    return () => ({ ok: false, stdout: '', output: 'error: toolchain not installed' });
+  };
+  const failingLake = () => {
+    const bin = binWithout('lake');
+    fs.writeFileSync(path.join(bin, 'lake'), '#!/bin/sh\necho "error: toolchain not installed" >&2\nexit 1\n', { mode: 0o755 });
+    return bin;
+  };
+
+  it('a confinement wrapper that cannot start leaves the lake check not performed, and the stage advances', async () => {
+    const result = await profileOf(copyFixture('fresh'), { bin: failingLake(), readOnly: wrapperFailsToStart() });
+    const lean = item(result, 'lean');
+    assert.equal(lean.evidence.lakeCheck, 'not-performed');
+    assert.match(lean.reason, /its version was not checked: /);
+    assert.doesNotMatch(lean.reason, /lake --version failed/);
+    for (const entry of result.readiness) {
+      assert.equal(entry.status, 'ready-unchecked', entry.stage);
+      assert.equal(entry.firstMissing, null);
+    }
+  });
+
+  it('a lake that was launched and exited nonzero is a failed check: no route, naming lake --version', async () => {
+    const result = await profileOf(copyFixture('fresh'), { bin: failingLake(), readOnly: lakeExits() });
+    const lean = item(result, 'lean');
+    assert.equal(lean.evidence.lakeCheck, 'failed');
+    assert.match(lean.reason, /lake --version failed in the project: .*toolchain not installed/);
+    for (const entry of result.readiness) {
+      assert.equal(entry.status, 'no-route', entry.stage);
+      assert.match(entry.firstMissing.step, /^run lake --version in the project root; elan may first need to install /);
+      assert.match(entry.line, /no route here - not able to run lean: lake --version failed; first, the owner must run lake --version/);
+    }
+  });
+
+  it('the macOS wrapper reports a start failure as confinementError, and a command failure without it', (t) => {
+    if (process.platform !== 'darwin') return t.skip('the sandbox-exec wrapper exists only on macOS');
+    const wrapperOf = (script) => {
+      const wrapper = path.join(temporaryDirectory(), 'sandbox-exec');
+      fs.writeFileSync(wrapper, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      return wrapper;
+    };
+    const refused = readOnlyRun('/usr/bin/false', [], FIXTURES, { sandboxExec: wrapperOf('echo "sandbox-exec: sandbox_apply: Operation not permitted" >&2\nexit 71') });
+    assert.equal(refused.ok, false);
+    assert.match(refused.confinementError, /^macOS confinement unavailable: sandbox-exec: sandbox_apply: Operation not permitted$/);
+    const ran = readOnlyRun('/usr/bin/false', [], FIXTURES, { sandboxExec: wrapperOf('shift 2\nexec "$@"') });
+    assert.equal(ran.ok, false);
+    assert.equal(ran.confinementError, undefined, 'a command that ran and failed is not a confinement failure');
+    const missing = readOnlyRun('/usr/bin/false', [], FIXTURES, { sandboxExec: path.join(temporaryDirectory(), 'absent') });
+    assert.equal(missing.confinementError, CONFINEMENT_UNAVAILABLE);
+    assert.equal(missing.output, '');
+  });
+
+  it('a launched lake that prints the unavailable text and exits nonzero is a failed check, not a confinement failure', async () => {
+    const bin = binWithout('lake');
+    fs.writeFileSync(path.join(bin, 'lake'), `#!/bin/sh\necho "${CONFINEMENT_UNAVAILABLE}" >&2\nexit 1\n`, { mode: 0o755 });
+    const runs = process.platform === 'darwin' ? lakeExits() : () => ({ ok: false, stdout: '', output: CONFINEMENT_UNAVAILABLE });
+    const result = await profileOf(copyFixture('fresh'), { bin, readOnly: runs });
+    const lean = item(result, 'lean');
+    assert.equal(lean.evidence.lakeCheck, 'failed');
+    assert.match(lean.reason, /lake --version failed in the project: read-only confinement is unavailable on this host/);
+    for (const entry of result.readiness) assert.equal(entry.status, 'no-route', entry.stage);
+  });
+
+  it('a launched lake that overfills the output buffer is a failed check, not a confinement failure', (t) => {
+    if (process.platform !== 'darwin') return t.skip('the sandbox-exec wrapper exists only on macOS');
+    const bin = binWithout('lake');
+    fs.writeFileSync(path.join(bin, 'lake'), '#!/bin/sh\nhead -c 3000000 /dev/zero | tr "\\0" a\n', { mode: 0o755 });
+    return profileOf(copyFixture('fresh'), { bin, readOnly: lakeExits() }).then((result) => {
+      assert.equal(item(result, 'lean').evidence.lakeCheck, 'failed');
+      for (const entry of result.readiness) assert.equal(entry.status, 'no-route', entry.stage);
+    });
+  });
+
+  it('the macOS wrapper caches only a passing preflight: a refusal is retried, and a later spawn error is a start failure', (t) => {
+    if (process.platform !== 'darwin') return t.skip('the sandbox-exec wrapper exists only on macOS');
+    const dir = temporaryDirectory();
+    const marker = path.join(dir, 'allow');
+    const wrapper = path.join(dir, 'sandbox-exec');
+    fs.writeFileSync(wrapper, `#!/bin/sh\nif [ -e "${marker}" ]; then shift 2; exec "$@"; fi\necho "sandbox-exec: sandbox_apply: Operation not permitted" >&2\nexit 71\n`, { mode: 0o755 });
+    const refused = readOnlyRun('/usr/bin/true', [], FIXTURES, { sandboxExec: wrapper });
+    assert.equal(refused.ok, false);
+    assert.match(refused.confinementError, /sandbox_apply: Operation not permitted/);
+    fs.writeFileSync(marker, '');
+    const retried = readOnlyRun('/usr/bin/true', [], FIXTURES, { sandboxExec: wrapper });
+    assert.equal(retried.ok, true, 'a failed preflight must not be remembered');
+    assert.equal(retried.confinementError, undefined);
+    // The preflight now passes and is cached; the wrapper then stops being spawnable.
+    fs.chmodSync(wrapper, 0o644);
+    const broken = readOnlyRun('/usr/bin/true', [], FIXTURES, { sandboxExec: wrapper });
+    assert.equal(broken.ok, false);
+    assert.match(broken.confinementError, /^macOS confinement unavailable: .*EACCES/);
+    assert.notEqual(broken.confinementError, CONFINEMENT_UNAVAILABLE);
+    const runs = (toolBin, args, cwd, options) => readOnlyRun(toolBin, args, cwd, { ...options, sandboxExec: wrapper });
+    return profileOf(copyFixture('fresh'), { bin: failingLake(), readOnly: runs }).then((result) => {
+      assert.equal(item(result, 'lean').evidence.lakeCheck, 'not-performed');
+      for (const entry of result.readiness) assert.equal(entry.status, 'ready-unchecked', entry.stage);
+    });
+  });
+
+  it('a working lake gives ready with four of five probes absent, and a failing one gives no route, where the check can run', async () => {
+    const failing = failingLake();
+    const brokenRoot = copyFixture('fresh');
+    const broken = await profileOf(brokenRoot, { bin: failing });
+    const none = binWithout('probe-aeneas', 'probe-rust', 'scip', 'rust-analyzer');
+    const workingRoot = copyFixture('fresh');
+    const working = await profileOf(workingRoot, { bin: none });
+    // Confinement is probed for each fixture root with its own tool directory, as the profile runs the check.
+    for (const [result, root, bin, expected] of [[broken, brokenRoot, failing, 'no-route'], [working, workingRoot, none, 'ready']]) {
+      if (confinedAt(root, root, bin)) {
+        assert.equal(item(result, 'lean').evidence.lakeCheck, expected === 'ready' ? 'ok' : 'failed');
+        for (const entry of result.readiness) assert.equal(entry.status, expected, entry.stage);
+      } else {
+        assert.equal(item(result, 'lean').evidence.lakeCheck, 'not-performed');
+        for (const entry of result.readiness) assert.equal(entry.status, 'ready-unchecked', entry.stage);
+      }
+    }
+    assert.deepEqual(working.probes.map((entry) => [entry.id, entry.status]),
+      [['probe-aeneas', 'missing'], ['probe-rust', 'missing'], ['scip', 'missing'], ['rust-analyzer', 'missing'],
+        ['probe-lean', confinedAt(workingRoot, workingRoot, none) ? 'present-unqualified' : 'not-checked']], 'the fixture home holds only a probe-lean; the other four are absent');
   });
 
   it('a refused path override leaves the helpers not checked and keeps the reason', async () => {
     process.env.FVS_SCIP_PATH = 'relative/scip';
     let result;
+    const root = extractedPilot();
     try {
-      result = await profileOf(extractedPilot());
+      result = await profileOf(root);
     } finally {
       delete process.env.FVS_SCIP_PATH;
     }
     const scip = result.probes.find((entry) => entry.id === 'scip');
     assert.equal(scip.status, 'not-checked');
     assert.match(scip.reason, /FVS_SCIP_PATH/);
+    assert.match(scip.lost, /code index probe-rust reads/);
     const stage = result.readiness.find((entry) => entry.stage === 'auto-top-specs');
-    assert.equal(stage.status, 'ready-reduced');
-    assert.match(stage.line, /scip \(not checked: [^)]*FVS_SCIP_PATH/);
-    assert.match(stage.line, /fix what stopped the probe check \(.*FVS_SCIP_PATH/);
+    assert.equal(stage.status, lakeStage(root), 'a probe that was not checked does not stop a stage');
   });
 
-  it('a present probe-lean the graph step refuses is unverified-blocked, and readiness and the graph step agree', async (t) => {
-    if (!CONFINED) return t.skip('read-only confinement is unavailable here, so --version is not run');
-    const { buildLeanGraph } = await import(pathToFileURL(path.join(ROOT, 'scripts', 'fvs-lean-graph.mjs')).href);
-    const graphCodes = (version, constantsText = null) => buildLeanGraph({ libraries: [], constantsText, extractText: JSON.stringify({ schema: 'probe-lean/extract',
-      'schema-version': '3.0', tool: { name: 'probe-lean', command: 'extract', version }, data: {} }) }).blockers.map((entry) => entry.code);
+  it('a present probe-lean that answers --version stays usable whatever its version, and one that fails is unverified-blocked', async () => {
+    // Each fixture root is probed for confinement with its own tool directory, as the profile will run it.
     const profileWithProbeLean = async (script) => {
       const stub = path.join(temporaryDirectory(), 'probe-lean');
       fs.writeFileSync(stub, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
       process.env.FVS_PROBE_LEAN_PATH = stub;
+      const root = extractedPilot();
       try {
-        return await profileOf(extractedPilot());
+        return { result: await profileOf(root), confined: confinedAt(root) };
       } finally {
         delete process.env.FVS_PROBE_LEAN_PATH;
       }
     };
     const leanOf = (result) => result.probes.find((entry) => entry.id === 'probe-lean');
 
-    const refused = await profileWithProbeLean('echo 0.99.0');
-    assert.ok(graphCodes('0.99.0').includes('unqualified-interface'), 'the graph step refuses 0.99.0');
-    assert.equal(leanOf(refused).status, 'unverified-blocked');
-    assert.match(leanOf(refused).reason, /accepts only probe-lean 0\.14\.0 output, or 0\.24\.0 output with a version 2 constants record, and refuses other versions; this probe-lean reports "0\.99\.0"/);
-    assert.match(leanOf(refused).lost, /Lean atom list/);
-    assert.match(leanOf(refused).lost, /commit other than the Rust commit is not reconciled/);
-    const stage = refused.readiness.find((entry) => entry.stage === 'auto-top-specs');
-    assert.equal(stage.status, 'ready-reduced');
-    assert.match(stage.line, /probe-lean \(present but unusable: the Lean graph step accepts only/);
-    assert.match(stage.line, /strict acceptance needs the Lean graph from probe-lean/);
+    for (const version of ['0.99.0', '0.14.0', '0.24.0']) {
+      const { result: answered, confined } = await profileWithProbeLean(`echo ${version}`);
+      assert.equal(leanOf(answered).status, confined ? 'present-unqualified' : 'not-checked', version);
+      assert.equal(leanOf(answered).lost === null, confined, version);
+      assert.equal(stageOf(answered).status, confined ? 'ready' : 'ready-unchecked', version);
+    }
 
-    const accepted = await profileWithProbeLean('echo 0.14.0');
-    assert.ok(!graphCodes('0.14.0').includes('unqualified-interface'), 'the graph step accepts 0.14.0');
-    assert.equal(leanOf(accepted).status, 'present-unqualified');
-    assert.equal(leanOf(accepted).lost, null);
-
-    // 0.24.0 is a route: the graph step takes its output with a version 2 constants record.
-    const paired = await profileWithProbeLean('echo 0.24.0');
-    assert.ok(graphCodes('0.24.0').includes('unqualified-interface'), 'without constants the graph step refuses 0.24.0');
-    assert.ok(!graphCodes('0.24.0', JSON.stringify({ version: 2 })).includes('unqualified-interface'), 'with version 2 constants the graph step takes 0.24.0');
-    assert.equal(leanOf(paired).status, 'present-unqualified');
-    assert.equal(leanOf(paired).lost, null);
-
-    const broken = leanOf(await profileWithProbeLean('echo "cannot load library" >&2; exit 1'));
-    assert.equal(broken.status, 'unverified-blocked');
-    assert.match(broken.reason, /^probe-lean --version failed: cannot load library$/);
+    const { result: broken, confined } = await profileWithProbeLean('echo "cannot load library" >&2; exit 1');
+    assert.equal(leanOf(broken).status, confined ? 'unverified-blocked' : 'not-checked');
+    if (confined) assert.match(leanOf(broken).reason, /^probe-lean --version failed: cannot load library$/);
+    assert.match(leanOf(broken).lost, /Lean atom list/);
+    assert.equal(stageOf(broken).status, confined ? 'ready' : 'ready-unchecked', 'a blocked probe adds no stop');
   });
 
-  it('a rust-analyzer rustup proxy without the component is missing, not blocked', async (t) => {
-    if (!CONFINED) return t.skip('read-only confinement is unavailable here, so --version is not run');
+  it('a rust-analyzer rustup proxy without the component is missing, not blocked', async () => {
     const bin = temporaryDirectory();
     for (const name of fs.readdirSync(BIN)) fs.copyFileSync(path.join(BIN, name), path.join(bin, name));
     fs.writeFileSync(path.join(bin, 'rust-analyzer'),
       "#!/bin/sh\necho \"error: Unknown binary 'rust-analyzer' in official toolchain\" >&2\nexit 1\n", { mode: 0o755 });
-    const result = await profileOf(extractedPilot(), { bin });
+    const root = extractedPilot();
+    const result = await profileOf(root, { bin });
     const analyzer = result.probes.find((entry) => entry.id === 'rust-analyzer');
-    assert.equal(analyzer.status, 'missing');
-    assert.match(analyzer.reason, /^rust-analyzer --version failed: error: Unknown binary/);
+    if (confinedAt(root, root, bin)) {
+      assert.equal(analyzer.status, 'missing');
+      assert.match(analyzer.reason, /^rust-analyzer --version failed: error: Unknown binary/);
+    } else {
+      assert.equal(analyzer.status, 'not-checked', 'where the version check cannot run, nothing is known about the proxy');
+    }
     assert.match(analyzer.lost, /indexer probe-rust uses/);
-    const stage = result.readiness.find((entry) => entry.stage === 'auto-top-specs');
-    assert.match(stage.line, /without [^;]*rust-analyzer/);
-    assert.doesNotMatch(stage.line, /rust-analyzer \(present but unusable/);
-  });
-
-  it('treats a recorded probe status it does not know as no route', () => {
-    const stage = topSpecs(profileWith({ probes: { scip: { status: 'usable-somehow' } } }));
-    assert.equal(stage.status, 'no-route');
-    assert.equal(stage.firstMissing.supplier, 'agent');
-    assert.match(stage.firstMissing.step, /scip status "usable-somehow" is not one this engine knows/);
-  });
-
-  it('keeps the reason a probe check was not made', () => {
-    const stage = topSpecs(profileWith({ probes: { scip: { status: 'not-checked', reason: 'FVS_SCIP_PATH is not absolute' } } }));
-    assert.equal(stage.status, 'ready-reduced');
-    assert.match(stage.firstMissing.step, /fix what stopped the probe check \(FVS_SCIP_PATH is not absolute\)/);
-  });
-
-  it('never shows a recorded profile without probes as full', () => {
-    const legacy = topSpecs({ items: profileWith().items });
-    assert.equal(legacy.status, 'ready-reduced');
-    assert.equal(legacy.firstMissing.supplier, 'agent');
-    const none = topSpecs(undefined);
-    assert.equal(none.status, 'no-route', 'no profile at all has no Lean');
-    assert.notEqual(none.firstMissing, null);
+    assert.equal(stageOf(result).status, lakeStage(root, bin));
   });
 });
 

@@ -200,20 +200,11 @@ Agents may open draft pull requests and edit a pull request body. They never pos
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and
 merges.
 
-## Probes and the strict lane
-
-The strict lane handles one crate in 3.0.0-rc3. For a repository with several target crates, use the pipeline
-above and the build check; do not start the strict lane for any of them.
+## Probes
 
 No probe is needed for this pipeline, and a missing probe never stops it. Read the `auto-top-specs`
 stage line in the profile first (`auto-setup.md`, "Probes and stage lines", says what each line
-means). When `probe-lean` works, the strict lane stays available as an option (in 3.0.0-rc3 it drives an
-Agent Orchestrator controller and needs its `ao` CLI): a verified dependency
-graph, a closure plan from `fvs-closure-plan.mjs plan`, and the bounded transition protocol in
-`fv-skills/references/auto-transitions.md`. Prose agreement boundaries do not match axioms
-automatically, so the orchestrator translates them once into exact Lean names and passes them with
-`--allow-axioms`. A plan made without a dependency graph is degraded: it exits 9, computes no closure
-and is never admissible, so plan again with `--graph` once the probes are installed.
+means). Use the pipeline above and the build check for every target crate.
 
 ## Step 1: Locate the engine
 

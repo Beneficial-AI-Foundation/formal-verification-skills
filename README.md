@@ -15,9 +15,8 @@ Use a reviewed full commit SHA and the [rc3 setup checklist](fv-skills/reference
 for SWVF. The version label alone does not establish qualification or publication. The npm and
 marketplace commands below select their published versions; they do not select this preview.
 Each worker needs the same complete source pin and a checked installation. The agreed scope stays
-explicit. The optional strict lane also needs an execution grant. In 3.0.0-rc3 it also drives an Agent
-Orchestrator controller and needs its `ao` CLI. Project memory is optional and uses
-one existing primary Beads store; it is separate from the local issue tracker.
+explicit. Project memory is optional. If you use Beads, keep one primary store for decisions and
+pointers; it is separate from the local issue tracker.
 
 ## Getting started
 
@@ -188,9 +187,6 @@ flowchart TD
 
 ### Auto track
 
-Human re-specification is unsupported in 3.0.0-rc3; keep feedback and whole-scope partial reasons.
-Initial cycles and safe resume keep their gates; feedback starts no revision work or providers.
-
 ```text
 /fvs:auto-init → /fvs:auto-extract → /fvs:auto-top-specs → /fvs:auto-execute
 ```
@@ -202,7 +198,7 @@ project and records the scope and the agreement. After extraction, an author wri
 for every public API item in that scope, one file per Rust file, and a fresh adversarial reviewer
 checks it. The spec pull request opens as a draft; you review, prune, mark it ready and merge it.
 Workers then prove one file per Rust item, and FVS's build check in a fresh clean copy decides what
-is accepted on the default path. The proof pull request follows as a draft. Agents never post
+is accepted. The proof pull request follows as a draft. Agents never post
 comments or reviews on GitHub and never merge: only you do.
 
 ### Functional correctness

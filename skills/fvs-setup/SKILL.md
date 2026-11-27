@@ -24,11 +24,11 @@ Source artifact version: 3.0.0-rc3. This is not evidence that an npm version,
 public tag, catalog pin or release is available. Public source: https://github.com/Beneficial-AI-Foundation/formal-verification-skills.
 Native help source: https://github.com/Beneficial-AI-Foundation/formal-verification-skills/blob/main/commands/fvs/help.md.
 
-For an unpublished prerelease, use the complete immutable source lane below. The
-source version does not promise an npm or marketplace pin. After verifying that
-complete sourceRoot, its fv-skills/references/auto-setup.md gives the SWVF host,
-per-worker installation and optional existing-store memory checklist. Setup does
-not initialize Beads or start a verification run.
+For an unpublished version, use the complete immutable source lane below. The
+source version does not promise an npm or marketplace pin. After you verify that
+complete sourceRoot, its fv-skills/references/auto-setup.md covers installing FVS
+for each worker and the optional Beads memory. Setup does not initialize Beads or
+start a verification run.
 
 ## Consent
 

@@ -702,3 +702,43 @@ describe('Antigravity native plugin install', () => {
     assert.equal(report.components.hooks, 1);
   });
 });
+
+describe('Upgrade from a release that shipped scripts this release no longer has', () => {
+  const RETIRED = ['fvs-retired-a.mjs', 'fvs-retired-b.mjs', 'fvs-retired-c.mjs', 'fvs-retired-d.py'];
+  const EDITED = 'fvs-retired-a.mjs';
+  const sha = text => crypto.createHash('sha256').update(text).digest('hex');
+  const MANIFEST = 'fvs-file-manifest.json';
+  const shipped = fs.readdirSync(path.join(ROOT, 'scripts'))
+    .filter(name => name.startsWith('fvs-') || name === 'FvsKernelAudit.lean').sort();
+
+  it('removes retired scripts, keeps unrelated scripts and backs up edited retired ones', () => {
+    const dir = makeTmpDir('fvs-retired-scripts-');
+    const install = () => execFileSync(process.execPath, [INSTALLER, '--claude', '--global', '--config-dir', dir], {
+      cwd: ROOT, env: { ...process.env, HOME: dir }, stdio: 'pipe',
+    });
+    install();
+    const scripts = path.join(dir, 'scripts');
+    assert.deepEqual(fs.readdirSync(scripts).sort(), shipped);
+    assert.equal(shipped.length, 21);
+
+    const manifestPath = path.join(dir, MANIFEST);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    for (const name of RETIRED) {
+      fs.writeFileSync(path.join(scripts, name), 'retired ' + name + '\n');
+      manifest.files['scripts/' + name] = sha('retired ' + name + '\n');
+    }
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    fs.writeFileSync(path.join(scripts, EDITED), 'edited by the user\n');
+    fs.writeFileSync(path.join(scripts, 'my-helper.mjs'), 'user script\n');
+
+    install();
+
+    assert.deepEqual(fs.readdirSync(scripts).filter(name => name !== 'my-helper.mjs').sort(), shipped);
+    assert.equal(fs.readFileSync(path.join(scripts, 'my-helper.mjs'), 'utf8'), 'user script\n');
+    const recorded = Object.keys(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).files).filter(rel => rel.startsWith('scripts/'));
+    assert.deepEqual(recorded.sort(), shipped.map(name => 'scripts/' + name));
+    const backups = fs.readdirSync(path.join(dir, 'fvs-local-patches', 'bundles'));
+    assert.equal(backups.length, 1);
+    assert.equal(fs.readFileSync(path.join(dir, 'fvs-local-patches', 'bundles', backups[0], 'scripts', EDITED), 'utf8'), 'edited by the user\n');
+  });
+});

@@ -26,8 +26,7 @@ extraction and a full pilot are separate from preparing this installation.
    and check that it can start workers in their own worktrees. FVS installs none of it and checks for none.
    Keep the selected harness's existing
    authentication and inspect its actual roles, model/effort and permissions. The source installer
-   needs Node and Git; the Claude actor permission helper, which only the strict lane uses, also needs
-   Python 3 and `/usr/bin/git`. The package's declared Node floor is not a tested SWVF compatibility matrix.
+   needs Node and Git. The package's declared Node floor is not a tested SWVF compatibility matrix.
    Install/update only through the owner's chosen route and consent. Use the prerequisites below for
    user-assisted Aeneas/Charon, Rust and Lean setup; keep every project pin unchanged. Run the
    read-only profile and resolver before extraction. FVS installs none of those tools.
@@ -81,11 +80,9 @@ extraction and a full pilot are separate from preparing this installation.
    real per-worktree `.claude` folder. Linking the project's shared
    `settings.json` this way is fine: it holds the hooks, status line and project-wide rules, like a
    committed project settings file. Never link `.claude` itself or `settings.local.json`: that file
-   receives each actor's permission grant, so it must stay a real, single-link file in each worktree
-   (Agent Orchestrator writes it there). The actor permission helper refuses a linked `.claude` folder or a
-   linked `settings.local.json`, because a grant written there would reach every worktree that shares it.
-   "Agent Orchestrator setup" below says how this nested layout was checked; recheck it on your
-   environment. Rules kept in the main clone's
+   holds each actor's permission grants, so it must stay a real, single-link file in each worktree
+   (your environment may write it there).
+   Recheck this nested layout on your environment. Rules kept in the main clone's
    `settings.local.json` stop reaching worktrees under this layout, and only worktrees created after
    the change get it. Keep one fixed trusted engine identity across the run. Local shell
    paths resolve to the selected installation even from a nested cwd; plugin resources remain rooted
@@ -106,14 +103,11 @@ extraction and a full pilot are separate from preparing this installation.
    not the extraction, when the only missing prerequisite was executable presence.
    Once a recorded extraction has succeeded, a missing Aeneas or Charon is a warning, and the run goes on to
    the spec phase.
-6. **Choose optional memory.** Explicit `memory:{mode:"disabled"}` needs no Beads installation or
-   prime. Enabled memory currently uses an existing Beads `1.3.1` embedded/direct store in one primary
-   control checkout. Follow `auto-memory.md` to inspect/register that actual store, coordinator-refresh
-   it and verify a fresh prime. Missing/unsupported stores require separately authorized setup;
-   installing FVS never runs `bd init`, migrates a store or changes Beads settings. Every linked actor
-   uses the primary store and its own `worker-readonly` request with its actual caller worktree.
-   Fresh startup/resume primes are request-bound; an old ready flag is insufficient. Do not create a
-   backing database in each worktree. Remote hosts/independent clones need separately qualified setup.
+6. **Optional memory.** Beads is optional and plain: one primary store in the primary checkout, never a
+   store in each worktree. Workers read it and never write it.
+   It holds decisions and pointers only. It is never a task queue and never decides whether a proof is accepted.
+   FVS never runs `bd init`; set the store up yourself, with its own explained permission.
+   Without Beads nothing in the auto track changes.
 7. **Run only the granted preview.** Initial scope/permissions and the final human decision remain
    explicit; routine stage transitions use the existing grants. Missing real provider access,
    unavailable extraction tuples or unsupported target shapes remain named partial/blocked outcomes.
@@ -121,61 +115,9 @@ extraction and a full pilot are separate from preparing this installation.
    nor the held public-API path. Keep Lean threads at the agreed cap (here `LEAN_NUM_THREADS=2`),
    serialize heavy work and use only controls available in the project's pinned build tools.
 
-The issues below belong to the optional strict lane: the controller driver, owned work and the review
-bundle. The strict lane needs probe-lean or enabled Beads memory. The default path of `/fvs:auto-init`
-does not call any of them.
-
-Known issue seen in rc1 and still present in rc3: a failed worker launch can leave an uncertain reservation with no closure route.
-Stop and retain the old run as a partial, preserving failed-attempt history and applicable limits/accounting.
-Start a fresh run root only after the old launch and any created session are conclusively stopped or absent
-and existing authorization covers the new attempt. If termination remains uncertain, HOLD.
-A fresh root is not a same-run resume; do not synthesize an after-event or delete the pending reservation.
-The same applies to a released work packet that its worker can never acknowledge, such as one whose start
-marker is not beside the packet file: rc3 has no route to close or re-issue that reservation, so recover in a
-fresh run root under the rules above. Release preparation now refuses such a packet before it is sent. An
-ordinary acknowledgement that is only still pending is not this case: wait, or recover delivery of the same
-handle with `--recover-only`.
-
-Rc3 status: no run of the strict lane has reached a checker acceptance or rejection. Tracer run 3 (engine `91e9443`,
-rc1) exercised setup through specification composition only.
-
-Known issue seen in rc1 and still present in rc3: a released specification author cannot be closed, so its nodes cannot reach review in the
-same run. This manual unblock is an owner-run recovery, not the automatic path from no specifications. It uses
-shipped commands only, and only under the fresh-root conditions above: the old run's work is conclusively
-stopped or absent, existing authorization covers the new attempt, and the old run's accounting is retained.
-1. Create a fresh run root whose primary is the commit with the composed specifications, and complete the
-   rc3 setup above, including `lake exe cache get` for projects whose pinned packages provide it.
-2. Run `/fvs:auto-init` in that primary, and HOLD continuation after it: `/fvs:auto-init` continues
-   automatically once its context is complete. Do not let the controller propose or launch anything until
-   steps 3 and 4 are done; otherwise it can launch another specification author.
-3. Before the first proposal, register each node's contract in dependency order (helpers first), without
-   `--review`. `FVS_SCRIPTS` is the trusted engine's installed scripts directory:
-   `node "$FVS_SCRIPTS/fvs-contract-registry.mjs" register --plan "$PLAN" --graph "$GRAPH" --registry "$REGISTRY" --spec-root "$PRIMARY" --contract "$CONTRACT"`
-   Exit 6 with state `needs-review` is the expected result, not a failure.
-4. Read the registry head with the same tool's `status` and the same `--plan`, `--graph`, `--registry` and
-   `--spec-root`.
-5. Resume the bootstrap recipe in `auto-transitions.md` with the current registry head, the bound plan and
-   graph, and no old assignment. With eligible nodes, a fresh reconciled context and no live assignment, its
-   first proposal is `review-or-revise`. The normal review route then continues through the reviewer's close:
-   AO's `session kill` may remove the reviewer's worktree, and the stop records that absence (see the
-   retirement paragraph in `auto-transitions.md`).
-
-Each contract file must pass the registry's contract checks against the files at `--spec-root`, and must name
-its real author. The reviewer must be a different session and run. Never hand-write start markers, progress or
-completion records.
-
-Known issues seen in rc1 and still present in rc3, untested in v2:
-- Closing a proof worker after a completed proof.
-- A failing canonical check: the checker returns a typed error (for example `audit-failed`), and the driver
-  reports the effect as `execution-unverified`. The orchestration layer has no typed rejection for it, and the
-  node stays unaccepted. Continue only through a conclusive failure route the engine admits; otherwise HOLD and report.
-- After the first acceptances, an action-less reconcile across a registry revision returns `stale-input`. Only
-  a real action with its exact before, completion, basis and current head can proceed past it; otherwise HOLD
-  and keep the evidence.
-
 Controller permissions in auto mode:
 - Before the run, the owner approves the controller's commands in the controller's own session. These are
-  the FVS driver/CLI, your environment's worker commands, `git` and the pinned Lean tools. `/fvs:auto-init` checks which steps of the run
+  the FVS CLI, your environment's worker commands, `git` and the pinned Lean tools. `/fvs:auto-init` checks which steps of the run
   prompt on this machine and, only after the owner's yes, writes a minimal project allowlist for those
   steps and, for a push, the one rule that names the FVS push command (`fvs-auto-push.mjs`, which pushes one
   branch under the run's namespace to the destination recorded at init; it is a cooperative guard with hardening and
@@ -185,25 +127,16 @@ Controller permissions in auto mode:
   by the push rule: the owner's other rules and permission mode decide it). `auto-permissions.md` has the rules,
   the push command, what FVS never allows and how to fix a step that keeps prompting. `auto-seats.md` says which seat (owner, orchestrator or worker) runs
   each operation. "Permissions and command rules" below gives the general habits for every session.
-- Run one simple, auditable command per step: one driver or CLI operation with its `--input` file, one
+- Run one simple, auditable command per step: one FVS CLI operation with its `--input` file, one
   command of your environment's CLI or one `git` call. Compound commands (`&&`, `;`, pipes, `cd` plus a command, subshells) can
   trigger a permission prompt, and an unattended prompt may be aborted.
-- A command denied before it started had no effect: re-read state and hold that step. Any other
-  abort, or an outcome you cannot establish, is uncertain: the effect may have run. Keep its marker,
-  reservation and evidence and follow the uncertain-effect recovery; never assume it did nothing.
-- In both cases, never retry the command verbatim or reshape it to avoid review; report the hold if
-  a plain command is also refused.
+- If a command is denied or aborted, never retry it verbatim or reshape it to avoid review; report the hold if a plain command is also refused.
 - FVS cannot promise that a host permission classifier allows any command, and it contains nothing
   designed to evade one.
 
-For the Beads CLI itself, use its [official versioned installation guide](https://github.com/gastownhall/beads/blob/v1.3.1/docs/getting-started/installation.md).
-A generic latest install may differ from the Beads `1.3.1` version recorded for this adapter. No Beads plugin, MCP server
-or external Dolt server is required by the embedded adapter. Existing stores/settings are preserved;
-initialization has native Git side effects and needs its own explained setup permission.
-
 ## V2 run policy and runner boundary
 
-For a new v2 project, read `auto-execution.md` for optional budgets and optional memory. For
+For a new v2 project, read `auto-execution.md` for the run-policy choices. For
 cancellation, replacement and small-proof progress, follow its "Cancel or replace a worker on the
 default route". Your development environment may run locally or on a cloud host; no Linux-first
 choice is imposed. Orchestration/research and pinned acquisition are network-enabled through the
@@ -211,7 +144,7 @@ configured tools and grants. The profile below only detects tools.
 
 The confinement/tool matrix below qualifies a particular probe-inventory operation. It is not a
 blanket SWVF networking or nested-sandbox requirement. The v2 compiler path uses the actual trusted
-host with pinned inputs and strict checker integrity, and needs its own real qualification. Keep
+host with pinned inputs and needs its own real qualification. Keep
 per-tool availability/distribution constraints and unsupported tuples explicit. Neither an installed
 version line nor unit fixtures establish full orchestrator/Lean factory or cloud support.
 
@@ -345,7 +278,7 @@ probe never stops `auto-init`. Each probe adds one thing, and the profile names 
 | `probe-rust` | The Rust atom inventory. | Rust names and spans come from `translation.json` alone, and Rust functions Aeneas did not translate are not detected. |
 | `scip` | The code index `probe-rust` reads. | `probe-rust` cannot run. |
 | `rust-analyzer` | The indexer `probe-rust` uses. | `probe-rust` cannot run. |
-| `probe-lean` | The Lean atom list for the dependency graph. | No Lean graph is built, so the closure plan has source order only, no dependency order, and proof acceptance refuses it. |
+| `probe-lean` | The Lean atom list. | A Lean project commit other than the Rust commit is not reconciled with the published generated Lean files. |
 
 Each probe has one status in the `probes:` list:
 
@@ -353,31 +286,24 @@ Each probe has one status in the `probes:` list:
 |---|---|
 | `qualified` | The resolver checked it for the exact tested tuple of this project. |
 | `present-unqualified` | Found, and it answers `--version`, but no tested tuple covers this project. Its output is used and labelled unverified. |
-| `unverified-blocked` | Found, but the profile does not count its output as usable: its `--version` run fails, or it is a `probe-lean` at a version the Lean graph step refuses. A stage that needs it runs reduced, without it, until you replace it with one this engine accepts. The reason is printed. The profile accepts `probe-lean` 0.14.0. Version 0.24.0 is accepted by the Lean graph step only beside a version 2 Lean constants record, and the profile does not look for that record, so it prints `unverified-blocked` for 0.24.0. |
+| `unverified-blocked` | Found, but the profile does not count its output as usable: its `--version` run fails. It adds no evidence until you replace it. The reason is printed. |
 | `missing` | Not found. A `rust-analyzer` that is only the rustup proxy and fails to run counts as missing. |
-| `not-checked` | The check did not run, and the reason is printed: an unreadable `lean-toolchain`, a refused path override, or no read-only confinement on this host to run the `--version` check in. A stage that needs it runs reduced, without it, until the check can run. |
+| `not-checked` | The check did not run, and the reason is printed: an unreadable `lean-toolchain`, a refused path override, or no read-only confinement on this host to run the `--version` check in (including a host that refused to start the sandbox). It adds no evidence until the check can run. |
 
-The stages `auto-top-specs` and `auto-execute` each need `lean` to have a route at all. The profile checks
-no development environment: which one starts the workers is your choice. A lost
-probe does not stop them: the stage runs without that probe's output, and the output is labelled reduced.
-Strict-lane proof acceptance (freeze, check, accept) needs a verified Lean graph from `probe-lean` and a
-Rust identity confirmed by `probe-aeneas` and `probe-rust`, which in turn needs `scip` and
-`rust-analyzer`. So reduced output never promises proof acceptance, and without `probe-lean` the strict
-lane refuses acceptance until it is usable. The build check that `/fvs:auto-execute` runs in a fresh
-clean copy needs none of the probes.
+The stages `auto-top-specs` and `auto-execute` each need `lean`: a Lean project whose launcher is not shown to fail. The profile checks
+no development environment: which one starts the workers is your choice. The probes add evidence for
+`/fvs:map-code`, `/fvs:fc-plan` and `/fvs:trust-audit`. A lost probe does not stop a stage, and no stage
+waits for one. The build check that `/fvs:auto-execute` runs in a fresh clean copy needs none of the probes.
 The `stages:` list has one line for each stage, and the line starts with one of these:
 
 | Stage line | Meaning |
 |---|---|
-| `full` | Every probe is qualified for this toolchain tuple. |
-| `ready, unverified` | Every probe is present and usable, and some are not qualified for this toolchain tuple. Their output is used and labelled unverified: a warning, not a stop. |
-| `ready, reduced` | `lean` is present, and only probes are missing, not checked or unusable. The stage runs without them, and its output is labelled reduced. The line names each lost probe and what that costs, says reduced output never promises proof acceptance, and ends with `To restore, the owner can ...` and `(warning, not a stop)`. |
-| `no route here` | `lean` is missing, or the recorded profile has no usable status for a probe. The line names what, then `first, the owner must ...` or `first, the agent must ...`: the first step and who does it. The owner installs software or fixes the host. The agent only reruns `/fvs:auto-init` with the recorded choices. |
+| `ready` | `lake --version` ran in the project and worked. The probes only add evidence. |
+| `ready, not confirmed` | The `lake --version` check was not performed (for example, this host has no read-only confinement to run it in, or the host refused to start the sandbox because FVS runs inside another sandbox), so Lean is not shown to work. The stage is not stopped. Run `lake --version` in the project root yourself. A `lake` that did start and exited with an error is different: that is `no route here`. |
+| `no route here` | `lean` is missing, or `lake --version` ran and failed (the launcher is present but does not start, for example while elan has not installed the pinned toolchain). The line names the cause, then `first, the owner must ...`: the first step. The owner installs software or fixes the host. |
 
 The recorded profile changes only when `init-state` runs again, so each step ends by naming that rerun.
-Read the stage line before you start a stage. A `ready, reduced` line says what you lose and who can
-restore it, and a `no route here` line says what is missing and who supplies it. The next step after
-setup goes on as usual and repeats a `ready, unverified` or `ready, reduced` line as a warning.
+Read the stage line before you start a stage: a `no route here` line says what is missing and who supplies it.
 
 FVS looks for each helper in a fixed place: `probe-rust` on PATH or in `~/.cargo/bin`, `scip` in
 `~/.probe-rust/tools` or on PATH, `rust-analyzer` on PATH, and `probe-lean` only as
@@ -398,15 +324,6 @@ refused with its name in the reason, and the lookup never falls back to the defa
 cannot get a different binary than the one you named. The profile then still prints its table, with
 the helpers `not-checked` and the refusal as the reason, and setup does not abort. Fix or unset the
 variable and rerun. `rust-analyzer` and `probe-aeneas` have no override: put them on PATH.
-
-Without probe output the Rust identity record rests on `translation.json` alone. The
-`fvs-rust-identity.mjs record` command takes the probe outputs as optional inputs (`--rust`,
-`--mappings`, `--lean` and `--functions`) beside the required `--manifest`. A named probe file that is
-missing leaves the record translation-only and lists the missing outputs in its provenance. A closure
-plan made without a dependency graph, or from a translation-only record, is degraded: it lists every
-identity item in source order, computes no closure, and the contract registry refuses it. The workflow
-`auto-top-specs.md` says how the controller reports that. Install the probes and plan again, and do not
-substitute a guess for the missing probe output.
 
 Two contradictions are warnings, never stops: Aeneas versions that disagree across `translation.json`,
 `lake-manifest.json` and `aeneas-config.yml`, and a Charon or Lean that contradicts a tested Aeneas
@@ -488,22 +405,6 @@ identity for the whole run:
 - Install FVS in each worker worktree once the worktree exists, repeating the exact-source steps above.
 - Or install FVS once for your user account (`bin/install.js` with `--global`) so every worktree finds
   the same scripts.
-
-Only the strict lane needs the Claude actor permission helper, `fvs-auto-actor-permissions.py`; the
-spec and proof pipeline runs stock AO workers without any permission install. The helper writes each
-actor's rules to a real `.claude/settings.local.json` inside that actor's own worktree and refuses a
-`.claude` that is a link. So
-do not point AO's `--symlink` option at `.claude` itself. The one file never to share between actors is
-`settings.local.json`, the per-actor grants file: one actor's grants would become every actor's. A real
-per-worktree `.claude` folder whose entries link to a shared install, including the shared
-`settings.json`, with `settings.local.json` kept a real file in each worktree, was checked end to end on
-AO 0.14.10 in a throwaway project: AO created it from per-entry links and the helper then verified the
-grant. Recheck it on other AO versions.
-
-AO rewrites `.claude/settings.local.json` when a worker starts. After a start, read the merged rules the
-worker really has (in Claude Code, the `/permissions` view) before you rely on them. Whether FVS's actor
-rules survive that rewrite is untested. Rules held in a `.claude` folder that is a link also wait until
-that folder is trusted.
 
 **Project config.** `ao project set-config <id>` changes only the fields whose flags you pass:
 `--agent-rules` or `--agent-rules-file` (standing instructions for workers), `--orchestrator-rules` or
@@ -654,7 +555,7 @@ Charon 0.1.315 and Lean 4.35.0, on Rust `nightly-2026-09-17`. It is the tuple th
 pins, and the project's recorded extraction names it (Aeneas `nightly-2026.11.09-5a392f4`, Charon 0.1.315, run
 on `aarch64-apple-darwin`). It is also the newest Aeneas revision on Lean 4.35.x: the next Aeneas commit moves
 to Lean 4.36. What is recorded against it is that extraction and three clean-copy `lake build --wfail` runs on
-Lean 4.35.0. No confined probe-aeneas inventory, no probe run and no Lean graph step is recorded for it, so it
+Lean 4.35.0. No confined probe-aeneas inventory and no probe run is recorded for it, so it
 stays unverified until a confined run is recorded against it and it is added to `TESTED_TUPLES` in a reviewed
 change. The earlier pilot tuple (Aeneas `nightly-2026.09.30-0855ce1`, Charon 0.1.274, Lean 4.31.0) is not the
 rc3 tuple and is no longer listed.

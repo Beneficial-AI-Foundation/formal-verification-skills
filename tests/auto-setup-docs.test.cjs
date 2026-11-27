@@ -253,7 +253,7 @@ describe('auto-setup reference: prerequisites', () => {
     const manual = flat(section(raw, 'Rc3 exact-source installation'));
     assert.match(manual, /After permission for these exact local writes/);
     assert.match(manual, /FVS installs none of those tools/);
-    assert.match(manual, /installing FVS never runs `bd init`, migrates a store or changes Beads settings/);
+    assert.match(manual, /FVS never runs `bd init`/);
     const unsafe = raw.replace('## Check your host', '## Check your host\n\n```bash\nnpm install forbidden-example\n```');
     assert.throws(() => assertOnlyReadOnlyExamples(unsafe), /unsupported documented node invocation/);
   });
@@ -389,15 +389,11 @@ describe('auto-setup reference: running under Agent Orchestrator and Codex', () 
     assert.match(flat(section(raw, 'Permissions and command rules')), /\(optional note\)[^]*RTK is one such tool/);
   });
 
-  it('says why a linked .claude folder does not work, as the permission helper itself checks', () => {
-    const helper = fs.readFileSync(path.join(ROOT, 'scripts', 'fvs-auto-actor-permissions.py'), 'utf8');
-    assert.ok(helper.includes('actor .claude is not a real directory'), 'the helper no longer refuses a linked .claude');
-    const text = flat(section(raw, 'Agent Orchestrator setup'));
-    assert.match(text, /refuses a `\.claude` that is a link/);
-    assert.match(text, /The one file never to share between actors is `settings\.local\.json`, the per-actor grants file/);
-    assert.match(text, /with `settings\.local\.json` kept a real file in each worktree, was checked end to end on AO 0\.14\.10 in a throwaway project/);
-    assert.match(text, /Recheck it on other AO versions/);
-    assert.doesNotMatch(text, /Never share one settings file|Both are untested/);
+  it('says why a linked .claude folder does not work and which file is never shared between actors', () => {
+    const text = flat(section(raw, 'Rc3 exact-source installation'));
+    assert.match(text, /Never link `\.claude` itself or `settings\.local\.json`: that file holds each actor's permission grants, so it must stay a real, single-link file in each worktree/);
+    assert.match(text, /Linking the project's shared `settings\.json` this way is fine/);
+    assert.match(text, /Rules kept in the main clone's `settings\.local\.json` stop reaching worktrees under this layout, and only worktrees created after the change get it/);
   });
 
   it('warns that a full config replacement drops what it does not name, and ties the model rule to the config', () => {
@@ -463,19 +459,15 @@ describe('auto-setup reference: probe statuses and stage lines', () => {
   it('says when a probe is unverified-blocked and which probe-lean version stays blocked', () => {
     const row = rowFor('Probes and stage lines', 'unverified-blocked');
     assert.match(row, /its `--version` run fails/);
-    assert.match(row, /`probe-lean` at a version the Lean graph step refuses/);
-    assert.match(row, /runs reduced, without it, until you replace it/);
-    assert.doesNotMatch(row, /no route/);
-    assert.match(row, /accepts `probe-lean` 0\.14\.0/);
-    assert.match(row, /0\.24\.0 is accepted by the Lean graph step only beside a version 2 Lean constants record/);
-    assert.match(row, /prints `unverified-blocked` for 0\.24\.0/);
+    assert.match(row, /It adds no evidence until you replace it/);
+    assert.doesNotMatch(row, /no route|reduced|Lean graph step/);
   });
 
   it('says not-checked covers a host with no read-only confinement', () => {
     const row = rowFor('Probes and stage lines', 'not-checked');
     assert.match(row, /no read-only confinement on this host to run the `--version` check in/);
-    assert.match(row, /runs reduced, without it, until the check can run/);
-    assert.doesNotMatch(row, /no route/);
+    assert.match(row, /It adds no evidence until the check can run/);
+    assert.doesNotMatch(row, /no route|reduced/);
   });
 
   it('reads the provenance disagreement as a warning that the next step only clears', () => {
@@ -485,23 +477,19 @@ describe('auto-setup reference: probe statuses and stage lines', () => {
     assert.doesNotMatch(row, /unblock/i);
   });
 
-  it('says a stage runs reduced when only probes are lost, and has no route only without lean or a recorded probe check', () => {
+  it('says a stage needs only lean, and that a lost probe stops nothing', () => {
     const own = flat(section(raw, 'Probes and stage lines'));
-    assert.match(own, /each need `lean` to have a route at all/);
+    assert.match(own, /The stages `auto-top-specs` and `auto-execute` each need `lean`: a Lean project whose launcher is not shown to fail/);
     assert.match(own, /The profile checks no development environment: which one starts the workers is your choice/);
-    assert.match(own, /A lost probe does not stop them: the stage runs without that probe's output, and the output is labelled reduced/);
-    assert.match(own, /So reduced output never promises proof acceptance, and without `probe-lean` the strict lane refuses acceptance until it is usable/);
+    assert.match(own, /A lost probe does not stop a stage, and no stage waits for one/);
     assert.match(own, /The build check that `\/fvs:auto-execute` runs in a fresh clean copy needs none of the probes/);
-    assert.doesNotMatch(own, /all five probes|has no route here until/);
-    const reduced = rowFor('Probes and stage lines', 'ready, reduced');
-    assert.match(reduced, /`lean` is present, and only probes are missing, not checked or unusable/);
-    assert.match(reduced, /The line names each lost probe and what that costs, says reduced output never promises proof acceptance/);
-    assert.match(reduced, /`To restore, the owner can \.\.\.` and `\(warning, not a stop\)`/);
-    assert.doesNotMatch(reduced, /agent can/);
+    assert.doesNotMatch(own, /reduced|unverified`? line|all five probes|strict lane/);
+    const ready = rowFor('Probes and stage lines', 'ready');
+    assert.match(ready, /`lake --version` ran in the project and worked\. The probes only add evidence/);
+    assert.match(rowFor('Probes and stage lines', 'ready, not confirmed'), /check was not performed.*Lean is not shown to work\. The stage is not stopped/);
     const noRoute = rowFor('Probes and stage lines', 'no route here');
-    assert.match(noRoute, /`lean` is missing, or the recorded profile has no usable status for a probe/);
+    assert.match(noRoute, /`lean` is missing, or `lake --version` ran and failed/);
     assert.doesNotMatch(noRoute, /a probe is missing/);
-    assert.match(own, /repeats a `ready, unverified` or `ready, reduced` line as a warning/);
   });
 
   it('keeps the stage-readiness rule in the stage-readiness section only', () => {
@@ -510,9 +498,6 @@ describe('auto-setup reference: probe statuses and stage lines', () => {
     const others = [
       path.join('fv-skills', 'workflows', 'auto-top-specs.md'),
       path.join('fv-skills', 'workflows', 'auto-init.md'),
-      path.join('fv-skills', 'references', 'auto-witness.md'),
-      path.join('fv-skills', 'references', 'auto-resume.md'),
-      path.join('fv-skills', 'references', 'auto-transitions.md'),
       path.join('commands', 'fvs', 'help.md'),
       path.join('commands', 'fvs', 'auto-init.md'),
     ];
@@ -520,7 +505,7 @@ describe('auto-setup reference: probe statuses and stage lines', () => {
       const text = flat(fs.readFileSync(path.join(ROOT, file), 'utf8'));
       assert.doesNotMatch(text, /no route here|has no route|all five probes/, `${file} restates the stage-readiness rule`);
     }
-    for (const file of others.slice(0, 3).concat(others[5])) {
+    for (const file of others.slice(0, 3)) {
       assert.match(flat(fs.readFileSync(path.join(ROOT, file), 'utf8')), /auto-setup\.md|Probes and stage lines/, `${file} points to the stage-readiness section`);
     }
   });

@@ -2,7 +2,7 @@
 'use strict';
 
 import { spawnSync } from 'node:child_process';
-import { parseBudget, executionToolIdentity, ExecutionError, runExecutionFields, withProcessCancellation, runControl, runTaskCommand, observeOwnedWork, closeOwnedWork } from './fvs-execution.mjs';
+import { parseBudget, executionData, ExecutionError } from './fvs-execution.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,10 +10,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import {
-  CONFINEMENT_UNAVAILABLE,
   PROBE_RELEASE,
   TESTED_TUPLES,
-  acceptedProbeLeanVersions,
   executableFile,
   hostTarget,
   managedProbePath,
@@ -22,15 +20,6 @@ import {
   which,
 } from './fvs-probe-inventory.mjs';
 import { selectProbeToolPaths } from './fvs-probe-linux.mjs';
-
-import {
-  MemoryError, memoryHash, memoryOwnData, memoryDataSnapshot, memoryBindingsErrors, bindingIdentity, inspectMemoryRegistration, memoryJson,
-  prepareMemoryBootstrapRequest, runMemoryBootstrap, consumeMemoryBootstrap,
-} from './fvs-project-memory.mjs';
-import { ResumeError, runResume, consumeResume, consumeTransition, observeAssignedActor, verifyReleasedPacketContext, readRuntime, parseResumeRequest } from './fvs-auto-resume.mjs';
-import { readChain } from './fvs-contract-registry.mjs';
-import { inspectAutoAcceptance } from './fvs-checker-auto.mjs';
-import { installedFvs, TransitionError, transitionValidators, transitionBytes, transitionJson, transitionSave, nextTransitionFacts, performTransition, verifyStartup, acknowledgeStart, readWorkPacket, readTransitionAction, transitionBound, readRuntimeObservation, recordTaskProgress, readTaskProgress, assessTaskProgress, workerMemoryEvidence, verifyTransitionAuthorization } from './fvs-auto-transitions.mjs';
 
 const GREEN = 'supported-and-tested';
 
@@ -44,11 +33,6 @@ function usage() {
     '       node fvs-auto.mjs init-state --input CHOICES.json [--project-root DIR] [--confirm-overwrite]',
     '       node fvs-auto.mjs read-state [--project-root DIR] [--require-agreement | --brief]',
     '       node fvs-auto.mjs record-agreement --input AGREEMENT.json [--project-root DIR] [--confirm-overwrite]',
-    '       node fvs-auto.mjs record-memory --input REGISTRATION.json [--project-root PRIMARY] [--confirm-overwrite]',
-    '       node fvs-auto.mjs prime-memory --request REQUEST.json --out EXCLUSIVE_DIR [--project-root PRIMARY]',
-    '       node fvs-auto.mjs refresh-memory --request REQUEST.json --out EXCLUSIVE_DIR [--project-root PRIMARY]',
-    '       node fvs-auto.mjs checkpoint|state --request REQUEST.json --out EXCLUSIVE_DIR [--project-root PRIMARY]',
-    '       node fvs-auto.mjs next-transition|execute-transition|verify-transition|verify-startup|ack-work|run-owned|record-progress|read-progress|observe-progress --input OPTIONS.json [--project-root PRIMARY]',
     '       node fvs-auto.mjs record-roadmap --decision accepted|declined [--project-root DIR] [--confirm-overwrite]',
     '       node fvs-auto.mjs record-extraction --out OUT --build-exit-code N --oracle complete|refused|unknown [--oracle-reason TEXT] [--project-root DIR]',
     '       node fvs-auto.mjs record-scope --release DIR [--confirm] [--project-root DIR]',
@@ -60,7 +44,6 @@ function usage() {
     '       node fvs-auto.mjs allowed-axioms [--commit SHA] [--project-root DIR]',
     '       node fvs-auto.mjs record-pr --kind spec|proof --url URL --branch B --head SHA [--project-root DIR]',
     '       node fvs-auto.mjs record-pr --kind spec|proof --merged --merge-commit SHA [--project-root DIR]',
-    '       node fvs-auto.mjs freeze|check|accept --request FILE --out EXCLUSIVE_DIR',
     '',
     'profile reports what this host and project can do for the FVS auto track,',
     'one verdict per item: supported-and-tested, available-but-unverified,',
@@ -76,8 +59,6 @@ function usage() {
     'overwritten. They print one JSON result. Exit codes: 0 ok; 1 refused',
     '(confirmation required, blocked profile, failed extraction, record loss,',
     'invalid input, no state); 2 usage or internal error; 3 malformed state.',
-    'freeze/check/accept use the shared independent checker and its bound request schemas.',
-    'Provisional registry readiness and standalone audits do not authorize auto acceptance.',
   ].join('\n') + '\n');
 }
 
@@ -97,10 +78,10 @@ function firstLine(text) {
 // (sandbox-exec on macOS, bubblewrap on Linux): unconfined, a rustup or elan
 // proxy could download the toolchain a project pins. Where confinement is
 // unavailable the check is skipped and `skipped` says why.
-function versionCheck(bin, args, cwd, root) {
-  const run = readOnlyRun(bin, args, cwd, { projectRoot: root });
-  const unavailable = run.confinementError ?? (run.output === CONFINEMENT_UNAVAILABLE ? run.output : null);
-  return { ...run, skipped: unavailable ? `not checked: ${unavailable}` : null };
+function versionCheck(bin, args, cwd, root, runner = readOnlyRun) {
+  const run = runner(bin, args, cwd, { projectRoot: root });
+  // Only the runner's own confinementError says the command was never run; what the command printed says nothing.
+  return { ...run, skipped: run.confinementError ? `not checked: ${run.confinementError}` : null };
 }
 
 // Probes and the host they were tested on add evidence; none of them stops setup
@@ -112,14 +93,13 @@ export const PROBE_LOSSES = {
   'probe-rust': 'the Rust atom inventory: without it Rust names and spans come from translation.json alone, and Rust functions Aeneas did not translate are not detected.',
   scip: 'the code index probe-rust reads: without it probe-rust cannot run.',
   'rust-analyzer': 'the indexer probe-rust uses: without it probe-rust cannot run.',
-  'probe-lean': 'the Lean atom list for the graph: without it no Lean graph is built, so the closure plan has source order only, no dependency order, and strict acceptance refuses it; a Lean project commit other than the Rust commit is not reconciled with the published generated Lean files.',
+  'probe-lean': 'the Lean atom list: without it a Lean project commit other than the Rust commit is not reconciled with the published generated Lean files.',
 };
 
 // Presence and qualification of each probe. Qualified probes were checked by the
 // resolver for this toolchain tuple. Any other present probe is run once with
-// --version under the read-only confinement: one that does not answer, or a
-// probe-lean whose version the Lean graph step refuses, is unverified-blocked
-// with the reason, because no stage can use its output.
+// --version under the read-only confinement: one that does not answer is
+// unverified-blocked with the reason, because nothing can use its output.
 function probeStatuses(root, probe, resolver, platform) {
   let selected = null;
   let unchecked = null;
@@ -144,95 +124,55 @@ function probeStatuses(root, probe, resolver, platform) {
 
 function probeUsable(id, bin, root, selected) {
   const run = readOnlyRun(bin, ['--version'], root, { projectRoot: root, toolPaths: selected });
-  const unavailable = run.confinementError ?? (run.output === CONFINEMENT_UNAVAILABLE ? run.output : null);
-  if (unavailable) return ['not-checked', `${id} --version was not run: ${unavailable}`];
+  if (run.confinementError) return ['not-checked', `${id} --version was not run: ${run.confinementError}`];
   // rustup installs a rust-analyzer proxy that fails until the component is
   // added, so a failing one is missing, as the resolver also counts it.
   if (!run.ok) return [id === 'rust-analyzer' ? 'missing' : 'unverified-blocked', `${id} --version failed: ${firstLine(run.output) || 'no output'}`];
-  if (id !== 'probe-lean') return ['present-unqualified', null];
-  const version = firstLine(run.stdout).split(/\s+/).pop();
-  // Which constants record a run produces is known only after it runs, so every
-  // version the graph step can take is a route; the graph step checks the pairing.
-  const plain = acceptedProbeLeanVersions();
-  const withConstants = acceptedProbeLeanVersions({ constantsVersion2: true }).filter((v) => !plain.includes(v));
-  if ([...plain, ...withConstants].includes(version)) return ['present-unqualified', null];
-  return ['unverified-blocked', `the Lean graph step accepts only probe-lean ${plain.join(' or ')} output${withConstants.length ? `, or ${withConstants.join(' or ')} output with a version 2 constants record,` : ''} and refuses other versions; this probe-lean reports ${JSON.stringify(version)}`];
+  return ['present-unqualified', null];
 }
 
-// What each stage needs on this engine. The orchestrator launches spec, review
-// and proof work only on a closure plan the registry accepts: a verified Lean
-// graph from probe-lean, and an identity confirmed by probe-aeneas and probe-rust
-// (which needs scip and rust-analyzer). Without Lean a stage has no route;
-// without a probe it runs reduced, labelled with what that probe's output would
-// have added. Probes that are present but not qualified for this tuple give a
-// route whose output is labelled unverified. The profile checks no development
-// environment: which one starts the workers is the user's choice.
-const STAGE_NEEDS = ['lean', ...Object.keys(PROBE_LOSSES)];
-const STAGES = { 'auto-top-specs': STAGE_NEEDS, 'auto-execute': STAGE_NEEDS };
+// What each stage needs on this engine: a usable Lean project. The probes add evidence for
+// /fvs:map-code, /fvs:fc-plan and /fvs:trust-audit and are reported in the profile, but no stage
+// waits for one. The profile checks no development environment: which one starts the
+// workers is the user's choice.
+const STAGES = ['auto-top-specs', 'auto-execute'];
 
 // The recorded profile changes only when init-state runs again (same choices
 // refresh only the profile), so every step ends by naming that.
 const REFRESH = 'then rerun /fvs:auto-init with the recorded choices so the recorded profile is refreshed';
 
-function stageGap(need, items, probes) {
-  if (!(need in PROBE_LOSSES)) {
-    const entry = items[need];
-    if (entry && entry.verdict !== 'missing') return null;
-    const advice = entry?.nextStep ? entry.nextStep[0].toLowerCase() + entry.nextStep.slice(1).replace(/,? then rerun the profile\.?$|\.$/, '') : `install ${need}`;
-    return { need, supplier: 'owner', step: `${advice}, ${REFRESH}` };
-  }
-  const probe = probes[need];
-  if (!probe) return { need, supplier: 'agent', step: 'rerun /fvs:auto-init with the recorded choices so the recorded profile is refreshed: it did not check the probes' };
-  if (probe.status === 'missing') return { need, supplier: 'owner', step: `install ${need} (or set its path override), ${REFRESH}` };
-  if (probe.status === 'not-checked') return { need, supplier: 'owner', step: `fix what stopped the probe check (${probe.reason ?? 'reason not recorded'}), ${REFRESH}` };
-  if (probe.status === 'unverified-blocked') return { need, supplier: 'owner', step: `replace ${need} with one this engine can use (${probe.reason}), ${REFRESH}` };
-  if (!['qualified', 'present-unqualified'].includes(probe.status)) return { need, supplier: 'agent', step: `rerun /fvs:auto-init with the recorded choices so the recorded profile is refreshed: its ${need} status ${JSON.stringify(probe.status)} is not one this engine knows` };
-  return null;
+// One line per stage, computed from a profile (fresh or recorded) so the setup
+// report, the next action and the read state never disagree. Three outcomes, from
+// what the lean item observed: ready (lake --version ran and worked), ready-unchecked
+// (the version check was not performed, so nothing is known against it either) and
+// no-route (Lean is missing, or lake --version ran and failed), naming what to do first.
+// A recorded profile without lakeCheck is read from its lake version or its reason.
+// An older profile also tells the two apart in its reason, so a recorded launcher failure stays one.
+function lakeCheckOf(lean) {
+  if (lean.evidence?.lakeCheck) return lean.evidence.lakeCheck;
+  if (lean.evidence?.lakeVersion) return 'ok';
+  // A profile recorded when the sandbox wrapper itself was refused says so in its reason (sandbox-exec: sandbox_apply
+  // or sandbox_init), and the check never ran. A sandbox-exec: execvp() error means the wrapper started and the tool failed.
+  return /lake --version failed/.test(lean.reason ?? '') && !/failed in the project: sandbox-exec: sandbox_(?:apply|init)\b/.test(lean.reason) ? 'failed' : 'not-performed';
 }
 
-// One line per stage, computed from a profile (fresh or recorded) so the setup
-// report, the next action and the read state never disagree: full (every probe
-// qualified), ready-unverified (every probe present and usable, some not
-// qualified), ready-reduced (only recorded probes are missing, not checked or
-// unusable, or absent from a profile recorded before probes were checked: the
-// stage runs without their output, labelled reduced), or no-route (Lean
-// missing), naming the first missing need and who supplies it.
-const REDUCED_PROBE = ['missing', 'not-checked', 'unverified-blocked'];
 export function readiness(profileResult) {
-  const items = Object.fromEntries((profileResult?.items ?? []).map((entry) => [entry.id, entry]));
-  const probes = Object.fromEntries((profileResult?.probes ?? []).map((entry) => [entry.id, entry]));
-  return Object.entries(STAGES).map(([stage, needs]) => {
-    const gaps = needs.map((need) => stageGap(need, items, probes)).filter(Boolean);
-    if (gaps.length > 0 && gaps.every((gap) => gap.need in PROBE_LOSSES && REDUCED_PROBE.includes(probes[gap.need]?.status ?? 'not-checked'))) {
-      const lost = gaps.map((gap) => gap.need);
-      const named = lost.map((need) => {
-        const { status, reason } = probes[need] ?? { status: 'not-checked' };
-        if (status === 'missing') return need;
-        return `${need} (${status === 'not-checked' ? 'not checked' : 'present but unusable'}${reason ? `: ${reason}` : ''})`;
-      });
-      const unverified = needs.filter((need) => probes[need]?.status === 'present-unqualified');
-      // Any lost probe output can leave the identity or the plan unaccepted, so strict acceptance is never
-      // promised here. The clean-copy build check reads no probe output.
-      const acceptance = ` Reduced output never promises strict acceptance (freeze, check, accept), even when probe-lean is present${lost.includes('probe-lean') ? '; strict acceptance needs the Lean graph from probe-lean' : ''}. Build-check acceptance (a full build in a clean copy) needs no probe.`;
-      const labelled = unverified.length > 0 ? ` ${unverified.join(', ')} not qualified for this toolchain tuple: output labelled unverified.` : '';
-      return { stage, status: 'ready-reduced', firstMissing: gaps[0], missing: lost,
-        line: `${stage}: ready, reduced - without ${named.join(', ')}; output labelled reduced. Lost: ${lost.map((need) => `${need}: ${PROBE_LOSSES[need]}`).join(' ')}${acceptance}${labelled} To restore, the ${gaps[0].supplier} can ${gaps[0].step} (warning, not a stop)` };
-    }
-    if (gaps.length > 0) {
-      const blocked = gaps.filter((gap) => probes[gap.need]?.status === 'unverified-blocked').map((gap) => gap.need);
-      const absent = gaps.map((gap) => gap.need).filter((need) => !blocked.includes(need));
-      const what = [absent.length > 0 && `missing ${absent.join(', ')}`,
-        blocked.length > 0 && `blocked by ${blocked.join(', ')}: present but unverified, and no stage can use its output`].filter(Boolean).join('; ');
-      return { stage, status: 'no-route', firstMissing: gaps[0], missing: gaps.map((gap) => gap.need), summary: what,
-        line: `${stage}: no route here - ${what}; first, the ${gaps[0].supplier} must ${gaps[0].step}` };
-    }
-    const unverified = needs.filter((need) => need in PROBE_LOSSES && probes[need].status !== 'qualified');
-    if (unverified.length > 0) {
-      return { stage, status: 'ready-unverified', firstMissing: null,
-        line: `${stage}: ready, unverified - ${unverified.join(', ')} not qualified for this toolchain tuple; their output is used and labelled unverified (warning, not a stop)` };
-    }
-    return { stage, status: 'full', firstMissing: null, line: `${stage}: full - every probe qualified for this toolchain tuple` };
-  });
+  const lean = (profileResult?.items ?? []).find((entry) => entry.id === 'lean');
+  const check = lean && lean.verdict !== 'missing' ? lakeCheckOf(lean) : null;
+  if (check === 'ok') {
+    return STAGES.map((stage) => ({ stage, status: 'ready', firstMissing: null,
+      line: `${stage}: ready - lake --version worked here; probes only add evidence` }));
+  }
+  if (check === 'not-performed') {
+    return STAGES.map((stage) => ({ stage, status: 'ready-unchecked', firstMissing: null,
+      line: `${stage}: ready, not confirmed - the lake --version check was not performed here, so Lean is not shown to work; run lake --version in the project root` }));
+  }
+  const failed = check === 'failed';
+  const advice = lean?.nextStep ? lean.nextStep[0].toLowerCase() + lean.nextStep.slice(1).replace(/,? then rerun the profile\.?$|\.$/, '') : 'install lean';
+  const firstMissing = { need: 'lean', supplier: 'owner', step: `${advice}, ${REFRESH}` };
+  const summary = failed ? 'not able to run lean: lake --version failed' : 'missing lean';
+  return STAGES.map((stage) => ({ stage, status: 'no-route', firstMissing, missing: ['lean'], summary,
+    line: `${stage}: no route here - ${summary}; first, the owner must ${firstMissing.step}` }));
 }
 
 function item(id, verdict, reason, nextStep, evidence, scope = null) {
@@ -333,12 +273,13 @@ function rustItem(root, rustProject) {
     'None required now.', evidence);
 }
 
-function leanItem(root) {
+function leanItem(root, readOnly = readOnlyRun) {
   const evidence = {
     toolchain: readText(path.join(root, 'lean-toolchain'))?.trim() || null,
     lakefile: ['lakefile.toml', 'lakefile.lean'].find((name) => fs.existsSync(path.join(root, name))) ?? null,
     lake: which('lake'),
     lakeVersion: null,
+    lakeCheck: null,
   };
   if (!evidence.toolchain) {
     const nested = evidence.lakefile ? null : nestedLeanProject(root);
@@ -358,7 +299,8 @@ function leanItem(root) {
     return item('lean', 'missing', 'lake is not on PATH',
       'Install elan (https://github.com/leanprover/elan); it provides lake and the pinned Lean toolchain.', evidence);
   }
-  const run = versionCheck(evidence.lake, ['--version'], root, root);
+  const run = versionCheck(evidence.lake, ['--version'], root, root, readOnly);
+  evidence.lakeCheck = run.skipped ? 'not-performed' : run.ok ? 'ok' : 'failed';
   if (run.skipped) {
     return item('lean', 'available-but-unverified', `lake is on PATH; its version was ${run.skipped}`,
       'Run lake --version in the project root yourself to confirm the pinned toolchain.', evidence);
@@ -655,7 +597,8 @@ function probeItem(root, platform, resolver) {
   return item('probe', resolver.status, resolver.reasons.join('; '), `${OPTIONAL} ${resolver.manual[0]}`, evidence);
 }
 
-export function profile({ projectRoot, platform = hostTarget() }) {
+// readOnly is the runner of confined version checks; it is a seam for tests, and the default is the real one.
+export function profile({ projectRoot, platform = hostTarget(), readOnly = readOnlyRun }) {
   const root = path.resolve(projectRoot);
   if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) fatal(`project root is not a directory: ${root}`);
   const resolver = resolveProbe({ projectRoot: root, platform });
@@ -668,7 +611,7 @@ export function profile({ projectRoot, platform = hostTarget() }) {
     items: [
       hostItem(platform),
       rustItem(root, resolver.provenance.rustProject),
-      leanItem(root),
+      leanItem(root, readOnly),
       aeneasItem(root, platform, resolver.provenance),
       probe,
     ],
@@ -770,7 +713,8 @@ function choiceErrors(choices, version = 1) {
   if (version === 2) {
     if (fields(errors, choices.limits, 'limits', ['workers']) && (!Number.isSafeInteger(choices.limits.workers) || choices.limits.workers < 1)) errors.push('limits.workers must be a positive integer');
     try { parseBudget(choices.budget); } catch (error) { errors.push(error.message); }
-    if (fields(errors, choices.memory, 'memory policy', ['mode']) && !['disabled', 'beads'].includes(choices.memory.mode)) errors.push('memory mode must be disabled or beads');
+    // A memory policy recorded by an earlier release stays readable; new runs do not record one.
+    if (choices.memory !== undefined && fields(errors, choices.memory, 'memory policy', ['mode']) && !['disabled', 'beads'].includes(choices.memory.mode)) errors.push('memory mode must be disabled or beads');
   } else {
   if (fields(errors, choices.limits, 'limits', ['nodeHours', 'workers', 'wallClockHours'])) {
     const { nodeHours, workers, wallClockHours } = choices.limits;
@@ -784,9 +728,9 @@ function choiceErrors(choices, version = 1) {
 }
 
 function normalizeChoices(input, version = 1) {
-  if (version === 2) input = JSON.parse(JSON.stringify(memoryDataSnapshot(input)));
+  if (version === 2) input = executionData(input);
   const choices = plainObject(input) && plainObject(input.limits)
-    ? { ...input, limits: { ...(version === 1 ? DEFAULT_LIMITS : { workers: DEFAULT_LIMITS.workers }), ...input.limits }, ...(version === 2 ? { budget: input.budget ?? { kind: 'none' }, memory: input.memory ?? { mode: 'disabled' } } : {}) }
+    ? { ...input, limits: { ...(version === 1 ? DEFAULT_LIMITS : { workers: DEFAULT_LIMITS.workers }), ...input.limits }, ...(version === 2 ? { budget: input.budget ?? { kind: 'none' } } : {}) }
     : input;
   const errors = choiceErrors(choices, version);
   if (errors.length > 0) refuse('invalid-input', `invalid owner choices: ${errors.join('; ')}`, { errors });
@@ -795,7 +739,7 @@ function normalizeChoices(input, version = 1) {
     source: { revision: source.revision, configuration: source.configuration },
     scope,
     limits: version === 1 ? { nodeHours: limits.nodeHours, workers: limits.workers, wallClockHours: limits.wallClockHours } : { workers: limits.workers },
-    ...(version === 2 ? { budget: parseBudget(choices.budget), memory: { mode: choices.memory.mode } } : {}),
+    ...(version === 2 ? { budget: parseBudget(choices.budget) } : {}),
   };
 }
 
@@ -815,11 +759,11 @@ function stateErrors(state) {
   }
   if (extraction !== null) errors.push(...extractionErrors(extraction));
   errors.push(...agreementStateErrors(state));
-  errors.push(...memoryBindingsErrors(state.memoryBindings));
+  // Memory bindings recorded by an earlier release stay readable; nothing reads them.
+  if (state.memoryBindings !== undefined && !Array.isArray(state.memoryBindings)) errors.push('memoryBindings must be absent or a list');
   return errors;
 }
 
-export { stateErrors as recordedStateErrors };
 const EXTRACTION_FIELDS = ['status', 'recordedAt', 'selected', 'reasons', 'declared', 'checks', 'inputs', 'note'];
 
 function inputsValid(inputs) {
@@ -2310,7 +2254,7 @@ function progress(root, state, specs = null) {
   if (stage.status === 'no-route') {
     return { phase: 'setup', warnings: [], nextAction: `/fvs:${stageName} cannot run here yet: it is ${stage.summary}. First, the ${stage.firstMissing.supplier} must ${stage.firstMissing.step}.` };
   }
-  const warnings = ['ready-unverified', 'ready-reduced'].includes(stage.status) ? [stage.line] : [];
+  const warnings = [];
   const agreement = state.agreements?.at(-1);
   if (!agreement) {
     warnings.push('no agreement is recorded: the agent can draft one (scope, claims, trust, acceptance) for the owner to approve and record with record-agreement; the spec phase does not wait for it');
@@ -2388,6 +2332,16 @@ function progress(root, state, specs = null) {
 // lines instead of the recorded probe profile and every readiness row.
 const BRIEF_FIELDS = ['code', 'message', 'phase', 'nextAction', 'warnings', 'pendingDecisions', 'externals', 'crates', 'overrides', 'overridesNote', 'fvs'];
 
+// The installed FVS this script belongs to: the folder that holds scripts/ and fv-skills/, and the
+// version its VERSION file names. Workers search global paths and find older installs, so every brief
+// names this one. A missing or blank VERSION is reported as unknown, never guessed.
+function installedFvs() {
+  const root = fs.realpathSync(path.resolve(fileURLToPath(new URL('..', import.meta.url))));
+  let version = 'unknown';
+  try { version = fs.readFileSync(path.join(root, 'fv-skills', 'VERSION'), 'utf8').trim() || 'unknown'; } catch { /* reported as unknown */ }
+  return { root, version };
+}
+
 export function readState({ projectRoot, requireAgreement = false, brief = false }) {
   if (brief && requireAgreement) refuse('usage', '--brief cannot be combined with --require-agreement: that check returns the whole agreement');
   // Workers search global paths and find older installs; the orchestrator puts this one in every brief.
@@ -2424,250 +2378,6 @@ function readFullState({ projectRoot, requireAgreement }) {
     ...(context ? { warnings: [...next.warnings, ...crateWarnings(context)] } : {}),
     ...(requireAgreement ? { agreement: requireStoredAgreement(root, state) } : {}),
   };
-}
-
-function memoryOperation(fn) {
-  const failure = error => {
-    if (error instanceof Refusal) throw error;
-    refuse(error instanceof MemoryError || error instanceof ResumeError || error instanceof TransitionError || error instanceof ExecutionError ? error.code : 'memory-unverified', error.message, error.details ?? {});
-  };
-  try { const result = fn(); return result instanceof Promise ? result.catch(failure) : result; }
-  catch (error) { return failure(error); }
-}
-function memoryCanonical(root) {
-  const view = readState({ projectRoot: root, requireAgreement: true });
-  return { view, envelope: agreementEnvelope(view.agreement.agreement) };
-}
-export function recordMemory(options) {
-  return memoryOperation(() => {
-    const { projectRoot, registration, confirmOverwrite = false } = memoryDataSnapshot(options);
-    const root = projectDirectory(projectRoot), state = memoryCanonical(root).view.state;
-    const observed = inspectMemoryRegistration({ projectRoot: root, registration });
-    if (memoryJson(requireState(root)) !== memoryJson(state)) refuse('state-changed', 'canonical state changed during store inspection; registration not written');
-    const previous = state.memoryBindings?.at(-1);
-    if (previous && memoryJson(bindingIdentity(previous)) === memoryJson(bindingIdentity(observed.binding))) {
-      return { code: 'unchanged', message: 'the existing memory registration already matches; no state written', state, inspection: observed.out };
-    }
-    if (previous && !confirmOverwrite) refuse('confirmation-required', 'memory registration changes the recorded project/store/tool identity', {
-      nextStep: 'Confirm the actual replacement before --confirm-overwrite; old bindings are retained.', inspection: observed.out,
-    });
-    const bindingRevision = previous ? previous.bindingRevision + 1 : 0;
-    if (!Number.isSafeInteger(bindingRevision)) refuse('generation-exhausted', 'memory binding revision cannot advance safely');
-    state.memoryBindings ??= [];
-    state.memoryBindings.push({ ...observed.binding, bindingRevision, recordedAt: now() });
-    commitState(root, state, state);
-    return { code: 'recorded', message: 'existing primary project memory registered; no store created or workers launched', state, inspection: observed.out };
-  });
-}
-export function prepareMemoryRequest(options) {
-  return memoryOperation(() => {
-    const { projectRoot, attemptId, operation, phase, target } = memoryDataSnapshot(options);
-    const root = projectDirectory(projectRoot);
-    return prepareMemoryBootstrapRequest({ loadCanonical: () => memoryCanonical(root), attemptId, operation, phase, target });
-  });
-}
-function memoryBootstrap(options, operation) {
-  return memoryOperation(() => {
-    options = memoryOwnData(options, 'memory operation');
-    options.request = memoryDataSnapshot(options.request);
-    const errors = [];
-    if (!fields(errors, options, 'memory operation', ['projectRoot', 'request', 'requestBytes', 'out', 'callerRoot']) || errors.length) refuse('invalid-input', errors.join('; '));
-    if (!isText(options.out)) refuse('usage', 'an exclusive --out directory is required');
-    const root = projectDirectory(options.projectRoot);
-    return runMemoryBootstrap({ ...options, projectRoot: root, callerRoot: options.callerRoot ?? process.cwd(), operation,
-      loadCanonical: () => memoryCanonical(root), validateEnvelope: agreementErrors });
-  });
-}
-export const primeMemory = (options) => memoryBootstrap(options, 'worker-readonly');
-export const refreshMemory = (options) => memoryBootstrap(options, 'coordinator-refresh');
-export function verifyMemoryBootstrap(options) {
-  return memoryOperation(() => {
-    const { projectRoot, request, out, callerRoot = process.cwd() } = memoryDataSnapshot(options);
-    const root = projectDirectory(projectRoot);
-    return consumeMemoryBootstrap({ request, out, callerRoot, loadCanonical: () => memoryCanonical(root) });
-  });
-}
-
-function resumeOperation(operation, options) {
-  try {
-    options = JSON.parse(JSON.stringify(memoryDataSnapshot(options)));
-    // The adapter takes descriptor-validated caller data. These services are
-    // coordinator code, never callbacks/role attestations from a JSON request.
-    const root = projectDirectory(options.projectRoot);
-    const boundTool = (name) => { const file = fs.realpathSync(fileURLToPath(new URL(name, import.meta.url))); return { file, sha256: sha256(transitionBytes(file)) }; };
-    const offlineGit = (cwd, args, buffer = false, status = false) => {
-      const p = spawnSync('/usr/bin/git', ['-C', cwd, ...args], { env: { PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }, timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
-      if (p.error || p.signal || (!status && p.status !== 0)) refuse('transition-git-unverified', 'bounded offline Git observation failed');
-      return status ? p.status : buffer ? p.stdout : p.stdout.toString('utf8');
-    };
-    const services = { loadCanonical: () => memoryCanonical(root), refreshMemory, verifyMemory: verifyMemoryBootstrap, inspectAcceptance: inspectAutoAcceptance,
-      transitions: transitionValidators({ tools: { auto: boundTool('fvs-auto.mjs'), registry: boundTool('fvs-contract-registry.mjs'), ao: options.request.ao.tool }, git: offlineGit }) };
-    return operation === 'verify' ? consumeResume(options, services) : operation === 'verify-transition' ? consumeTransition(options, services) : runResume(operation, options, services);
-  } catch (e) {
-    if (e instanceof Refusal) throw e;
-    refuse(e.code ?? 'resume-unverified', e.message, e.details ?? {});
-  }
-}
-export const checkpointState = (options) => resumeOperation('checkpoint', options);
-export const reconcileState = (options) => resumeOperation('state', options);
-export const verifyReconciliation = (options) => resumeOperation('verify', options);
-export const verifyTransition = (options) => resumeOperation('verify-transition', options);
-const transitionTools = () => Object.fromEntries(['auto', 'registry'].map((key) => {
-  const file = fs.realpathSync(fileURLToPath(new URL(key === 'auto' ? 'fvs-auto.mjs' : 'fvs-contract-registry.mjs', import.meta.url)));
-  return [key, { file, sha256: sha256(transitionBytes(file)) }];
-}));
-export function executeTransition(options, executionServices = {}) {
-  return memoryOperation(() => {
-    const data = JSON.parse(JSON.stringify(memoryDataSnapshot(options)));
-    if (Object.keys(data).length !== 5 || ['projectRoot', 'request', 'beforeOut', 'producerOut', 'evidenceDir'].some((k) => !Object.hasOwn(data, k))) refuse('transition-invalid-input', 'closed effect options required');
-    const { projectRoot, request, beforeOut, producerOut, evidenceDir } = data, root = projectDirectory(projectRoot);
-    const checked = verifyTransition({ projectRoot: root, request, out: beforeOut });
-    if (checked.position !== 'before') refuse('transition-before-required', 'facts/after observations are not execution permission');
-    const runtime = readRuntime(root), latest = runtime.state.history.at(-1);
-    if (latest.event.position !== 'before' || latest.event.intent.request.sha256 !== checked.action.sha256) refuse('transition-before-required', 'no exact current pending before');
-    return performTransition({ actionRef: checked.action, ao: request.ao.tool, tools: transitionTools(), producerOut, evidenceDir, beforeEventSha256: latest.sha256,
-      committedHeadSha256: checked.committedHeadSha256, runtimeRoot: path.join(root, '.formalising/auto-fv/resume'), ...runExecutionFields(runtime.state.run), lastObservedAtMs: runtime.lastObservedAtMs }, { ...executionServices, head: () => readRuntime(root).headSha256 });
-  });
-}
-export function nextTransition(options) {
-  return memoryOperation(() => {
-    const data = JSON.parse(JSON.stringify(memoryDataSnapshot(options)));
-    if (Object.keys(data).length !== 3 || ['projectRoot', 'currentRequest', 'out'].some((k) => !Object.hasOwn(data, k))) refuse('transition-invalid-input', 'closed proposal options required');
-    const { projectRoot, currentRequest, out } = data, root = projectDirectory(projectRoot);
-    if (currentRequest.resume?.transition !== null) refuse('transition-invalid-input', 'next-transition cannot reserve or execute an action');
-    const runtime=readRuntime(root);
-    if(runtime.state?.run.schemaVersion===2){
-      const c=JSON.parse(JSON.stringify(memoryDataSnapshot(currentRequest))),q=parseResumeRequest(Buffer.from(memoryJson(c.resume)));
-      if(Object.keys(c).length!==4||['resume','registry','authorization','profile'].some(k=>!Object.hasOwn(c,k))||q.schemaVersion!==2||q.transition!==null||q.runId!==runtime.state.run.runId||q.expectedHeadSha256!==runtime.headSha256)refuse('resume-head-stale','proposal needs its own current request/head');
-      const canonical=memoryCanonical(root);verifyTransitionAuthorization({kind:'construct',stage:'extraction',authorization:c.authorization,profile:c.profile},canonical);
-      if(canonical.view.state.choicesGeneration!==runtime.state.run.choicesGeneration||canonical.view.agreement.contextSha256!==runtime.state.run.agreementContextSha256)refuse('resume-context-stale','progress scope agreement changed');
-      const active=[...runtime.reservations.values()].filter(r=>r.state!=='closed'&&r.intent.effect.kind==='ao-launch').map(r=>({reservationId:r.id,sessionId:r.sessionId,nodes:r.intent.nodes,state:r.state}));
-      if(active.length)return{status:'proposal',kind:'observe-existing',assignments:active,executable:false,proofCurrentness:'not inspected; scheduling facts only',next:'observe-progress with the issued packet and retained progress; actual stop/replacement still requires current transition checks'};
-    }
-    const reconciled = reconcileState({ projectRoot: root, request: currentRequest.resume, out });
-    if (reconciled.code === 'partial') return { status: 'partial', reasons: reconciled.observation.reasons, executable: false };
-    verifyReconciliation({ projectRoot: root, request: currentRequest.resume, out });
-    return nextTransitionFacts({ currentRequest, reconciled, runtime: readRuntime(root), canonical: memoryCanonical(root) });
-  });
-}
-export function verifyWorkerStartup(options) { return workerTransition('startup', options); }
-export function acknowledgeWorkPacket(options) { return workerTransition('start', options); }
-function workerTransition(operation, options) {
-  return memoryOperation(() => {
-    const data = JSON.parse(JSON.stringify(memoryDataSnapshot(options))), keys = ['projectRoot', 'ao', 'out', 'actor', 'expectedMemoryRequest', ...(operation === 'startup' ? ['actionRef', 'acknowledgement'] : ['memoryOut', 'packet', 'marker'])];
-    if (Object.keys(data).length !== keys.length || keys.some((k) => !Object.hasOwn(data, k))) refuse('transition-invalid-input', 'closed actor options required');
-    const { projectRoot, ao, out, actor, expectedMemoryRequest, memoryOut, ...rest } = data;
-    if (!path.isAbsolute(out) || path.dirname(out) !== fs.realpathSync(path.dirname(out)) || out === projectDirectory(projectRoot) || out.startsWith(projectDirectory(projectRoot) + path.sep)) refuse('transition-invalid-input', 'canonical exclusive output outside the protected project required');
-    fs.mkdirSync(out, { mode: 0o700 }); const requestInput = transitionSave(path.join(out, 'request.json'), data);
-    // A v2 start validates the released context twice (before and after the marker commit); each
-    // check owns a fresh exclusive output, so the second check is never refused by the first's directory.
-    let contextChecks = 0;
-    const root = projectDirectory(projectRoot), services = { memoryOut,
-      currentClock() { const v = readRuntime(root), run = v.state?.run; if (!run) refuse('resume-context-stale', 'original run missing'); return { runId: run.runId, startedAtMs: run.startedAtMs, ...(run.schemaVersion === 2 ? { schemaVersion: 2, budget: run.budget } : { deadlineMs: run.deadlineMs }), lastObservedAtMs: v.lastObservedAtMs }; },
-      beforeForAction(ref) {
-        const r = readRuntime(root).state?.history.find((r) => r.event.position === 'before' && memoryJson(r.event.intent.request ?? null) === memoryJson(ref));
-        if (!r) refuse('resume-pair-conflict', 'no exact retained launch-before event'); return r.sha256;
-      },
-      verifyMemory: (o) => verifyMemoryBootstrap({ ...o, projectRoot: root }),
-      verifyReleasedPacket: (packet) => verifyReleasedPacketContext({ projectRoot: root, ao, packet, memoryRequest: expectedMemoryRequest, out: out + '-context-' + (++contextChecks) }, { loadCanonical: () => memoryCanonical(root), transitions: transitionValidators({ tools: { ...transitionTools(), ao: ao.tool }, git() { refuse('transition-unavailable', 'unexpected packet Git mutation'); } }) }),
-      observeActor: (a) => observeAssignedActor({ projectRoot: root, ao, actor: a, attemptId: expectedMemoryRequest.attemptId, out: out + '-actor' }) };
-    // Supplied role/profile data is controller provenance, not OS authentication.
-    const result = operation === 'startup' ? verifyStartup({ ...rest, actor, expectedMemoryRequest }, services)
-      : acknowledgeStart({ ...rest, actor, expectedMemoryRequest }, services);
-    transitionSave(path.join(out, 'result.json'), { ...result, requestInput }); return result;
-  });
-}
-// Candidate work permission is relational metadata, never proof acceptance.
-export function verifyActiveTask(raw, {progressOnly=false}={}) {
-  return memoryOperation(() => {
-    raw=JSON.parse(JSON.stringify(memoryDataSnapshot(raw)));
-    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(raw.invocationId))refuse('owned-work-unsupported','fresh task observation identity required');
-    const packetRef = raw.packet, markerRef = raw.marker, packet = readWorkPacket(packetRef), launch = readTransitionAction(packet.launch);
-    if (packet.schemaVersion !== 2 || launch.stage !== 'proof' || !launch.nodes.length) refuse('owned-work-unsupported', 'owned command route requires an issued v2 proof task');
-    const root = projectDirectory(launch.before.fixed.canonicalRoot), current = readRuntime(root), run = current.state?.run, reservation = current.reservations.get(packet.actor.reservationId);
-    if (!run || run.schemaVersion !== 2 || run.runId !== packet.runId || !reservation || reservation.state !== 'active' || reservation.sessionId !== packet.actor.sessionId
-      || reservation.intent.effect.assignmentId !== packet.actor.assignmentId || reservation.intent.stage !== launch.stage || !sameMemory(reservation.intent.nodes, launch.nodes) || !sameMemory(reservation.intent.request, packet.launch)) refuse('owned-work-unsupported', 'task has no current active assignment');
-    const view = readState({ projectRoot: root, requireAgreement: true });
-    if (view.state.choicesGeneration !== run.choicesGeneration || view.agreement.contextSha256 !== run.agreementContextSha256) refuse('resume-context-stale', 'task agreement changed');
-    const marker = transitionBound(markerRef);
-    if (markerRef.file !== packet.startMarker || marker.schema !== 'fvs/auto-execution-start' || marker.schemaVersion !== 2 || !sameMemory(marker.packet, packetRef) || !sameMemory(marker.actor, packet.actor)) refuse('owned-work-unsupported', 'task has no exact start marker');
-    const releases = current.state.history.filter(row => row.event.position === 'before' && row.event.intent.request && (() => { const a = readTransitionAction(row.event.intent.request); return a.kind === 'release' && sameMemory(a.target.packet, packetRef); })());
-    if (releases.length !== 1 || !current.state.history.some(row => row.event.position === 'after' && row.event.beforeEventSha256 === releases[0].sha256 && row.event.outcome === 'succeeded')) refuse('owned-work-unsupported', 'work delivery is not durably published');
-    for (const row of current.state.history) if (row.event.position === 'before' && row.event.intent.request) {
-      const a = readTransitionAction(row.event.intent.request), completion = a.basis?.workCompletion;
-      if (completion && sameMemory(transitionBound(completion).packet, packetRef)) refuse('owned-work-closed', 'issued task already has a result consumer');
-    }
-    const latest = readRuntimeObservation(current.state.history.at(-1).event);
-    if (!sameMemory(latest.inputs.baseline, launch.before.baseline)) refuse('resume-context-stale', 'task baseline changed');
-    const out = path.join(path.dirname(packetRef.file), 'lease-' + raw.invocationId);
-    const actor = observeAssignedActor({ projectRoot: root, ao: { tool: launch.before.fixed.aoTool, stateHome: run.aoStateHome, projectId: run.aoProjectId }, actor: packet.actor, attemptId: raw.invocationId, out });
-    const fixedActor = a => ({ projectId:a.projectId,sessionId:a.sessionId,reservationId:a.reservationId,assignmentId:a.assignmentId,path:a.worktree.path,gitDir:a.worktree.gitDir,common:a.worktree.gitCommonDir,branch:a.worktree.branchRef,profile:a.profile });
-    if (!sameMemory(fixedActor(actor), fixedActor(packet.actor))) refuse('resume-context-stale', 'task actor path/branch/profile changed');
-    const frozen = launch.before.baseline === null ? null : transitionBound(launch.before.baseline);
-    if (frozen?.schema !== 'fvs-checker/auto-baseline' || frozen.version !== 2) refuse('owned-work-unsupported', 'issued proof task lacks v2 expectations');
-    const toolPins = [...Object.entries(frozen.checker ?? {}).filter(([file]) => ['node','git'].includes(path.basename(file))).map(([file,sha256])=>({file,sha256})), ...[frozen.build?.lean,frozen.build?.lake].filter(Boolean).map(t=>({file:t.path,sha256:t.sha256}))];
-    const gitTools=toolPins.filter(t=>path.basename(t.file)==='git');if(gitTools.length!==1)refuse('owned-work-unsupported','one exact frozen Git tool required');
-    const gitTool=gitTools[0];let readSeq=0;
-    const fence=()=>{
-      const observed=readRuntime(root),canonical=readState({projectRoot:root,requireAgreement:true});
-      if(observed.headSha256!==current.headSha256||canonical.state.choicesGeneration!==run.choicesGeneration||canonical.agreement.contextSha256!==run.agreementContextSha256||!sameMemory(canonical.state.memoryBindings??[],view.state.memoryBindings??[]))refuse('resume-context-stale','task/run/memory binding context changed');
-      transitionBound(packetRef);transitionBound(markerRef);transitionBound(launch.before.baseline);
-      const chain=readChain(frozen.registry.root);if(chain.pending||(chain.records.at(-1)?.sha??null)!==frozen.registry.headSha256)refuse('resume-context-stale','task semantic generation changed');
-      if(executionToolIdentity(gitTool.file).sha256!==gitTool.sha256)refuse('resume-context-stale','frozen Git tool changed');
-      const expected=[launch.before.source.commit,launch.before.source.tree,'',run.gitCommonDir,launch.before.source.branchRef],queries=[['rev-parse','HEAD'],['rev-parse','HEAD^{tree}'],['status','--porcelain=v1','--untracked-files=all'],['rev-parse','--git-common-dir'],['symbolic-ref','HEAD']];
-      for(const[index,args]of queries.entries()){
-        const argv=[gitTool.file,'-C',launch.before.source.root,...args],env={PATH:'/usr/bin:/bin',LANG:'C',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_NO_LAZY_FETCH:'1',GIT_NO_REPLACE_OBJECTS:'1',GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0'},p=spawnSync(argv[0],argv.slice(1),{cwd:launch.before.source.root,env,timeout:10000,maxBuffer:1024*1024});
-        const stem='task-source-'+readSeq++,stream=(suffix,bytes)=>{const file=path.join(out,stem+suffix);fs.writeFileSync(file,bytes??Buffer.alloc(0),{flag:'wx'});return{file,sha256:sha256(bytes??Buffer.alloc(0))};};
-        transitionSave(path.join(out,stem+'.json'),{argv,env,tool:gitTool,exitCode:p.status,signal:p.signal,error:p.error?.code??null,stdout:stream('.stdout',p.stdout),stderr:stream('.stderr',p.stderr)});
-        const value=p.stdout?.toString('utf8').trim(),actual=index===3&&value?fs.realpathSync(path.resolve(launch.before.source.root,value)):value;
-        if(p.status!==0||p.signal||p.error||actual!==expected[index])refuse('resume-context-stale','actual integration source/common Git/branch changed');
-      }
-      const finalChain=readChain(frozen.registry.root);if(executionToolIdentity(gitTool.file).sha256!==gitTool.sha256||readRuntime(root).headSha256!==current.headSha256||finalChain.pending||(finalChain.records.at(-1)?.sha??null)!==frozen.registry.headSha256)refuse('resume-context-stale','tool/run/semantic generation changed during task observation');
-    };
-    if(!progressOnly){
-      if(!sameMemory(marker.memoryEvidence,workerMemoryEvidence(marker.memoryEvidence?.out,packet.memoryRequest,launch.before.fixed)))refuse('resume-context-stale','worker memory evidence changed');
-      if(run.memory.mode==='beads')verifyMemoryBootstrap({projectRoot:root,callerRoot:packet.actor.worktree.path,request:packet.memoryRequest,out:marker.memoryEvidence.out});
-    }
-    fence();
-    return { packet:packetRef, actor:packet.actor, observedActor:actor, control:runControl(run), toolPins, fence, authority:progressOnly?'progress facts only; no work/dispatch authority':'candidate work lease only; no proof authority' };
-  });
-}
-const sameMemory = (a,b) => memoryHash(a) === memoryHash(b);
-
-export function recordProgress(options) {
-  return memoryOperation(() => {
-    const value=JSON.parse(JSON.stringify(memoryDataSnapshot(options))),invocationId=crypto.randomUUID();
-    const lease=verifyActiveTask({packet:value.packet,marker:value.marker,invocationId},{progressOnly:true});
-    return recordTaskProgress(value,{observeActor:()=>lease.observedActor});
-  });
-}
-export function observeProgress(options) {
-  return memoryOperation(()=>{
-    const value=JSON.parse(JSON.stringify(memoryDataSnapshot(options)));
-    if(Object.keys(value).length!==4||['packet','marker','progress','out'].some(k=>!Object.hasOwn(value,k)))refuse('transition-progress-invalid','closed current progress observation required');
-    const p=readTaskProgress(value.progress);
-    if(!sameMemory(p.packet,value.packet)||!sameMemory(p.marker,value.marker))refuse('transition-progress-invalid','current observation/handoff differ');
-    const lease=verifyActiveTask({packet:value.packet,marker:value.marker,invocationId:crypto.randomUUID()},{progressOnly:true});
-    if(fs.existsSync(value.out)||!path.isAbsolute(value.out)||fs.realpathSync(path.dirname(value.out))!==path.dirname(value.out))refuse('transition-progress-invalid','exclusive progress observation output required');
-    const observation={schema:'fvs/auto-progress-observation',schemaVersion:1,progress:value.progress,actor:lease.observedActor,ownedWork:observeOwnedWork(value.packet,p.actor),assessment:assessTaskProgress(p),executable:false,proofAuthority:'none; current scheduling facts only'};
-    fs.mkdirSync(value.out,{mode:0o700});const evidence=transitionSave(path.join(value.out,'observation.json'),observation);return{...observation,evidence};
-  });
-}
-export function readProgress(options) {
-  return memoryOperation(() => {
-    const value=JSON.parse(JSON.stringify(memoryDataSnapshot(options)));
-    if(Object.keys(value).length!==1||!Object.hasOwn(value,'progress'))refuse('transition-progress-invalid','closed progress reference required');
-    const p=readTaskProgress(value.progress);
-    return{status:'historical-progress-facts',progress:value.progress,task:p,assessment:assessTaskProgress(p),executable:false,proofAuthority:'none; current actor/context and stop still need fresh observation'};
-  });
-}
-
-export function readRuntimeState(options) {
-  return memoryOperation(() => {
-    const data = memoryDataSnapshot(options), errors = [];
-    if (!fields(errors, data, 'runtime read', ['projectRoot']) || errors.length) refuse('invalid-input', errors.join('; '));
-    return readRuntime(projectDirectory(data.projectRoot));
-  });
 }
 
 export function recordRoadmap({ projectRoot, decision, confirmOverwrite = false }) {
@@ -3273,18 +2983,6 @@ function stateFlags(argv, values, switches = [], optional = []) {
 }
 
 const STATE_COMMANDS = {
-  'record-progress': argv => { const flags=stateFlags(argv,['input']);return recordProgress(transitionJson(fs.readFileSync(flags.input))); },
-  'observe-progress': argv => { const flags=stateFlags(argv,['input']);return observeProgress(transitionJson(fs.readFileSync(flags.input))); },
-  'read-progress': argv => { const flags=stateFlags(argv,['input']);return readProgress(transitionJson(fs.readFileSync(flags.input))); },
-  ...Object.fromEntries([['next-transition', nextTransition], ['execute-transition', executeTransition], ['verify-transition', verifyTransition], ['verify-startup', verifyWorkerStartup], ['ack-work', acknowledgeWorkPacket]].map(([command, run]) => [command, (argv, services) => {
-    const flags = stateFlags(argv, ['input']);
-    return run({ ...transitionJson(fs.readFileSync(flags.input)), projectRoot: flags['project-root'] }, services);
-  }])),
-  ...Object.fromEntries([['checkpoint', checkpointState], ['state', reconcileState]].map(([command, run]) => [command, (argv) => {
-    const flags = stateFlags(argv, ['request', 'out']);
-    return run({ projectRoot: flags['project-root'], request: parseResumeRequest(fs.readFileSync(flags.request)), out: flags.out });
-  }])),
-  'run-owned': (argv, services) => { const flags = stateFlags(argv, ['input']); return runTaskCommand(transitionJson(fs.readFileSync(flags.input)), services); },
   'init-state': (argv) => {
     const flags = stateFlags(argv, ['input'], ['confirm-overwrite']);
     return initState({ projectRoot: flags['project-root'], choices: readInput(flags.input), confirmOverwrite: flags['confirm-overwrite'] === true });
@@ -3297,18 +2995,6 @@ const STATE_COMMANDS = {
     const flags = stateFlags(argv, ['input'], ['confirm-overwrite']);
     return recordAgreement({ projectRoot: flags['project-root'], agreement: readInput(flags.input), confirmOverwrite: flags['confirm-overwrite'] === true });
   },
-  'record-memory': (argv) => {
-    const flags = stateFlags(argv, ['input'], ['confirm-overwrite']);
-    return recordMemory({ projectRoot: flags['project-root'], registration: readInput(flags.input), confirmOverwrite: flags['confirm-overwrite'] === true });
-  },
-  ...Object.fromEntries([['prime-memory', primeMemory], ['refresh-memory', refreshMemory]].map(([command, run]) => [command, (argv) => {
-    const flags = stateFlags(argv, ['request', 'out']);
-    const requestBytes = fs.readFileSync(flags.request);
-    let request;
-    try { request = JSON.parse(requestBytes.toString('utf8')); }
-    catch (e) { refuse('invalid-input', 'cannot parse bootstrap request: ' + e.message); }
-    return run({ projectRoot: flags['project-root'], request, requestBytes, out: flags.out });
-  }])),
   'record-roadmap': (argv) => {
     const flags = stateFlags(argv, ['decision'], ['confirm-overwrite']);
     return recordRoadmap({ projectRoot: flags['project-root'], decision: flags.decision, confirmOverwrite: flags['confirm-overwrite'] === true });
@@ -3361,31 +3047,19 @@ const STATE_COMMANDS = {
   },
 };
 
-async function stateMain(command, argv) {
+function stateMain(command, argv) {
   let result;
   try {
-    let v2Effect = false;
-    let stdinCancelId;
-    if (command === 'run-owned') {
-      const index = argv.indexOf('--input'); const input = index >= 0 ? transitionJson(fs.readFileSync(argv[index + 1])) : null;
-      v2Effect = true; stdinCancelId = input?.invocationId;
-    }
-    if (command === 'execute-transition') {
-      const index = argv.indexOf('--input');
-      if (index >= 0 && argv[index + 1]) v2Effect = transitionJson(fs.readFileSync(argv[index + 1])).request?.schemaVersion === 2;
-    }
-    const invoke = async services => await STATE_COMMANDS[command](argv, services);
-    const value = v2Effect ? await withProcessCancellation(invoke, { stdinCancelId }) : await invoke({});
-    result = { ok: !(v2Effect && value.status === 'execution-unverified'), command, ...value };
+    result = { ok: true, command, ...STATE_COMMANDS[command](argv) };
   } catch (error) {
-    result = error instanceof Refusal || error instanceof ResumeError || error instanceof TransitionError || error instanceof ExecutionError || error instanceof MemoryError
+    result = error instanceof Refusal || error instanceof ExecutionError
       ? { ok: false, code: error.code, command, message: error.message, ...error.details }
       : { ok: false, code: 'internal', command, message: error.message };
   }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (!result.ok) process.stderr.write(`FVS >> ${result.code}: ${result.message}\n`);
   const malformed = ['malformed-state', 'malformed-externals', 'malformed-specs', 'malformed-overrides'].includes(result.code);
-  process.exitCode = result.code === 'cancelled' ? 130 : result.ok ? 0 : malformed ? 3 : ['usage', 'internal'].includes(result.code) ? 2 : 1;
+  process.exitCode = result.ok ? 0 : malformed ? 3 : ['usage', 'internal'].includes(result.code) ? 2 : 1;
 }
 
 const SUBCOMMANDS = { profile: profileCli };
@@ -3396,12 +3070,8 @@ async function main(argv) {
     return;
   }
   if (Object.prototype.hasOwnProperty.call(STATE_COMMANDS, argv[0])) {
-    await stateMain(argv[0], argv.slice(1));
+    stateMain(argv[0], argv.slice(1));
     return;
-  }
-  if (['freeze', 'check', 'accept'].includes(argv[0])) {
-    const { checkerCli } = await import('./fvs-checker.mjs');
-    return checkerCli(argv);
   }
   try {
     if (!Object.prototype.hasOwnProperty.call(SUBCOMMANDS, argv[0])) {

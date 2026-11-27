@@ -3259,6 +3259,14 @@ function install(isGlobal, runtime = 'claude') {
     fs.mkdirSync(scriptsDest, { recursive: true });
 
     const scriptEntries = fs.readdirSync(scriptsSrc, { withFileTypes: true });
+    // saveLocalPatches has already backed up edited files, so retired FVS scripts can go now.
+    // Other files in the folder are not FVS payload and stay.
+    const shipped = new Set(scriptEntries.filter(entry => entry.isFile() && isInstalledScript(entry.name)).map(entry => entry.name));
+    for (const entry of fs.readdirSync(scriptsDest, { withFileTypes: true })) {
+      if (!entry.isDirectory() && isInstalledScript(entry.name) && !shipped.has(entry.name)) {
+        fs.unlinkSync(path.join(scriptsDest, entry.name));
+      }
+    }
     for (const entry of scriptEntries) {
       if (entry.isFile() && isInstalledScript(entry.name)) {
         fs.copyFileSync(path.join(scriptsSrc, entry.name), path.join(scriptsDest, entry.name));

@@ -627,6 +627,8 @@ const HELPER_SETUP = {
 
 const PREREQUISITE_NOTE = 'The confined run has no network: build the Lean project (lake exe cache get, lake build) and fetch Cargo dependencies (cargo fetch) first.';
 const LINUX_CONFINEMENT_GUIDANCE = 'Check whether unprivileged user namespaces are permitted, including any AppArmor restrictions. FVS does not change system security policy.';
+const MACOS_CONFINEMENT_GUIDANCE = 'macOS could not start the read-only sandbox (sandbox-exec is missing, or it refused to start, which happens when FVS runs inside another sandbox). Run the profile from a normal terminal session. FVS does not change system security policy.';
+const confinementGuidance = () => (process.platform === 'darwin' ? MACOS_CONFINEMENT_GUIDANCE : LINUX_CONFINEMENT_GUIDANCE);
 const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 export const CONFINEMENT_UNAVAILABLE = 'read-only confinement is unavailable on this host';
 const BSDTAR = '/usr/bin/tar';
@@ -847,7 +849,26 @@ const READ_ONLY_POLICY = [
   `(allow file-write* ${READ_ONLY_DEVICES.join(' ')})`,
 ].join('\n');
 
-export function readOnlyRun(bin, args, cwd, { projectRoot = null, toolPaths = null } = {}) {
+// Whether the macOS sandbox wrapper can start at all here, found once per wrapper path by running
+// /usr/bin/true under the same policy. A host can ship sandbox-exec and still refuse to
+// initialise a sandbox (for example inside another sandbox), and that must not read as
+// a failure of the tool being checked.
+// Only a passing check is kept: a failure may be transient (no process slot, no file handle), so
+// the next call checks again.
+const sandboxStarted = new Set();
+function sandboxStartError(sandboxExec) {
+  if (sandboxStarted.has(sandboxExec)) return null;
+  const ready = spawnSync(sandboxExec, ['-p', READ_ONLY_POLICY, '/usr/bin/true'], { encoding: 'utf8', timeout: 60000 });
+  if (ready.status === 0 && !ready.error) {
+    sandboxStarted.add(sandboxExec);
+    return null;
+  }
+  return `macOS confinement unavailable: ${firstLine(`${ready.stderr ?? ''}${ready.stdout ?? ''}`) || ready.error?.message || `sandbox-exec exited ${ready.status}`}`;
+}
+
+// A result with confinementError means the wrapper could not start, so the command was never run.
+// A result without it, and ok false, means the command itself ran and failed.
+export function readOnlyRun(bin, args, cwd, { projectRoot = null, toolPaths = null, sandboxExec = SANDBOX_EXEC } = {}) {
   if (process.platform === 'linux') {
     const unavailable = (diagnostic) => ({
       ok: false, stdout: '', output: '', confinementError: `Linux confinement unavailable: ${diagnostic}`,
@@ -872,18 +893,26 @@ export function readOnlyRun(bin, args, cwd, { projectRoot = null, toolPaths = nu
       return unavailable(error.message);
     }
   }
-  if (process.platform !== 'darwin' || !fs.existsSync(SANDBOX_EXEC)) {
-    return { ok: false, stdout: '', output: CONFINEMENT_UNAVAILABLE };
+  if (process.platform !== 'darwin' || !fs.existsSync(sandboxExec)) {
+    return { ok: false, stdout: '', output: '', confinementError: CONFINEMENT_UNAVAILABLE };
   }
-  const argv = [SANDBOX_EXEC, '-p', READ_ONLY_POLICY, bin, ...args];
+  const startError = sandboxStartError(sandboxExec);
+  if (startError) return { ok: false, stdout: '', output: '', confinementError: startError };
+  const argv = [sandboxExec, '-p', READ_ONLY_POLICY, bin, ...args];
   const result = spawnSync(argv[0], argv.slice(1), {
     cwd,
     encoding: 'utf8',
     timeout: 60000,
     env: { ...process.env, RUSTUP_AUTO_INSTALL: '0' },
   });
+  // A spawn error means the wrapper itself did not run (EAGAIN, ENOENT, EACCES, EMFILE and the like), whatever
+  // the exit status says. An error after the child started (a timeout, an overfull output buffer) means the
+  // command ran and failed: that is not a confinement failure.
+  if (result.error && !(result.pid > 0)) {
+    return { ok: false, stdout: '', output: '', confinementError: `macOS confinement unavailable: ${result.error.message}` };
+  }
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim();
-  return { ok: result.status === 0, stdout: (result.stdout ?? '').trim(), output: output || result.error?.message || '' };
+  return { ok: !result.error && result.status === 0, stdout: (result.stdout ?? '').trim(), output: output || result.error?.message || '' };
 }
 
 function firstLine(text) {
@@ -1017,7 +1046,7 @@ export function resolveProbe({ projectRoot, probe = null, platform = hostTarget(
   const unavailable = (diagnostic) => {
     result.confinementError = diagnostic;
     result.reasons.push(diagnostic);
-    result.manual.push(LINUX_CONFINEMENT_GUIDANCE);
+    result.manual.push(confinementGuidance());
     return finish('incompatible');
   };
 
@@ -1464,7 +1493,7 @@ export async function installProbe({
     const staged = path.join(staging, release.tool);
     fs.writeFileSync(staged, executableBytes, { mode: 0o755 });
     const version = readOnlyRun(staged, ['--version'], staging);
-    if (version.confinementError) fatal(`${version.confinementError}. ${LINUX_CONFINEMENT_GUIDANCE}`);
+    if (version.confinementError) fatal(`${version.confinementError}. ${confinementGuidance()}`);
     record.versionOutput = firstLine(version.ok ? version.stdout : version.output);
     if (!version.ok || record.versionOutput !== `${release.tool} ${release.version}`) fatal(`staged executable reports "${record.versionOutput}"`);
     record.outcome = 'installed';

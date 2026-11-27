@@ -51,8 +51,7 @@ development environment. Agreement storage alone launches no workers.
 node "$AUTO" read-state --project-root .
 ```
 
-Read `phase`, `warnings` and `nextAction` from the result. Call it plainly, without the strict
-stored-context flag: the steps below never call the strict lane (see the last section).
+Read `phase`, `warnings` and `nextAction` from the result.
 
 - `no-state`: inspect the project and the profile, and synthesize the known facts for Step 3.
 - `ok`: inspect `state.choices`, the extraction history and the latest `state.agreements`, if present.
@@ -67,8 +66,7 @@ stored-context flag: the steps below never call the strict lane (see the last se
   Never repair, delete or overwrite the file.
 
 The roadmap offer (`state.roadmap`, accepted or declined) is a historical preference, not an agreement
-or authorization. A recorded decline is not asked again as an optional offer. The updated reader
-accepts older state files without writing; an older strict binary may refuse the optional extension.
+or authorization. A recorded decline is not asked again as an optional offer. The reader accepts older state files without writing.
 Never strip history or downgrade state to satisfy an older binary.
 
 ## Step 3: Establish only the missing agreement
@@ -118,13 +116,12 @@ Record only the missing owner choices, using the current applicable evidence for
 - the observer set, named once: what a caller or user of the target can see and therefore must not be
   able to tell apart after a source patch (return values, errors as callers match them, external
   effects, panic occurrence and the file and line a panic reports), and what is deliberately not observed;
-- concurrent workers (default 3), an optional explicitly chosen total budget, and an optional memory
-  disposition (new choices use no elapsed budget and explicitly disabled memory unless a backend is configured);
+- concurrent workers (default 3) and an optional explicitly chosen total budget (new choices use no
+  elapsed budget);
 - the repository the draft pull requests go to: the project's own repository, never an upstream, and
   separately from any delegated execution actions and limits.
 
-New choices use `limits:{workers}`, `budget:{kind:"none"}` or an explicitly selected wall budget, and
-`memory:{mode:"disabled"|"beads"}`. For cancellation, replacement and small-proof progress diagnosis,
+New choices use `limits:{workers}` and `budget:{kind:"none"}` or an explicitly selected wall budget. For cancellation, replacement and small-proof progress diagnosis,
 follow `auto-execution.md`, "Cancel or replace a worker on the default route". There is no arbitrary per-node proof timeout. Existing v1 `nodeHours` stays inactive metadata,
 not enforced; retain its original finite budget unchanged. Existing resource and spending limits are
 never raised or reset automatically. The initial owner agreement is the setup human gate. Later
@@ -170,8 +167,7 @@ The closed envelope is:
       "source": { "revision": "<selected revision>", "configuration": "<configuration>" },
       "scope": "<owner-agreed initial scope>",
       "limits": { "workers": 3 },
-      "budget": { "kind": "none" },
-      "memory": { "mode": "disabled" }
+      "budget": { "kind": "none" }
     },
     "contextVersion": 1,
     "boundaries": ["<explicit boundary>"],
@@ -491,99 +487,11 @@ Warnings:         {the warnings from read-state, such as a missing agreement, or
 Stages:           {the profile's stage lines, one per stage, as printed}
 Draft PRs:        {the recorded destination repository | not recorded}
 Permissions:      {the `summary` of the permission record, which names the steps that will wait for the owner's approval | not checked | skipped by the owner}
-Memory:           {explicitly disabled | enabled: its status from the strict lane below}
 Pending decision: {only affected missing initial decisions, or none}
 ```
 
 Report the script's actual refusal or next step when blocked. Successful agreement storage is agreement
 and scope readiness only. The engine's `nextAction` string is a suggestion, not executable authority.
 Report only actual current checker receipts and whole-scope gaps.
-
-## Optional strict lane
-
-Everything above works without this section, and the relaxed path never calls what is in it: the
-stored-context gate (`read-state` with its strict flag), the memory commands, owned work, the driver,
-the review bundle and the re-specification command. Use it only when the owner wants the strict graph
-lane and `probe-lean` works, or when the agreement records enabled Beads memory. The strict lane's
-human re-specification is not available in 3.0.0-rc3; on the relaxed path a spec refactor is a new
-draft pull request.
-
-### Stored-context gate AND semantic applicability check
-
-```bash
-node "$AUTO" read-state --project-root . --require-agreement
-```
-
-A refusal stops the strict route; nothing on it is dispatched without an agreement. `agreement-required`
-means the state has no initial agreement. `stale-agreement` requires an explicitly approved successor
-for the current choices generation; reverting values does not revive an old generation.
-Missing/duplicate/changed, unknown or superseded current context and changed retained owner evidence
-also refuse. Malformed state never gets repaired. Earlier extraction records remain readable.
-
-Success is narrowly `agreement.status: stored-context-current`. Before reporting **applicable**
-agreement readiness or using it, read the actual referenced owner response and the current roadmap
-Goal, Claims to establish, Assumptions and external boundaries, scope/conventions/layout and
-Owner-reserved decisions together with non-superseded Decisions. Compare their effective intent to
-the marked payload, current request and selected source/configuration. A moving revision is not a
-source-identity receipt. A conflicting/missing/superseding canonical statement stops the affected
-decision even if the stored gate succeeds. This mandatory workflow check cannot be replaced by an
-agent approval header or a CLI hash; the CLI does not classify natural-language prose or authenticate
-its author.
-
-A material goal/claim/trust/scope/configuration change updates the explicit context/version and
-reconsiders only affected decisions. Routine Status log appends outside the fence, permitted helper
-contract/proof revisions and ordinary progress within the agreement do not cause new owner questions.
-Never refresh approval from candidate-generated contracts. Record declared uncertainties and report
-outside/unresolved discovered roots before any later dispatch; never silently add them or reduce scope.
-
-### Memory
-
-When the strict lane reuses a current agreement it proceeds to the recorded memory disposition below.
-Every start/resume needs its own current request; enabled memory also needs the fresh prime: never
-reuse an old memory-ready result.
-
-For disabled memory, retain the explicit disabled disposition and continue with
-`memoryRequest:null`; no backend command or substitute prime receipt is produced. For enabled Beads,
-follow the existing bootstrap path below. Existing v1 records keep their original memory requirements.
-
-Follow `auto-memory.md` after the stored-context AND semantic applicability checks. Use the recorded
-canonical primary control root and existing store, never worker-cwd discovery or FVS's development store.
-Register it through the state operation when needed; do not initialize/migrate a missing real store:
-
-```bash
-node "$AUTO" record-memory --project-root "$PRIMARY" --input "$REGISTRATION"
-```
-
-The caller owns a fresh UUID, actual target project/session/resume identity and expected canonical
-binding/context. Prepare and retain its current request before invoking a route. For a resume, follow
-the resume paragraph below and `auto-resume.md`; its `state` operation performs this fresh memory
-refresh and independent consumption. The standalone coordinator route remains:
-
-```bash
-node "$AUTO" refresh-memory --project-root "$PRIMARY" --request "$REQUEST" --out "$MEMORY_OUT"
-```
-
-Workers on start/resume use a separate fresh `worker-readonly` request and the read-only route:
-
-```bash
-node "$AUTO" prime-memory --project-root "$PRIMARY" --request "$REQUEST" --out "$MEMORY_OUT"
-```
-
-This route rejects refresh selectors. Verify actual request-bound prime bytes through `verifyMemoryBootstrap` against the
-caller's independently held request, then read/inject the text; status/hash alone or a returned request
-is insufficient. Missing/stale/malformed/foreign store/context, partial output, wrong identity or drift
-stops readiness with its actual reason. No automatic setup, task queue, worker launch or receipt/proof
-authority is introduced. Current target IDs come from caller context, never a new owner policy interview;
-if the necessary invocation context is unavailable, report that missing input and stop continuation.
-The configured memory adapter reports current memory-primed; the resume coordinator records checkpoints
-and current observations. Local FVS-development Beads is not target-project memory.
-
-### Resume
-
-On a resume, read `auto-resume.md`: prepare the fresh caller-owned request from the actual AO
-associations, Git inputs and recorded accounting, call `state`, then consume it with
-`verifyReconciliation` against that same independently held request. Stop on partial, missing or
-uncertain context with its actual reason, and preserve all reservations and original budgets. The
-strict graph lane, when `probe-lean` works, follows `fv-skills/references/auto-transitions.md`.
 
 </process>

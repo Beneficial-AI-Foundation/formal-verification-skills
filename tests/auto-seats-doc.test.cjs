@@ -1,9 +1,9 @@
 'use strict';
 
 // The seat reference says which seat runs each auto-track operation. It is a
-// claim about the engine and the driver, so it is checked against their own
-// usage text: every operation they accept needs exactly one row, and a row
-// for an operation that no longer exists is a stale claim.
+// claim about the engine, so it is checked against its own usage text: every
+// operation it accepts needs exactly one row, and a row for an operation that
+// no longer exists is a stale claim.
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
@@ -14,7 +14,6 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..');
 const REFERENCE = path.join(ROOT, 'fv-skills', 'references', 'auto-seats.md');
 const AUTO_SCRIPT = path.join(ROOT, 'scripts', 'fvs-auto.mjs');
-const DRIVER_SCRIPT = path.join(ROOT, 'scripts', 'fvs-auto-driver.mjs');
 const SEATS = new Set(['owner', 'orchestrator', 'worker', 'any']);
 
 function run(script, args) {
@@ -31,13 +30,6 @@ function engineOperations() {
   }
   // An operation with two usage forms (record-pr) is listed on two lines but has one row.
   return [...new Set(operations)];
-}
-
-// The driver prints its operations in the one-line usage of a refusal.
-function driverOperations() {
-  const match = /fvs-auto-driver\.mjs ([a-z-]+(?:\|[a-z-]+)+) /.exec(run(DRIVER_SCRIPT, ['--help']));
-  assert.ok(match, 'the driver usage line is readable');
-  return match[1].split('|');
 }
 
 // Table rows under a heading: operation name (first backticked cell) to seat cell.
@@ -60,31 +52,21 @@ describe('seat reference', () => {
 
   it('has a row for every engine operation and for nothing else', () => {
     const operations = engineOperations();
-    assert.ok(operations.length > 20, 'the engine usage was parsed');
+    assert.equal(operations.length, 14, 'the engine usage was parsed');
     const rows = rowsUnder(text, 'Engine operations: `fvs-auto.mjs`');
     assert.deepEqual([...rows.keys()].sort(), [...operations].sort());
     for (const [name, seat] of rows) assert.ok(SEATS.has(seat), `${name} names a known seat: ${seat}`);
   });
 
-  it('has a row for every driver operation and keeps the driver with the orchestrator', () => {
-    const operations = driverOperations();
-    const rows = rowsUnder(text, 'Driver operations: `fvs-auto-driver.mjs`');
-    assert.deepEqual([...rows.keys()].sort(), [...operations].sort());
-    for (const [name, seat] of rows) assert.equal(seat, 'orchestrator', `${name} is an orchestrator operation`);
-  });
-
   it('keeps the trust-bearing operations with the seat that must run them', () => {
     const rows = rowsUnder(text, 'Engine operations: `fvs-auto.mjs`');
     assert.equal(rows.get('record-agreement'), 'owner');
-    assert.equal(rows.get('ack-work'), 'worker');
-    assert.equal(rows.get('run-owned'), 'worker');
-    assert.equal(rows.get('prime-memory'), 'worker');
-    assert.equal(rows.get('accept'), 'orchestrator');
+    assert.equal(rows.get('record-spec'), 'orchestrator');
     assert.equal(rows.get('init-state'), 'orchestrator');
   });
 
   it('names the scripts beside the engine and the helper that drafts the agreement', () => {
-    for (const script of ['fvs-auto-agreement.mjs', 'fvs-contract-registry.mjs', 'fvs-auto-bundle.mjs', 'fvs-auto-actor-permissions.py']) {
+    for (const script of ['fvs-auto-agreement.mjs', 'fvs-auto-bundle.mjs']) {
       assert.ok(fs.existsSync(path.join(ROOT, 'scripts', script)), `${script} exists`);
       assert.ok(text.includes(`\`${script}\``), `${script} is listed`);
     }
@@ -140,20 +122,10 @@ describe('seat reference', () => {
     assert.match(flat, /if the orchestrator cannot write into a worker's worktree, the worker fetches its own Lake packages/);
   });
 
-  it('is honest that the strict lane needs the Agent Orchestrator CLI in 3.0.0-rc3', () => {
-    for (const name of ['auto-top-specs', 'auto-execute']) {
-      const workflow = fs.readFileSync(path.join(ROOT, 'fv-skills', 'workflows', `${name}.md`), 'utf8').replace(/\s+/g, ' ');
-      assert.match(workflow, /in 3\.0\.0-rc3 it drives an Agent Orchestrator controller and needs its `ao` CLI/, name);
-    }
-  });
-
   describe('execution reference route boundary', () => {
     const readDoc = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
     const execution = readDoc('fv-skills', 'references', 'auto-execution.md');
     const DEFAULT_SECTION = 'Cancel or replace a worker on the default route';
-    const STRICT_SECTIONS = ['Work and cancellation', 'Periodic progress', 'Stop, reconcile and hand off'];
-    // Commands and records of the strict lane's packets, assignments and `ao` observations.
-    const STRICT_OPERATIONS = /ao session|ao send|run-owned|record-progress|observe-progress|read-progress|terminate-session|resolve-terminated-reservation|mayStart|lifecycle controls/;
     const sectionBody = (heading) => {
       const start = execution.indexOf(`\n## ${heading}`);
       assert.notEqual(start, -1, `section ${heading} exists`);
@@ -161,35 +133,9 @@ describe('seat reference', () => {
       return execution.slice(start, end === -1 ? undefined : end);
     };
 
-    it('limits the controller procedures to the strict lane and says so on the page and in each heading', () => {
-      const flat = execution.replace(/\s+/g, ' ');
-      assert.match(flat, /Two routes read this page\. The default route, which the init workflow calls the relaxed path, needs/);
-      assert.match(flat, /operations of the optional strict lane only, which needs Agent Orchestrator in 3\.0\.0-rc3/);
-      assert.match(flat, /Do not follow them to cancel or replace a worker of a default run/);
-      for (const heading of STRICT_SECTIONS) {
-        assert.match(execution, new RegExp(`\\n## ${heading} \\(strict lane only\\)\\n`), `${heading} says it is strict-lane only`);
-      }
-    });
-
-    it('keeps every strict operation after the default route instruction and out of the default sections', () => {
-      const strictStart = execution.indexOf('\n## Work and cancellation (strict lane only)');
-      assert.notEqual(strictStart, -1);
-      assert.ok(execution.indexOf(`\n## ${DEFAULT_SECTION}`) < strictStart, 'the default instruction comes first');
-      // The overview, the run-policy section and the default instruction come before the strict sections.
-      assert.doesNotMatch(execution.slice(0, strictStart).replace(/\s+/g, ' '), STRICT_OPERATIONS);
-      for (const heading of ['Worker brief rules', 'Network and runner support']) {
-        assert.doesNotMatch(sectionBody(heading).replace(/\s+/g, ' '), STRICT_OPERATIONS, `${heading} uses no strict-lane operation`);
-      }
-      // The strict operations are still described, in the sections that are marked strict-only.
-      const strictText = STRICT_SECTIONS.map(sectionBody).join('\n').replace(/\s+/g, ' ');
-      for (const operation of ['ao session kill', 'run-owned', 'record-progress', 'terminate-session']) {
-        assert.ok(strictText.includes(operation), `${operation} stays in a strict-only section`);
-      }
-    });
-
     it('gives the default route a cancellation and replacement instruction that needs only the environment', () => {
       const body = sectionBody(DEFAULT_SECTION).replace(/\s+/g, ' ');
-      assert.match(body, /needs no work packet, start marker, assignment or `ao` command/);
+      assert.match(body, /needs no work packet, start marker, assignment or tool-specific command/);
       assert.match(body, /Preserve the work and the evidence first/);
       assert.match(body, /Do not delete or reset the worktree/);
       assert.match(body, /Stop the worker, and the commands it launched, through your environment \(the "Stop a worker" row of the capability table\)/);
@@ -207,11 +153,9 @@ describe('seat reference', () => {
       assert.ok(text.includes('| Stop a worker'), 'the row that the instruction names exists in the capability table');
     });
 
-    it('sends the default route to the default instruction, never to the strict procedures, for cancellation', () => {
-      const initFull = readDoc('fv-skills', 'workflows', 'auto-init.md');
-      const defaultInit = initFull.slice(0, initFull.indexOf('\n## Optional strict lane'));
+    it('sends every cancellation to the one instruction on the page', () => {
       const surfaces = {
-        'auto-init.md (default part)': defaultInit,
+        'auto-init.md': readDoc('fv-skills', 'workflows', 'auto-init.md'),
         'auto-setup.md': readDoc('fv-skills', 'references', 'auto-setup.md'),
         'auto-extract.md': readDoc('fv-skills', 'workflows', 'auto-extract.md'),
         'auto-top-specs.md': readDoc('fv-skills', 'workflows', 'auto-top-specs.md'),
@@ -219,17 +163,19 @@ describe('seat reference', () => {
         'auto-seats.md': text,
         'README.md': readDoc('README.md'),
       };
+      let named = 0;
       for (const [name, source] of Object.entries(surfaces)) {
         const sentences = source.replace(/`/g, '').replace(/\s+/g, ' ').split(/(?<=[.;:])\s/);
         for (const sentence of sentences) {
           if (!sentence.includes('auto-execution.md') || !/cancel|replacement|hand ?off/i.test(sentence)) continue;
-          assert.ok(sentence.includes(DEFAULT_SECTION) || /strict/i.test(sentence), `${name} sends cancellation to the default instruction or marks it strict: ${sentence}`);
+          named += 1;
+          assert.ok(sentence.includes(DEFAULT_SECTION), `${name} sends cancellation to the instruction: ${sentence}`);
         }
       }
-      for (const name of ['auto-init.md (default part)', 'auto-setup.md']) {
-        assert.ok(surfaces[name].replace(/\s+/g, ' ').includes(DEFAULT_SECTION), `${name} names the default instruction`);
+      assert.ok(named > 0, 'some page sends the reader to the cancellation instruction');
+      for (const name of ['auto-init.md', 'auto-setup.md']) {
+        assert.ok(surfaces[name].replace(/\s+/g, ' ').includes(DEFAULT_SECTION), `${name} names the instruction`);
       }
-      assert.doesNotMatch(defaultInit.replace(/\s+/g, ' '), /Follow `auto-execution\.md` for cancellation/);
     });
   });
 

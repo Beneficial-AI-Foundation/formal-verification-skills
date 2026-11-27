@@ -52,9 +52,7 @@ them yourself, or add your own rule if you want them to run unasked.
 
 The check covers what the run itself needs: file edits in the scratch folder, Lake, read-only `gh` and `git`,
 and the FVS push command. Commands of your development environment (starting, messaging and stopping workers)
-follow that environment's own permission settings; the closed catalog allows no wildcard program rule. In
-Agent Orchestrator, if `ao send` prompts in your orchestrator session, add `Bash(ao send *)` to the project
-settings yourself.
+follow that environment's own permission settings; the closed catalog allows no wildcard program rule.
 
 Then you answer which steps prompted. If none did, nothing is written. If some did, init shows you the exact
 rules for those steps, and writes them only after your yes. It also records where pushes go, whichever steps

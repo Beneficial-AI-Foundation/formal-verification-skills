@@ -21,8 +21,7 @@ requests go to. A helper drafts the agreement and the owner only confirms it.
 Persist choices and the exact declared agreement through `scripts/fvs-auto.mjs`. A missing or outdated
 agreement is a warning, never a stop, and the owner records it in their own terminal. A roadmap-offer
 decision alone is not agreement or authorization. Material changes need explicit confirmation; routine
-progress does not reopen setup. The stored-context gate, the memory routes and the strict graph lane
-are an optional section of the workflow that this entry never calls.
+progress does not reopen setup.
 
 Output: recorded setup and agreement, and the next stage or the exact refusal. Agreement storage alone
 launches no workers or proofs. The pipeline after it is fixed and the agents choose how: extract, a
@@ -47,7 +46,6 @@ that last prompted.
 @~/.claude/fv-skills/workflows/auto-init.md
 @~/.claude/fv-skills/references/auto-setup.md
 @~/.claude/fv-skills/references/auto-permissions.md
-@~/.claude/fv-skills/references/auto-memory.md
 @~/.claude/fv-skills/references/ui-brand.md
 </execution_context>
 
@@ -95,7 +93,6 @@ Applicable existing explicit responses are reused without another question; comp
 - [ ] A missing or outdated agreement is reported as a warning and does not stop the stages; legacy offer/extraction records keep their meaning.
 - [ ] Actual retained payload and current roadmap fence bind approval; status-only logs do not re-grill.
 - [ ] The agreement keeps its `nonpublic-intent` mode and records the public API scope in its boundaries and claims.
-- [ ] The relaxed path reads state plainly and never calls the stored-context gate, the memory routes, owned work, the driver or the re-specification command.
 - [ ] No implicit grant or per-round human approval is introduced.
 - [ ] Agreement storage alone launches no workers; a recorded draft pull request destination is the project's own repository.
 - [ ] The permission check runs once, after telling the owner that some steps may prompt, and asks the owner which prompted; it never infers a prompt.
