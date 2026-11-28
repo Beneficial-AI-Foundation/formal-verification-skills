@@ -49,7 +49,7 @@ const FILES = {
   'Demo/Specs/Other.lean': [statement('other_spec', ['libcrux_sha2.impl_hacl.Sha384'])],
 };
 
-function makeProject({ files = FILES, externals = EXTERNALS, receipt = {}, specs = true, prs = [], merged = true } = {}) {
+function makeProject({ files = FILES, externals = EXTERNALS, receipt = {}, specs = true, prs = [], merged = true, verdict = 'pass' } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-trust-')));
   const auto = path.join(root, '.formalising', 'auto-fv');
   fs.mkdirSync(path.join(auto, 'build-check'), { recursive: true });
@@ -58,7 +58,7 @@ function makeProject({ files = FILES, externals = EXTERNALS, receipt = {}, specs
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), `-- ${file}\n`);
     fs.writeFileSync(path.join(root, 'review.md'), 'review\n');
-    specRows.push({ specFile: file, items: ['demo::item'], outOfScope: [], round: 2, verdict: 'pass', specSha256: sha256(`-- ${file}\n`),
+    specRows.push({ specFile: file, items: ['demo::item'], outOfScope: [], round: 2, verdict, specSha256: sha256(`-- ${file}\n`),
       review: 'review.md', reviewSha256: sha256('review\n'), recordedAt: '2026-11-17T00:00:00.000Z', statements });
   }
   const fileRows = Object.entries(files).map(([file, statements]) => ({ path: file, sha256: 'e'.repeat(64), status: 'built', reason: null, statements }));
@@ -231,7 +231,7 @@ describe('pull request trust section', () => {
   });
 
   it('gets a layer from the record kind and source crate, never from its id', () => {
-    const result = api.trustSection({ projectRoot: project(), commit: COMMIT });
+    const result = api.trustSection({ projectRoot: project(), commit: COMMIT, full: true });
     const layer = Object.fromEntries(result.records.map((r) => [r.id, r.layer]));
     assert.deepEqual(layer, { 'gap-sha2-hacl': 'dependency-crate', 'a2-impl': 'dependency-crate', 'std-div': 'standard-library-gap',
       'std-fmt': 'standard-library-gap', 'opaque-slices': 'project-opaque', 'sp-01': 'translation-patch' });
@@ -240,7 +240,7 @@ describe('pull request trust section', () => {
 
   it('counts records by status from the registry and shows an open record next to the pass it qualifies', () => {
     const result = api.trustSection({ projectRoot: project(), commit: COMMIT });
-    assert.deepEqual(result.checks.records, { total: 6, accepted: 5, open: 1, blocked: 0 });
+    assert.deepEqual(result.checks.records, { total: 6, accepted: 5, open: 1, blocked: 0, retired: 0 });
     assert.deepEqual(result.checks.openRecordsInAxiomLists, ['std-fmt']);
     assert.match(result.markdown, /externals\.json holds 6 records: 5 accepted assumptions, 1 open, 0 blocked\./);
     const row = result.markdown.split('\n').find((line) => line.startsWith('| Demo/Specs/Hmac.lean'));
@@ -274,7 +274,7 @@ describe('pull request trust section', () => {
     const files = { ...FILES, 'Demo/Specs/Other.lean': [statement('other_spec', ['libcrux_sha2.impl_hacl.Sha384']), statement('failed_spec', ['core.num.U32.wrapping_div'], { status: 'failing', reason: 'sorry' })] };
     const root = project({ files, prs: [{ kind: 'proof', url: 'https://example.test/pr/3', branch: 'proofs', head: 'f'.repeat(40) }] });
     const sha = gitify(root, { change: 'Demo/Specs/Hmac.lean' });
-    const result = api.trustSection({ projectRoot: root, commit: sha });
+    const result = api.trustSection({ projectRoot: root, commit: sha, full: true });
     assert.match(result.markdown, /Recorded proof pull request head: `f{40}` \(not the commit above/);
     assert.match(result.markdown.split('\n').find((line) => line.startsWith('| Demo/Specs/Hmac.lean')), /CHANGED SINCE REVIEW: the file at this commit differs from the reviewed file/);
     assert.doesNotMatch(result.markdown.split('\n').find((line) => line.startsWith('| Demo/Specs/Incremental.lean')), /CHANGED SINCE REVIEW/);
@@ -343,7 +343,7 @@ describe('pull request trust section', () => {
       refuses(() => api.trustSection({ projectRoot: project({ externals: null }), commit: COMMIT }), 'trust-externals-missing');
       const standardOnly = { 'Demo/Specs/Hmac.lean': [statement('tag_size_spec', [])] };
       const empty = api.trustSection({ projectRoot: project({ files: standardOnly, externals: null }), commit: COMMIT });
-      assert.deepEqual(empty.checks.records, { total: 0, accepted: 0, open: 0, blocked: 0 }, 'no registry is fine when nothing rests on a recorded boundary');
+      assert.deepEqual(empty.checks.records, { total: 0, accepted: 0, open: 0, blocked: 0, retired: 0 }, 'no registry is fine when nothing rests on a recorded boundary');
     });
 
     it('notes that name an unknown spec file or record, or have the wrong shape', () => {
@@ -366,9 +366,9 @@ describe('pull request trust section', () => {
     ];
 
     it('lists each open record with what it assumes, why it has no model and the owner\'s choices', () => {
-      const result = api.rulingList({ projectRoot: project({ externals: OPEN }) });
+      const result = api.rulingList({ projectRoot: project({ externals: OPEN }), full: true });
       assert.deepEqual(result.open.map((r) => r.id), ['std-fmt', 'dep-sha2']);
-      assert.deepEqual(result.decided, { accepted: 1, blocked: 1 });
+      assert.deepEqual(result.decided, { accepted: 1, blocked: 1, retired: 0 });
       const md = result.markdown;
       assert.match(md, /^## Claims that need a model or an accepted assumption\n/);
       assert.match(md, /### `std-fmt`: core::num::error::\{impl Debug for TryFromIntError\}::fmt/);
@@ -384,7 +384,7 @@ describe('pull request trust section', () => {
     it('shows the claims the caller names for a record and says NOT STATED for one with none', () => {
       const root = project({ externals: OPEN });
       const notes = writeNotes(root, { claims: { 'std-fmt': ['Error values print without side effects', 'Debug output of a failed conversion'] } });
-      const md = api.rulingList({ projectRoot: root, notes }).markdown;
+      const md = api.rulingList({ projectRoot: root, notes, full: true }).markdown;
       const section = (id) => md.split('### ').find((part) => part.startsWith('`' + id + '`'));
       assert.match(section('std-fmt'), /Claims that rest on it: Error values print without side effects; Debug output of a failed conversion/);
       assert.match(section('dep-sha2'), /Claims that rest on it: NOT STATED/);
@@ -399,7 +399,7 @@ describe('pull request trust section', () => {
     });
 
     it('says that nothing is open without claiming the list is complete', () => {
-      const md = api.rulingList({ projectRoot: project() , notes: null }).markdown;
+      const md = api.rulingList({ projectRoot: project() , notes: null, full: true }).markdown;
       assert.match(md, /### `std-fmt`/);
       const none = api.rulingList({ projectRoot: project({ externals: [EXTERNALS[2]] }) }).markdown;
       assert.match(none, /No record in externals\.json is open/);
@@ -448,6 +448,474 @@ describe('pull request trust section', () => {
       const usage = run('--project-root', root, '--commit', COMMIT, '--bogus', 'x');
       assert.equal(usage.status, 7);
       assert.equal(JSON.parse(usage.stdout).code, 'bundle-usage');
+    });
+  });
+
+  // The matcher joins an axiom to a record by name text. Textual matching is never proof, so it stays narrow:
+  // the whole name first, then at most three leading segments removed while two literal segments remain.
+  describe('matching a record to an axiom by name', () => {
+    const axiomsOf = (models, axioms) => {
+      const externals = models.map((model, i) => record('r' + i, 'external', 'assumption-accepted', 'dep::f' + i, model));
+      const files = { 'Demo/Specs/Hmac.lean': [statement('s_spec', axioms)] };
+      return api.trustSection({ projectRoot: project({ files, externals }), commit: COMMIT });
+    };
+
+    it('matches an exact name, and a name with a root of one, two or three segments in front', () => {
+      const models = ['R1.lib.hacl.h256', 'R2.a.lib.hacl.h384', 'R3.a.b.lib.hacl.h512', 'exact.name'];
+      const result = axiomsOf(models, ['lib.hacl.h256', 'lib.hacl.h384', 'lib.hacl.h512', 'exact.name']);
+      assert.deepEqual(result.unnamedAxioms, []);
+      assert.deepEqual(result.statements[0].accepted.sort(), ['r0', 'r1', 'r2', 'r3']);
+    });
+
+    it('never strips more than three segments', () => {
+      assert.deepEqual(axiomsOf(['R4.a.b.c.lib.hacl.h1'], ['lib.hacl.h1']).unnamedAxioms, ['lib.hacl.h1']);
+    });
+
+    it('never lets X.new match the bare name new, or a one-segment tail', () => {
+      const result = axiomsOf(['demo.X.new', 'X.new'], ['new', 'X.new', 'foo']);
+      assert.deepEqual(result.unnamedAxioms, ['foo', 'new']);
+      assert.deepEqual(result.statements[0].accepted, ['r1'], 'the exact X.new is taken, the stripped demo.X.new is passed over');
+      assert.deepEqual(result.ambiguousAxioms, [{ axiom: 'X.new', records: ['r1'], looserMatches: ['r0'] }]);
+      assert.deepEqual(axiomsOf(['demo.new'], ['new']).unnamedAxioms, ['new'], 'a root and one segment is not enough');
+    });
+
+    it('never lets A.B.c match Z.B.c, a suffix of an axiom, or a name that starts inside a segment', () => {
+      const result = axiomsOf(['A.B.c', 'hacl.h256', 'oo.bar'], ['Z.B.c', 'other.hacl.h256', 'foo.bar']);
+      assert.deepEqual(result.unnamedAxioms, ['Z.B.c', 'foo.bar', 'other.hacl.h256']);
+      assert.equal(result.statements[0].accepted.length, 0);
+    });
+
+    it('never lets a bare star, a star behind one root, or a star with one literal segment name an axiom', () => {
+      const result = axiomsOf(['*', 'Root.*', 'demo.Root.*', 'demo.*.x'], ['anything', 'Other.thing', 'a.b.c']);
+      assert.deepEqual(result.unnamedAxioms, ['Other.thing', 'a.b.c', 'anything']);
+    });
+
+    it('takes the exact name first and lists the axiom as ambiguous when a looser match, or another record, names it too', () => {
+      const result = axiomsOf(['lib.hacl.h256', 'demo.lib.hacl.h256', 'lib.other.*', 'lib.other.f', 'dup.same', 'dup.same'], ['lib.hacl.h256', 'lib.other.f', 'dup.same']);
+      assert.deepEqual(result.statements[0].accepted.sort(), ['r0', 'r3', 'r4', 'r5'], 'the stripped r1 and the glob r2 are passed over, two identical names tie');
+      assert.deepEqual(result.ambiguousAxioms, [
+        { axiom: 'dup.same', records: ['r4', 'r5'], looserMatches: [] },
+        { axiom: 'lib.hacl.h256', records: ['r0'], looserMatches: ['r1'] },
+        { axiom: 'lib.other.f', records: ['r3'], looserMatches: ['r2'] },
+      ]);
+      assert.match(result.markdown, /Axioms whose record is ambiguous[^\n]*not proof[^\n]*\n- `dup\.same`: named by `r4`, `r5`\n- `lib\.hacl\.h256`: named by `r0`; a looser name match is passed over for `r1`/);
+    });
+
+    it('ranks an exact name ahead of a glob at the same depth, and still reaches an open record that only the glob names', () => {
+      const externals = [record('exact', 'external', 'assumption-accepted', 'dep::f', 'lib.other.f'), record('glob', 'external', 'open', 'dep::g', 'lib.other.*')];
+      const files = { 'Demo/Specs/Hmac.lean': [statement('s_spec', ['lib.other.f', 'lib.other.g'])] };
+      const result = api.trustSection({ projectRoot: project({ files, externals }), commit: COMMIT });
+      assert.deepEqual(result.statements[0].accepted, ['exact']);
+      assert.deepEqual(result.statements[0].unresolved, ['glob'], 'the glob names lib.other.g alone, and is reached through lib.other.f as well');
+      assert.deepEqual(result.ambiguousAxioms, [{ axiom: 'lib.other.f', records: ['exact'], looserMatches: ['glob'] }]);
+      assert.deepEqual(result.unnamedAxioms, []);
+    });
+
+    it('lists a glob record that exact names shadow everywhere among the records no axiom list holds', () => {
+      const result = axiomsOf(['lib.other.f', 'lib.other.*'], ['lib.other.f']);
+      assert.deepEqual(result.checks.recordsInNoAxiomList, ['r1']);
+    });
+
+    it('never strips into a wildcard: A.*.B.c names A.X.B.c, never Z.B.c or B.c', () => {
+      for (const model of ['A.*.B.c', 'demo.A.*.B.c']) {
+        const result = axiomsOf([model], ['A.X.B.c', 'Z.B.c', 'B.c', 'X.B.c']);
+        assert.deepEqual(result.unnamedAxioms, ['B.c', 'X.B.c', 'Z.B.c'], model);
+        assert.deepEqual(result.statements[0].accepted, ['r0'], model);
+      }
+    });
+  });
+
+  describe('a closer match to another record', () => {
+    it('does not clear an open, blocked or retired record that only a looser name matches', () => {
+      for (const status of ['open', 'blocked', 'retired']) {
+        const externals = [record('near', 'external', 'assumption-accepted', 'dep::f', 'lib.hacl.h256'), record('far', 'external', status, 'dep::g', 'demo.lib.hacl.h256', status === 'open' ? {} : { decision: { by: 'owner', at: '2026-11-18' } })];
+        const files = { 'Demo/Specs/Hmac.lean': [statement('s_spec', ['lib.hacl.h256'])] };
+        const result = api.trustSection({ projectRoot: project({ files, externals }), commit: COMMIT });
+        assert.deepEqual(result.statements[0].accepted, ['near'], status);
+        assert.deepEqual(result.statements[0].unresolved, ['far'], status);
+        assert.deepEqual(result.unnamedAxioms, []);
+        assert.equal(result.records.find((r) => r.id === 'far').statements, 1);
+      }
+    });
+  });
+
+  describe('retired records', () => {
+    const gone = (id, symbol, model) => record(id, 'external', 'retired', symbol, model, { decision: { evidence: 'symbol is gone' } });
+    const base = [EXTERNALS[2], record('keep', 'external', 'open', 'core::kept', 'demo.core.kept (axiom)')];
+
+    it('accepts the status, counts it, and leaves it out of the open rulings and of the records no axiom list holds', () => {
+      const root = project({ externals: [...base, gone('old-fn', 'core::gone', 'demo.core.gone (axiom)')] });
+      const result = api.trustSection({ projectRoot: root, commit: COMMIT });
+      assert.deepEqual(result.checks.records, { total: 3, accepted: 1, open: 1, blocked: 0, retired: 1 });
+      assert.deepEqual(result.checks.recordsInNoAxiomList, ['keep']);
+      assert.deepEqual(result.checks.retiredRecordsInAxiomLists, []);
+      assert.match(result.markdown, /externals\.json holds 3 records: 1 accepted assumptions, 1 open, 0 blocked, 1 retired\./);
+      const rulings = api.rulingList({ projectRoot: root });
+      assert.deepEqual(rulings.open.map((r) => r.id), ['keep']);
+      assert.deepEqual(rulings.decided, { accepted: 1, blocked: 0, retired: 1 });
+      assert.match(rulings.markdown, /1 are retired/);
+      assert.doesNotMatch(rulings.markdown, /old-fn/);
+    });
+
+    it('keeps a retired record unresolved while a built statement still rests on it', () => {
+      const externals = [...base, gone('old-div', 'core::num::{u32}::wrapping_div', 'demo.core.num.U32.wrapping_div (axiom)')];
+      const result = api.trustSection({ projectRoot: project({ externals }), commit: COMMIT });
+      assert.deepEqual(result.checks.retiredRecordsInAxiomLists, ['old-div']);
+      assert.ok(!result.checks.openRecordsInAxiomLists.includes('old-div'));
+      assert.ok(result.statements.every((s) => !s.accepted.includes('old-div')));
+      assert.ok(result.statements.some((s) => s.unresolved.includes('old-div')));
+      const md = result.markdown;
+      assert.match(md, /Retired records still in a statement's axiom list \(unresolved\): `old-div`/);
+      assert.match(md, /\| `old-div` \| standard-library function without a model \| retired, still in an axiom list: UNRESOLVED \| recorded, no detail \|/);
+      assert.match(md.split('\n').find((line) => line.startsWith('| Demo/Specs/Hmac.lean')), /retired record `old-div` still in its axiom list/);
+      assert.doesNotMatch(md, /null|undefined/);
+    });
+  });
+
+  describe('claims', () => {
+    const OPEN2 = [record('a', 'external', 'open', 'core::a', 'demo.a'), record('b', 'external', 'open', 'core::b', 'demo.b')];
+    const row = (md, id) => md.split('\n').find((line) => line.startsWith('| `' + id + '` |'));
+
+    it('accepts an empty list and says so, apart from NOT STATED, in the compact and the complete text', () => {
+      const root = project({ externals: OPEN2 });
+      const notes = writeNotes(root, { claims: { a: [] } });
+      const compact = api.rulingList({ projectRoot: root, notes });
+      assert.deepEqual(compact.open.find((r) => r.id === 'a').claims, []);
+      assert.match(row(compact.markdown, 'a'), /none \(stated by caller\)/);
+      assert.doesNotMatch(row(compact.markdown, 'a'), /NOT STATED/);
+      assert.match(row(compact.markdown, 'b'), /NOT STATED/);
+      const full = api.rulingList({ projectRoot: root, notes, full: true }).markdown;
+      assert.match(full, /### `a`: core::a\n\n- What it is: [^\n]*\n- Claims that rest on it: none \(stated by caller\)/);
+    });
+
+    it('still refuses a claim entry that is not a list, or a list with an entry that is not text', () => {
+      const root = project({ externals: OPEN2 });
+      for (const claims of [{ a: 'one claim' }, { a: [1] }, { a: [''] }, { a: null }, { a: { x: 1 } }]) {
+        refuses(() => api.rulingList({ projectRoot: root, notes: writeNotes(root, { claims }) }), 'trust-record-invalid');
+      }
+    });
+  });
+
+  describe('text for a pull request body', () => {
+    const ZW = String.fromCharCode(0x200b);
+    const CLOSING_BEFORE_NUMBER = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(?:[\w.-]+\/[\w.-]+#\d|#\d|GH-\d|https?:\/\/github\.com\/\S+\/issues\/\d)/i;
+    const MENTION = /(?<![A-Za-z0-9])@[A-Za-z0-9]/;
+    const nasty = [
+      'Fixes #12', 'closes: #3', 'RESOLVED owner/repo#9', 'fix #1', 'Resolve #2', 'closed #4', 'fixed GH-5', 'Close\n#6', 'fixes https://github.com/o/r/issues/7',
+      'ping @user and @org/team now', 'stray ` then @evil', 'mail a@b.example',
+    ];
+    const OPEN3 = [record('a', 'external', 'open', 'core::a', 'demo.a', { claimedBehaviour: 'works, fixes #99, thanks @owner', reason: 'resolves #98 for @reviewer' })];
+
+    it('neutralises mentions and closing keywords in the notes and in the records, and leaves a Lean attribute alone', () => {
+      const root = project({ externals: OPEN3 });
+      const notes = writeNotes(root, { claims: { a: nasty } });
+      for (const full of [false, true]) {
+        const md = api.rulingList({ projectRoot: root, notes, full }).markdown;
+        assert.doesNotMatch(md, CLOSING_BEFORE_NUMBER, 'full ' + full);
+        assert.doesNotMatch(md, MENTION, 'full ' + full);
+        assert.match(md, /a@b\.example/, 'an address is not a mention');
+        assert.ok(md.includes('Fixes' + ZW + ' #12'), 'the words stay readable');
+      }
+      const owner = writeNotes(root, { reviews: { 'Demo/Specs/Hmac.lean': { ownerQuestions: ['Does fixes #7 hold, @owner?'], briefChanges: ['closes #8 @team'] } } });
+      for (const full of [false, true]) {
+        const md = api.trustSection({ projectRoot: root, commit: COMMIT, notes: owner, full }).markdown;
+        assert.doesNotMatch(md, CLOSING_BEFORE_NUMBER);
+        assert.doesNotMatch(md, MENTION);
+      }
+    });
+
+    // A proof pull request recorded without a URL is not valid in the run records yet, so the text is rendered from a
+    // model in which the URL, the head and the merge commit are missing.
+    // A backslash only escapes a backtick outside a code span, and a longer run of backticks is one delimiter, so a text
+    // that has either is not read for code spans at all: GitHub may pair its backticks differently from this tool.
+    const TRICKS = ['see \\`ping @owner\\` now', 'note \\`Fixes #42\\` here', '`a\\` @owner `b` `c', '``` @owner `', 'two\nlines `x @owner\ny`', 'thanks _@owner_', 'checked <!-- ` --> @owner <!-- ` -->', '<a title="`"> @owner <a title="`">'];
+    const LIVE = /(?<![A-Za-z0-9])@owner/;
+
+    it('neutralises a mention or a closing keyword after an escaped backtick or inside a backtick run, in a list and alone', () => {
+      const root = project({ externals: OPEN3 });
+      const lists = [TRICKS, ...TRICKS.map((trick) => [trick, 'a fine `@simp` span'])];
+      for (const claims of lists) {
+        for (const full of [false, true]) {
+          const md = api.rulingList({ projectRoot: root, notes: writeNotes(root, { claims: { a: claims } }), full }).markdown;
+          assert.doesNotMatch(md, LIVE, claims.join(' | '));
+          assert.doesNotMatch(md, CLOSING_BEFORE_NUMBER, claims.join(' | '));
+          assert.doesNotMatch(md.replace(/`[^`\n]*`/g, ''), MENTION, 'outside the code spans that are kept');
+        }
+      }
+      for (const questions of lists) {
+        const notes = writeNotes(root, { reviews: { 'Demo/Specs/Hmac.lean': { ownerQuestions: questions, briefChanges: questions } } });
+        for (const full of [false, true]) {
+          const md = api.trustSection({ projectRoot: root, commit: COMMIT, notes, full }).markdown;
+          assert.doesNotMatch(md, LIVE, questions.join(' | '));
+          assert.doesNotMatch(md, CLOSING_BEFORE_NUMBER, questions.join(' | '));
+          assert.doesNotMatch(md.replace(/`[^`\n]*`/g, ''), MENTION, 'outside the code spans that are kept');
+        }
+      }
+      for (const label of TRICKS) {
+        const md = api.trustSection({ projectRoot: project({ receipt: { accepted: false, label } }), commit: COMMIT }).markdown;
+        assert.doesNotMatch(md, MENTION, label);
+        assert.doesNotMatch(md, CLOSING_BEFORE_NUMBER, label);
+      }
+    });
+
+    it('keeps a code span next to a comparison such as x < y', () => {
+      const root = project({ externals: OPEN3 });
+      const md = api.rulingList({ projectRoot: root, notes: writeNotes(root, { claims: { a: ['holds when x < y for `@[step]`'] } }) }).markdown;
+      assert.ok(md.includes('holds when x < y for `@[step]`'));
+    });
+
+    it('keeps a code span after a backslash that is itself escaped', () => {
+      const root = project({ externals: OPEN3 });
+      const claim = 'keep \\\\`@[step]` and \\\\`@Nat.add`, ping @someone';
+      const md = api.rulingList({ projectRoot: root, notes: writeNotes(root, { claims: { a: [claim] } }) }).markdown;
+      assert.ok(md.includes('keep \\\\`@[step]` and \\\\`@Nat.add`, ping @' + ZW + 'someone'), md);
+      const notes = writeNotes(root, { reviews: { 'Demo/Specs/Hmac.lean': { ownerQuestions: [claim], briefChanges: [] } } });
+      assert.ok(api.trustSection({ projectRoot: root, commit: COMMIT, notes }).markdown.includes('keep \\\\`@[step]` and \\\\`@Nat.add`, ping @' + ZW + 'someone'));
+    });
+
+    it('leaves a Lean attribute or an explicit application in a closed code span alone', () => {
+      const root = project({ externals: OPEN3 });
+      const notes = writeNotes(root, { claims: { a: ['uses `@[step]` and `@Nat.add`, and @someone', '`@[simp]` lemma'] } });
+      for (const full of [false, true]) {
+        const md = api.rulingList({ projectRoot: root, notes, full }).markdown;
+        assert.ok(md.includes('`@[step]` and `@Nat.add`, and @' + ZW + 'someone; `@[simp]` lemma'), md);
+      }
+    });
+
+    it('trusts no code span in a text with an unpaired backtick, alone or in a list', () => {
+      const root = project({ externals: OPEN3 });
+      const alone = writeNotes(root, { claims: { a: ['one ` then @someone and `x`'] } });
+      assert.doesNotMatch(api.rulingList({ projectRoot: root, notes: alone }).markdown, MENTION);
+    });
+
+    it('trusts no code span in a list of texts when one text has an unpaired backtick', () => {
+      const root = project({ externals: OPEN3 });
+      const notes = writeNotes(root, { claims: { a: ['one ` alone', 'then `@simp` and @someone'] } });
+      const md = api.rulingList({ projectRoot: root, notes }).markdown;
+      assert.doesNotMatch(md, MENTION);
+    });
+
+    it('says "no URL recorded" for a proof pull request without a URL, and never prints null or undefined', () => {
+      const retired = record('gone', 'external', 'retired', 'core::gone', 'demo.core.gone', { decision: { evidence: 'x' }, reason: undefined, claimedBehaviour: undefined });
+      const result = api.trustSection({ projectRoot: project({ externals: [...EXTERNALS, retired] }), commit: COMMIT });
+      for (const full of [false, true]) {
+        const md = api.renderTrust({ ...result, recordedProofPr: { head: COMMIT, url: null, branch: 'proofs' }, mergedProofPr: { mergeCommit: null } }, { full });
+        assert.match(md, /Recorded proof pull request: no URL recorded \(branch `proofs`\)\./);
+        assert.match(md, /Recorded merge of the proof pull request: no merge commit recorded\./);
+        assert.doesNotMatch(md, /null|undefined/);
+        const bare = api.renderTrust({ ...result, recordedProofPr: { head: null, url: null, branch: null } }, { full });
+        assert.match(bare, /Recorded proof pull request: no URL recorded\.\nRecorded proof pull request head: no head recorded\./);
+        assert.doesNotMatch(bare, /null|undefined/);
+        assert.doesNotMatch(result.markdown, /null|undefined/);
+      }
+      const open = record('open-one', 'external', 'open', 'core::o', 'demo.o', { claimedBehaviour: undefined, reason: undefined });
+      for (const full of [false, true]) assert.doesNotMatch(api.rulingList({ projectRoot: project({ externals: [open] }), full }).markdown, /null|undefined/);
+    });
+
+    it('shows the flags the build check raised as a whole', () => {
+      const md = api.trustSection({ projectRoot: project({ receipt: { flags: ['a_spec uses native_decide'] } }), commit: COMMIT }).markdown;
+      assert.match(md, /Flags the build check raised: a_spec uses native_decide\./);
+    });
+  });
+
+  // The default text stays within 45,000 bytes, measured on what the command prints. What the owner must see is
+  // never cut, and the complete text is one flag away.
+  describe('size of the default text', () => {
+    const LIMIT = 45000;
+    const cli = (command, ...args) => spawnSync(process.execPath, [SCRIPT, command, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const outDir = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-trust-out-')); roots.push(dir); return dir; };
+    const ruled = (n, extra = () => ({})) => Array.from({ length: n }, (_, i) => record('ext-' + i, 'external', 'open', 'libcrux_dep::module' + (i % 7) + '::function_' + i, 'demo.dep.function_' + i + ' (axiom)',
+      { claimedBehaviour: 'function_' + i + ' returns the digest of its input without reading other state and never panics below the size limit', reason: 'published crate, not extracted at the pin', ...extra(i) }));
+    const BAD = String.fromCharCode(0xfffd);
+
+    it('keeps 120 open records within the limit, prints the choices once, and shows every record', (t) => {
+      const externals = ruled(120);
+      const root = project({ externals: [...externals, record('blk', 'external', 'blocked', 'core::b', 'demo.b'), record('old', 'external', 'retired', 'core::r', 'demo.r', { decision: { by: 'owner', at: '2026-11-18' } })] });
+      const notes = writeNotes(root, { claims: Object.fromEntries(externals.filter((_, i) => i % 2 === 0).map((r) => [r.id, ['claim about ' + r.id, 'a second claim']])) });
+      const run = cli('rulings', '--project-root', root, '--notes', notes);
+      assert.equal(run.status, 0, run.stderr);
+      assert.ok(Buffer.byteLength(run.stdout) <= LIMIT, String(Buffer.byteLength(run.stdout)));
+      t.diagnostic('120 open records: compact ' + Buffer.byteLength(run.stdout) + ' bytes');
+      for (const r of externals) assert.ok(run.stdout.includes('| `' + r.id + '` |'), r.id);
+      assert.equal(run.stdout.split('Accept it as a named assumption').length - 1, 1);
+      assert.equal(run.stdout.split('NOT STATED').length - 1, 60);
+      assert.match(run.stdout, /Blocked records, on which the run stops until you decide: `blk`\./);
+      assert.match(run.stdout, /1 are retired/);
+      const full = cli('rulings', '--project-root', root, '--notes', notes, '--full');
+      assert.equal(full.status, 0, full.stderr);
+      assert.equal(full.stdout.split('Accept it as a named assumption').length - 1, 120, 'the complete text keeps the choices under each record');
+      t.diagnostic('120 open records: complete ' + Buffer.byteLength(full.stdout) + ' bytes');
+      assert.ok(full.stdout.includes('### `ext-119`'));
+    });
+
+    it('shortens long text between characters, says how much, and keeps every record id', () => {
+      const long = ' é字🙂'.repeat(500);
+      const externals = ruled(120, () => ({ claimedBehaviour: long, reason: long }));
+      const run = cli('rulings', '--project-root', project({ externals }));
+      assert.equal(run.status, 0, run.stderr);
+      assert.ok(Buffer.byteLength(run.stdout) <= LIMIT);
+      assert.equal(Buffer.from(run.stdout, 'utf8').toString('utf8'), run.stdout);
+      assert.ok(!run.stdout.includes(BAD));
+      for (const r of externals) assert.ok(run.stdout.includes('| `' + r.id + '` |'));
+      assert.match(run.stdout, /\d+ texts in this table are shortened; run the command again with --full/);
+    });
+
+    it('fails when the records alone are over the limit, and with --full-out prints a notice with the counts instead', () => {
+      const externals = ruled(200).map((r, i) => ({ ...r, id: 'ext-' + String(i).padStart(3, '0') + '-' + 'x'.repeat(250) }));
+      const root = project({ externals });
+      const refused = cli('rulings', '--project-root', root);
+      assert.equal(refused.status, 7);
+      assert.equal(JSON.parse(refused.stdout).code, 'bundle-too-large');
+      assert.match(JSON.parse(refused.stdout).message, /--full-out FILE/);
+      const target = path.join(outDir(), 'rulings.md');
+      const notice = cli('rulings', '--project-root', root, '--full-out', target);
+      assert.equal(notice.status, 0, notice.stderr);
+      assert.match(notice.stdout, /INCOMPLETE: do not paste this text/);
+      assert.match(notice.stdout, /200 claims are open/);
+      assert.ok(Buffer.byteLength(notice.stdout) <= LIMIT);
+      const written = fs.readFileSync(target, 'utf8');
+      for (const r of externals) assert.ok(written.includes('### `' + r.id + '`'));
+    });
+
+    // 266 statements in 38 spec files and 60 records, with one of every part that must never be cut.
+    const bigTrust = ({ question = null } = {}) => {
+      const externals = Array.from({ length: 60 }, (_, i) => record('rec-' + i, 'external', i === 0 ? 'open' : i === 1 ? 'blocked' : i === 2 ? 'retired' : 'assumption-accepted',
+        'libcrux_dep::m' + (i % 5) + '::fn_' + i, 'demo.dep.m' + (i % 5) + '.fn_' + i + ' (axiom)'));
+      const files = {};
+      for (let i = 0; i < 38; i++) {
+        files['Demo/Specs/F' + i + '.lean'] = Array.from({ length: 7 }, (_, j) => {
+          const k = (i * 7 + j) % 60, name = 's_' + i + '_' + j;
+          const axioms = ['dep.m' + (k % 5) + '.fn_' + k, 'dep.m' + ((k + 1) % 5) + '.fn_' + ((k + 1) % 60)];
+          if (i === 1 && j === 0) return statement(name, axioms, { flags: ['native_decide'] });
+          if (i === 2 && j === 0) return statement(name, axioms, { status: 'failing', reason: 'sorry' });
+          if (i === 3 && j === 0) return statement(name, [...axioms, 'Unrecorded.mystery_axiom']);
+          return statement(name, axioms);
+        });
+      }
+      const root = project({ files, externals, receipt: { flags: ['s_1_0 uses native_decide'] } });
+      const sha = gitify(root, { change: 'Demo/Specs/F4.lean' });
+      const reviews = question === null ? null : Object.fromEntries(Object.keys(files).map((f) => [f, { ownerQuestions: [question, question], briefChanges: [question] }]));
+      return { root, sha, notes: reviews && writeNotes(root, { reviews }) };
+    };
+
+    it('keeps 266 statements within the limit and shows every part that must not be cut', (t) => {
+      const { root, sha } = bigTrust();
+      const run = cli('trust', '--project-root', root, '--commit', sha);
+      assert.equal(run.status, 0, run.stderr);
+      const md = run.stdout;
+      assert.ok(Buffer.byteLength(md) <= LIMIT, String(Buffer.byteLength(md)));
+      t.diagnostic('266 statements: compact ' + Buffer.byteLength(md) + ' bytes');
+      assert.match(md, /Not built: `s_2_0`\./, 'an unbuilt statement');
+      assert.match(md, /\| `rec-0` \| [^\n]* \| open \|/, 'an open record');
+      assert.match(md, /\| `rec-1` \| [^\n]* \| blocked \|/, 'a blocked record');
+      assert.match(md, /\| `rec-2` \| [^\n]* \| retired, still in an axiom list: UNRESOLVED \|/, 'a retired record that is still reached');
+      assert.match(md, /### Axioms no record names\n\n`Unrecorded\.mystery_axiom`\./, 'an unnamed axiom');
+      assert.match(md, /\| s_1_0 \| Demo\/Specs\/F1\.lean \| native_decide \|/, 'a flagged statement');
+      assert.match(md, /Flags the build check raised: s_1_0 uses native_decide\./);
+      assert.match(md.split('\n').find((line) => line.startsWith('| Demo/Specs/F4.lean')), /CHANGED SINCE REVIEW/);
+      assert.equal(md.split('\n').filter((line) => /^\| Demo\/Specs\/F\d+\.lean \| \d+ \|/.test(line)).length, 38 * 2, 'a row per spec file in the review table and in the per spec file table');
+      assert.ok(md.includes('NOT STATED'));
+      for (let i = 3; i < 60; i++) assert.ok(md.includes('`rec-' + i + '`'), 'accepted records are listed by id');
+      assert.doesNotMatch(md, /### Per statement/);
+      const full = cli('trust', '--project-root', root, '--commit', sha, '--full');
+      assert.equal(full.status, 0, full.stderr);
+      for (let i = 0; i < 38; i++) for (let j = 0; j < 7; j++) assert.ok(full.stdout.includes('| s_' + i + '_' + j + ' |'), 's_' + i + '_' + j);
+      t.diagnostic('266 statements: complete ' + Buffer.byteLength(full.stdout) + ' bytes');
+      assert.ok(Buffer.byteLength(full.stdout) > Buffer.byteLength(md));
+      const json = JSON.parse(cli('trust', '--project-root', root, '--commit', sha, '--format', 'json').stdout);
+      assert.equal(json.statements.length, 266, 'the record keeps every statement');
+      assert.equal(json.markdown, md);
+    });
+
+    it('writes the complete text to a new file with --full-out, never over a file, and nothing else', () => {
+      const { root, sha } = bigTrust();
+      const before = snapshot(root);
+      const target = path.join(outDir(), 'trust.md');
+      const run = cli('trust', '--project-root', root, '--commit', sha, '--full-out', target);
+      assert.equal(run.status, 0, run.stderr);
+      assert.ok(Buffer.byteLength(run.stdout) <= LIMIT);
+      assert.deepEqual(snapshot(root), before, 'the project is untouched');
+      const written = fs.readFileSync(target, 'utf8');
+      assert.equal(written, cli('trust', '--project-root', root, '--commit', sha, '--full').stdout);
+      const again = cli('trust', '--project-root', root, '--commit', sha, '--full-out', target);
+      assert.equal(again.status, 7);
+      assert.equal(JSON.parse(again.stdout).code, 'bundle-usage');
+      assert.equal(fs.readFileSync(target, 'utf8'), written, 'the file is as it was');
+      assert.equal(cli('trust', '--project-root', root, '--commit', sha, '--full', '--full').status, 7);
+      assert.equal(cli('trust', '--project-root', root, '--commit', sha, '--full', 'x').status, 7);
+    });
+
+    it('shortens the caller\'s long questions, says how many, and keeps the markers', () => {
+      const { root, sha, notes } = bigTrust({ question: 'Should the cumulative limit overflow panic? ' + 'é字🙂 '.repeat(120) });
+      const run = cli('trust', '--project-root', root, '--commit', sha, '--notes', notes);
+      assert.equal(run.status, 0, run.stderr);
+      assert.ok(Buffer.byteLength(run.stdout) <= LIMIT, String(Buffer.byteLength(run.stdout)));
+      assert.match(run.stdout, /\d+ items in this text are shortened or not listed; the complete text holds them\./);
+      assert.match(run.stdout, /CHANGED SINCE REVIEW/);
+      assert.match(run.stdout, /\| `rec-0` \|/);
+      assert.equal(Buffer.from(run.stdout, 'utf8').toString('utf8'), run.stdout);
+      assert.ok(!run.stdout.includes(BAD));
+      const full = cli('trust', '--project-root', root, '--commit', sha, '--notes', notes, '--full');
+      assert.ok(full.stdout.includes('é字🙂 '.repeat(120).trim()), 'the complete text keeps the whole question');
+    });
+
+    it('fails when the parts that must not be cut are over the limit, and with --full-out prints a notice with the counts', () => {
+      const unnamed = Array.from({ length: 3000 }, (_, i) => 'Unrecorded.axiom_' + i);
+      const files = { 'Demo/Specs/Hmac.lean': [statement('big_spec', unnamed), statement('bad_spec', ['x.y'], { status: 'failing', reason: 'sorry' })] };
+      const root = project({ files, externals: [record('free-one', 'external', 'open', 'core::free', 'demo.core.free')] });
+      const refused = cli('trust', '--project-root', root, '--commit', COMMIT);
+      assert.equal(refused.status, 7);
+      assert.equal(JSON.parse(refused.stdout).code, 'bundle-too-large');
+      const target = path.join(outDir(), 'trust.md');
+      const notice = cli('trust', '--project-root', root, '--commit', COMMIT, '--full-out', target);
+      assert.equal(notice.status, 0, notice.stderr);
+      assert.match(notice.stdout, /INCOMPLETE: do not paste this text/);
+      assert.match(notice.stdout, /Not shown: 1 open, blocked or reached retired records; 3000 axioms no record names; 1 statements not built; 0 flagged statements; 0 flags the build check raised; 0 ambiguous axioms; 0 spec files changed since their review; 1 spec file rows whose qualifications are NOT STATED\./);
+      const json = cli('trust', '--project-root', root, '--commit', COMMIT, '--format', 'json');
+      assert.equal(json.status, 0, 'a JSON record is not bounded, so it is not refused');
+      assert.ok(JSON.parse(json.stdout).markdown.includes('`Unrecorded.axiom_2999`'));
+      assert.ok(Buffer.byteLength(notice.stdout) < 2000);
+      assert.ok(fs.readFileSync(target, 'utf8').includes('`Unrecorded.axiom_2999`'));
+    });
+
+    it('keeps the notice for 200 blocked records with long ids within the limit', (t) => {
+      const externals = ruled(200).map((r, i) => ({ ...r, id: 'blk-' + String(i).padStart(3, '0') + '-' + 'x'.repeat(250), status: 'blocked', decision: { by: 'owner', at: '2026-11-18', evidence: 'ruling' } }));
+      const root = project({ externals });
+      const refused = cli('rulings', '--project-root', root);
+      assert.equal(refused.status, 7);
+      assert.equal(JSON.parse(refused.stdout).code, 'bundle-too-large');
+      const target = path.join(outDir(), 'blocked.md');
+      const notice = cli('rulings', '--project-root', root, '--full-out', target);
+      assert.equal(notice.status, 0, notice.stderr);
+      t.diagnostic('200 blocked records with long ids: notice ' + Buffer.byteLength(notice.stdout) + ' bytes');
+      assert.ok(Buffer.byteLength(notice.stdout) <= LIMIT);
+      assert.match(notice.stdout, /0 claims are open \(0 of them with the claims that rest on them NOT STATED\) and 200 records are blocked\./);
+      assert.ok(fs.readFileSync(target, 'utf8').includes('blk-199-'));
+    });
+
+    it('keeps the notice within the limit when the build check label is huge, and clips the label', (t) => {
+      const label = 'é字🙂'.repeat(10000);
+      const root = project({ receipt: { accepted: false, label } });
+      const refused = cli('trust', '--project-root', root, '--commit', COMMIT);
+      assert.equal(refused.status, 7);
+      assert.equal(JSON.parse(refused.stdout).code, 'bundle-too-large');
+      const target = path.join(outDir(), 'label.md');
+      const notice = cli('trust', '--project-root', root, '--commit', COMMIT, '--full-out', target);
+      assert.equal(notice.status, 0, notice.stderr);
+      t.diagnostic('huge build check label: notice ' + Buffer.byteLength(notice.stdout) + ' bytes');
+      assert.ok(Buffer.byteLength(notice.stdout) <= LIMIT);
+      assert.ok(Buffer.byteLength(notice.stdout) < 2000);
+      assert.match(notice.stdout, /Build check: [é字🙂]+…\./u);
+      assert.equal(Buffer.from(notice.stdout, 'utf8').toString('utf8'), notice.stdout);
+      assert.ok(fs.readFileSync(target, 'utf8').includes(label));
+    });
+
+    it('counts an omitted review row that is not a pass and has NOT STATED lists', () => {
+      const files = { 'Demo/Specs/Hmac.lean': [statement('big_spec', Array.from({ length: 3000 }, (_, i) => 'Unrecorded.axiom_' + i))] };
+      const root = project({ files, externals: [], verdict: 'changes' });
+      const notice = cli('trust', '--project-root', root, '--commit', COMMIT, '--full-out', path.join(outDir(), 'changes.md'));
+      assert.equal(notice.status, 0, notice.stderr);
+      assert.match(notice.stdout, /3000 axioms no record names;[^\n]*; 1 spec file rows whose qualifications are NOT STATED\./);
     });
   });
 });
