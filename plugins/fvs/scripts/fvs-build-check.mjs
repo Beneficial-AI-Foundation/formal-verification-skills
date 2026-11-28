@@ -4,6 +4,8 @@
 //
 //   node fvs-build-check.mjs --project-root R --commit SHA [--spec-base SHA] [--allow-axioms FILE]
 //        [--packages DIR] [--receipt-dir DIR] [--workdir DIR] [--keep] [--timeout SECONDS]
+//   node fvs-build-check.mjs --project-root R --commit SHA --spec-only
+//        [--packages DIR] [--workdir DIR] [--keep] [--timeout SECONDS]
 //
 // The copy holds exactly the tracked files of the commit, never the author's working
 // tree, and the project's own .lake/build is never copied, so every project module is
@@ -13,7 +15,7 @@
 // package) stops the check before any build starts.
 //
 // Before any build, two guards run on the commit's files. The spec guard compares the commit with the
-// merged spec (the spec merge commit the run state records, or --spec-base; they must agree): every
+// merged spec (the commit given with --spec-base, else the spec merge commit the run state records): every
 // recalled statement must be the same text, the lakefile, the manifest, Specs/Defs, Trusted and
 // every extraction folder (any folder named Extraction..., and each publish folder or published file
 // the run state records for a multi-crate extraction) must be unchanged apart from comments,
@@ -58,6 +60,32 @@
 // list, an axiom whose type is a proposition must be a hand-written Trusted axiom. The receipt records the
 // file's sha256 as allowAxioms. Without the flag no statement is held to a list.
 //
+// The clean copy is made in --workdir, else in $FVS_WORKDIR, else in the system temporary folder. The folder is
+// made when it is missing, and must not be inside the checkout, a packages folder (the one given and the
+// project's own, wherever a link leads) or the receipt folder, in every mode. The
+// one-build-at-a-time lock stays in the system temporary folder whatever the work folder is. The packages are
+// copied, never linked (Lake writes below them), for the commit and for the spec base alike: the folders above the
+// destination must be real folders before anything is made there, and a link in a copy must not lead out of it.
+// Wherever a full copy can happen (everywhere but where a file clone was shown to work, which only Linux can
+// show, and again before a full copy that follows a clone that failed), the free space of the work folder must
+// cover the full copies (one, or two with a spec base) and 2 GiB more, or the check stops before it copies
+// anything and says which folder to change.
+//
+// A spec base other than the spec merge commit the run state records (any --spec-base, when it records none) is
+// for a preliminary look. The receipt it makes is never read as an acceptance by the engine, which holds a receipt
+// to the recorded merge, and the check will not replace an accepting receipt of the commit with one: give it
+// another --receipt-dir.
+//
+// With --spec-only the script judges one spec-stage commit on its own: it writes no receipt and no build log, takes no
+// --spec-base, prints one JSON object (not shaped like a receipt) and exits 0 only when the commit passes. The clean
+// copy is built without --wfail and must exit 0. Standard output and standard error are read together, and every
+// warning or error line fails the check, localized or not, except Lean's `declaration uses 'sorry'` at the name of a
+// theorem that a `recall` in a Specs file restates, by the full name Lean resolves the recall to, and whose statement
+// (up to its first `:=`, and none that has a `let` or `have` before it) holds no `sorry`. A `sorry` anywhere else
+// (in a `def`, an instance, a statement, Specs/Defs, Trusted, Extraction or a lakefile), `admit`, `native_decide`,
+// `bv_decide` and `warn.sorry` fail it, and so does a Specs, Trusted or proof file that Lake does not build from that
+// very file.
+//
 // The build is `lake build --wfail`: every warning, so every `sorry`, fails it. Each
 // spec file restates its statements with `recall` and pins what they rest on with
 // `#guard_msgs ... in #print axioms NAME`; the build enforces those guards, and this
@@ -65,8 +93,8 @@
 //
 // A verdict, accepted or not, is written as a receipt bound to the commit and its tree. Accepted
 // means the statements were compared with a merged spec; a build with no spec base is labelled
-// "built, integrity not checked" and is not an acceptance. A check that holds the lock replaces any
-// earlier receipt for the commit at once with a non-accepting one, and a refusal or a crash after that
+// "built, integrity not checked" and is not an acceptance. A check that holds the lock and has made its work folder
+// replaces any earlier receipt for the commit at once with a non-accepting one, and a refusal or a crash after that
 // leaves a non-accepting receipt, so an old acceptance never stands in for a check that did not
 // finish. A caller refused the lock changes nothing. The receipt lists the externals records the
 // acceptance relied on, each with a digest, so a later change to one of them shows.
@@ -124,8 +152,11 @@ const CHARACTER = /'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[^xu\n])|[^\\'\n])'/
 // what follows on its last line stay where they were; Lean reads layout from columns. String
 // and character literals are blanked too. With `keepStrings` each literal is replaced by a
 // numbered placeholder instead and returned in `strings`, so a comparison sees an edited string
-// exactly while code inside it never looks like code.
-export function stripLean(text, { keepStrings = false } = {}) {
+// exactly while code inside it never looks like code. With `layout` every comment, docstring, string and
+// character literal becomes blanks of its own width (newlines kept), and a quoted identifier «x» becomes underscores
+// of its own width, so that a line and a column of the text that is left are those of the original source and nothing
+// inside a quoted name is read as syntax; the numbered markers are not used then.
+export function stripLean(text, { keepStrings = false, layout = false } = {}) {
   const docstrings = [];
   const strings = [];
   let code = '';
@@ -166,15 +197,25 @@ export function stripLean(text, { keepStrings = false } = {}) {
   while (i < text.length) {
     if (text.startsWith('/--', i)) {
       const end = blockEnd(i);
-      docstrings.push(text.slice(i + 3, Math.max(i + 3, end - 2)));
-      code += `/--#${docstrings.length - 1}-/${newlines(text.slice(i, end))}`;
+      if (layout) code += text.slice(i, end).replace(/[^\n]/g, ' ');
+      else {
+        docstrings.push(text.slice(i + 3, Math.max(i + 3, end - 2)));
+        code += `/--#${docstrings.length - 1}-/${newlines(text.slice(i, end))}`;
+      }
       i = end;
     } else if (text.startsWith('/-', i)) {
       const end = blockEnd(i);
       code += text.slice(i, end).replace(/[^\n]/g, ' ');
       i = end;
     } else if (text.startsWith('--', i)) {
+      const from = i;
       while (i < text.length && text[i] !== '\n') i += 1;
+      if (layout) code += ' '.repeat(i - from);
+    } else if (layout && text[i] === '«' && text.indexOf('»', i) > i && !text.slice(i, text.indexOf('»', i)).includes('\n')) {
+      // A quoted identifier is a name, whatever it holds: its width is kept and its characters are not syntax.
+      const end = text.indexOf('»', i) + 1;
+      code += '_'.repeat(end - i);
+      i = end;
     } else {
       const end = literalEnd(i);
       if (end < 0) {
@@ -182,7 +223,8 @@ export function stripLean(text, { keepStrings = false } = {}) {
         i += 1;
       } else {
         const literal = text.slice(i, end);
-        if (keepStrings) {
+        if (layout) code += literal.replace(/[^\n]/g, ' ');
+        else if (keepStrings) {
           strings.push(literal);
           code += `\u0000${strings.length - 1}\u0000`;
         } else code += literal[0] === "'" ? "'?'" : `""${newlines(literal)}`;
@@ -399,19 +441,261 @@ function checkPackages({ packages, source, cleanRoot, leanRoot }) {
   return revisions;
 }
 
-// A cloned copy shares disk blocks with the original and cannot change it; where the filesystem
-// cannot clone, a full copy is as safe and only slower.
-function copyPackages(source, destination) {
+// A cloned copy shares disk blocks with the original and cannot change it; where the filesystem cannot clone, a
+// full copy is as safe and only slower, and it needs the room (see ensureWorkdirSpace). Both copies of a check, the
+// commit's and the spec base's, come through here. The destination and the folders above it must be real folders
+// before anything is made or removed (refuseUnsafeDestination), the room is checked wherever a full copy can
+// happen (before the copy when blocks cannot be shared, and again before the full copy that follows a clone that
+// failed), and the copy must hold no link that leads out of it.
+export function copyPackages(source, destination, { within, work, copies, shares = canShareBlocks, measure = treeBytes, statfs = fs.statfsSync, run = spawnSync, platform = process.platform }) {
+  refuseUnsafeDestination(within, destination);
+  const room = () => ensureWorkdirSpace({ source, work, copies, shares: () => false, measure, statfs });
+  const clones = shares(source, work);
+  if (!clones) room();
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   const real = fs.realpathSync(source);
-  const attempts = process.platform === 'darwin' ? [['-cRp', 'clone'], ['-Rp', 'full']] : [['-a', 'full']];
-  if (process.platform === 'linux') attempts.unshift(['-a', 'clone', '--reflink=always']);
+  const attempts = platform === 'darwin' ? [['-cRp', 'clone'], ['-Rp', 'full']] : [['-a', 'full']];
+  if (platform === 'linux') attempts.unshift(['-a', 'clone', '--reflink=always']);
+  let failure = '';
   for (const [flags, mode, extra] of attempts) {
+    // What an earlier attempt left is removed first, so that a clone that failed half way cannot make the room look short.
     fs.rmSync(destination, { recursive: true, force: true });
-    const args = [flags, ...(extra ? [extra] : []), real, destination];
-    if (spawnSync('cp', args, { stdio: 'ignore' }).status === 0) return mode;
+    if (mode === 'full' && clones) room();
+    const result = run('cp', [flags, ...(extra ? [extra] : []), real, destination], { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
+    if (result.status === 0) { refuseEscapingLinks(destination); return mode; }
+    failure = result.stderr ?? '';
   }
+  if (/no space left/i.test(failure)) return refuse('workdir-full', `the work folder ran out of space while the prebuilt packages in ${source} were copied; point --workdir (or FVS_WORKDIR) at a folder on a larger volume`);
   return refuse('packages-not-copied', `the prebuilt packages in ${source} could not be copied`);
+}
+
+const GIB = 1024 ** 3;
+// Room kept free in the work folder on top of the copies of the packages.
+export const WORKDIR_RESERVE_BYTES = 2 * GIB;
+export const workdirSpaceNeeded = ({ packageBytes, copies }) => copies * packageBytes + WORKDIR_RESERVE_BYTES;
+
+// The bytes a full copy of a folder takes: the larger of the size and the space the file holds, summed
+// over everything below it (a link counts as itself and is not followed).
+function treeBytes(dir) {
+  let total = 0;
+  const walk = (directory) => {
+    for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, item.name);
+      const stat = fs.lstatSync(full);
+      total += Math.max(stat.size, (stat.blocks ?? 0) * 512);
+      if (item.isDirectory()) walk(full);
+    }
+  };
+  walk(dir);
+  return total;
+}
+
+// The first regular file with something in it below a folder, or null.
+function firstFile(dir) {
+  for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, item.name);
+    if (item.isFile() && fs.statSync(full).size > 0) return full;
+    if (item.isDirectory()) { const found = firstFile(full); if (found !== null) return found; }
+  }
+  return null;
+}
+
+// Whether the copy of the packages can share disk blocks with them, so that it takes next to no room. That is
+// known only where a clone can be tried: on Linux one real file of the packages is cloned into the work folder
+// (the reflink ioctl fails where it is not supported). On macOS it cannot be tried: `cp -c` quietly makes a full
+// copy for a file it cannot clone, and Node does not clone there, so a clone is never taken as confirmed and the
+// room for full copies is required (the price is that a Mac needs the room even where APFS would have cloned).
+export function canShareBlocks(source, work, platform = process.platform) {
+  if (platform !== 'linux') return false;
+  try {
+    const probe = firstFile(source);
+    if (probe === null) return false;
+    const target = path.join(work, 'clone-probe');
+    try { fs.copyFileSync(probe, target, fs.constants.COPYFILE_FICLONE_FORCE); return true; } finally { fs.rmSync(target, { force: true }); }
+  } catch { return false; }
+}
+
+// A size for a message: gibibytes to two places, and the exact bytes, so two sizes that differ never read alike.
+const size = (bytes) => `${(bytes / GIB).toFixed(2)} GiB (${bytes} bytes)`;
+
+// Why the work folder cannot take the copies of the packages, or null. A full copy of the packages is held
+// by the head and, when the statements are compared with a spec base, by the base as well, and both exist at
+// once; the reserve is room for the build output.
+export function workdirSpaceProblem({ workdir, free, packageBytes, copies }) {
+  const needed = workdirSpaceNeeded({ packageBytes, copies });
+  if (free >= needed) return null;
+  return `the work folder ${workdir} has ${size(free)} free, but ${copies === 2 ? 'two full copies' : 'a full copy'} of the prebuilt packages (${size(packageBytes)} each) and ${size(WORKDIR_RESERVE_BYTES)} of room need ${size(needed)}, because the copy cannot be taken to share disk blocks with the packages; point --workdir (or FVS_WORKDIR) at a folder on a larger volume`;
+}
+
+// Before the packages are copied in full: nothing to check when the copy shares blocks; otherwise the free space
+// of the work folder must cover the copies. A filesystem that cannot say how much is free is not refused here:
+// a copy that runs out of room is refused when it happens.
+export function ensureWorkdirSpace({ source, work, copies, shares = canShareBlocks, measure = treeBytes, statfs = fs.statfsSync }) {
+  if (shares(source, work)) return 'shared';
+  let free;
+  try { const stat = statfs(work); free = Number(stat.bavail) * Number(stat.bsize); } catch { return 'unknown'; }
+  if (!Number.isFinite(free)) return 'unknown';
+  const problem = workdirSpaceProblem({ workdir: path.dirname(work), free, packageBytes: measure(source), copies });
+  if (problem !== null) refuse('workdir-too-small', problem);
+  return 'enough';
+}
+
+// Where a path really leads, found one component at a time: a link is followed where it stands, so a ".." after a
+// link goes up from the link's target and not from the link. A component that does not exist is taken as a plain
+// name. Null when links lead round in a circle.
+function physicalPath(target) {
+  const todo = target.split('/').filter((part) => part !== '');
+  let current = path.sep;
+  for (let hops = 0; todo.length > 0;) {
+    const part = todo.shift();
+    if (part === '.') continue;
+    if (part === '..') { current = path.dirname(current); continue; }
+    const next = path.join(current, part);
+    let stat = null;
+    try { stat = fs.lstatSync(next); } catch { /* not there: a plain name */ }
+    if (stat?.isSymbolicLink()) {
+      hops += 1;
+      if (hops > 100) return null;
+      const to = fs.readlinkSync(next);
+      if (path.isAbsolute(to)) current = path.sep;
+      todo.unshift(...to.split('/').filter((piece) => piece !== ''));
+    } else current = next;
+  }
+  return current;
+}
+
+// A link inside the copied packages must stay inside the copy: Lake writes below the packages, and a link that
+// led out could let it write through to the original or elsewhere. A link is judged by where it really leads
+// (see physicalPath), so a link whose target is missing, a chain of links and a link through a ".." are judged too.
+function refuseEscapingLinks(destination) {
+  const root = physicalPath(fs.realpathSync(destination));
+  const walk = (directory) => {
+    for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, item.name);
+      if (item.isSymbolicLink()) {
+        const to = fs.readlinkSync(full);
+        const target = physicalPath(path.isAbsolute(to) ? to : `${directory}/${to}`);
+        if (target === null || (target !== root && !target.startsWith(`${root}${path.sep}`))) refuse('packages-link-escapes', `the copied packages hold a link, ${path.relative(root, full)}, that points out of the copy to ${target ?? to}; no build ran`);
+      } else if (item.isDirectory()) walk(full);
+    }
+  };
+  walk(root);
+}
+
+// The destination of a copy and every folder above it, down from the clean copy `within`, must be real folders or
+// not exist yet: a link among them (a commit can hold one) would lead the making and the removal that come next
+// out of the clean copy. Nothing is made or removed before this passes.
+function refuseUnsafeDestination(within, destination) {
+  const relative = path.relative(within, destination);
+  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) refuse('packages-destination-unsafe', `the packages are to be copied to ${destination}, which is not inside the copy of the commit; nothing was copied`);
+  let current = fs.realpathSync(within);
+  for (const part of relative.split(path.sep)) {
+    current = path.join(current, part);
+    let stat;
+    try { stat = fs.lstatSync(current); } catch { return; }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) refuse('packages-destination-unsafe', `${path.relative(within, current)} in the copy of the commit is ${stat.isSymbolicLink() ? 'a link' : 'not a folder'}, where the prebuilt packages are to be copied; nothing was copied`);
+  }
+}
+
+
+
+// The real path of a path that may not exist yet, found one component at a time (see physicalPath): a link whose target
+// is missing still leads to where its target will be made, so a folder made below it is judged by that place.
+function realWithTail(target) {
+  const real = physicalPath(path.resolve(target));
+  if (real === null) refuse('path-links-circle', `${target} leads through links that go round in a circle`);
+  // The part that exists is written as the filesystem writes it (on a volume that ignores case, a path can be spelled
+  // in several ways); the part that does not exist yet is kept as it was given.
+  const { head, tail } = splitExisting(real);
+  return path.join(head, ...tail);
+}
+
+const identityOf = (target) => { try { const stat = fs.statSync(target, { bigint: true }); return `${stat.dev}:${stat.ino}`; } catch { return null; } };
+const nativeReal = (target) => { try { return fs.realpathSync.native(target); } catch { return target; } };
+
+// A path with no links in it, cut into the deepest folder that exists (as the filesystem spells it) and the names below
+// it that do not exist yet.
+function splitExisting(real) {
+  let head = real;
+  const tail = [];
+  while (identityOf(head) === null && head !== path.dirname(head)) { tail.unshift(path.basename(head)); head = path.dirname(head); }
+  return { head: nativeReal(head), tail };
+}
+
+const swapCase = (name) => [...name].map((letter) => (letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase())).join('');
+
+// Whether the volume of a folder ignores case, found with no write: a plain file inside the folder is looked up with its
+// case swapped, and the volume ignores case when that finds the same file. Only an entry strictly inside the folder is
+// tried (the folder's own name, looked up in its parent, could be a mount point of another volume), and only a plain file
+// (a folder inside it could itself be a mount point). When there is no such entry with a letter in its name, or the folder
+// cannot be read, the answer is yes, the side on which a wrong answer refuses a folder instead of letting one through.
+export function caseInsensitiveAt(directory) {
+  let names = [];
+  try { names = fs.readdirSync(directory); } catch { return true; }
+  for (const name of names) {
+    const swapped = swapCase(name);
+    if (swapped === name) continue;
+    const own = path.join(directory, name);
+    let plain = false;
+    try { plain = fs.lstatSync(own).isFile(); } catch { /* gone since it was listed */ }
+    if (!plain) continue;
+    const first = identityOf(own);
+    if (first === null) continue;
+    return identityOf(path.join(directory, swapped)) === first;
+  }
+  return true;
+}
+
+// Whether the real path `candidate` is `folder` or below it, however the two are spelled. A folder that exists is known
+// by what it is (device and file number), which any ancestor of the candidate shares when the candidate is inside it. A
+// folder that does not exist yet is the same place as a candidate when both stand below the same existing folder with the
+// same names (names are compared without case where that folder's volume ignores case).
+export function insideFolder(candidate, folder, { insensitive = caseInsensitiveAt } = {}) {
+  const [c, f] = [splitExisting(candidate), splitExisting(folder)];
+  if (f.tail.length === 0) {
+    const wanted = identityOf(f.head);
+    for (let up = c.head; wanted !== null; up = path.dirname(up)) {
+      if (identityOf(up) === wanted) return true;
+      if (up === path.dirname(up)) break;
+    }
+  } else if (identityOf(c.head) !== null && identityOf(c.head) === identityOf(f.head)) {
+    // Names that are canonically equivalent (é as one character or as e and a combining accent) are one name on a volume that
+    // does not tell them apart, so they are compared in one form; and without case where the volume ignores it.
+    const fold = insensitive(c.head) ? (name) => name.normalize('NFC').toLowerCase() : (name) => name.normalize('NFC');
+    const [ct, ft] = [c.tail.map(fold), f.tail.map(fold)];
+    if (ft.every((name, index) => ct[index] === name)) return true;
+  }
+  return candidate === folder || candidate.startsWith(`${folder}${path.sep}`);
+}
+
+// The folders that can hold the prebuilt packages: the one given, and the project's own, at the project root or
+// one folder below it (where the Lean project may sit), each at the place it really is, so that a packages folder
+// that is a link to another volume is covered too.
+function packageFolders(root, packages) {
+  const found = [...(packages ? [path.resolve(packages)] : []), path.join(root, '.lake', 'packages')];
+  try {
+    for (const item of fs.readdirSync(root, { withFileTypes: true })) if (item.isDirectory() && !item.name.startsWith('.')) found.push(path.join(root, item.name, '.lake', 'packages'));
+  } catch { /* the folder cannot be listed: only the first two are covered */ }
+  return found.map(realWithTail);
+}
+
+// The folder for one check's clean copy: --workdir, else FVS_WORKDIR, else the system temporary folder. It is
+// made when it is missing. In every mode, the spec-only check included, it must not be inside the checkout, a
+// packages folder or the receipt folder (a copy of the packages into a folder below them would copy a folder into
+// itself, and a scratch folder below the receipts would leave clutter among them). Nothing is written until
+// these checks pass.
+function makeWorkdir({ workdir, apart, full }) {
+  const parent = path.resolve(workdir || process.env.FVS_WORKDIR || os.tmpdir());
+  const real = realWithTail(parent);
+  for (const [what, folder] of apart) {
+    if (folder && insideFolder(real, folder)) refuse('workdir-not-apart', `the work folder ${parent} is inside ${what} (${folder}); build in a folder apart from the checkout, the packages and the receipts: use --workdir or FVS_WORKDIR`);
+  }
+  try {
+    fs.mkdirSync(parent, { recursive: true });
+    return fs.mkdtempSync(path.join(parent, `fvs-build-check-${full.slice(0, 12)}-`));
+  } catch (error) {
+    return refuse('workdir-unusable', `cannot make a build folder in ${parent} (${error.message}); point --workdir or FVS_WORKDIR at a folder that can be written`);
+  }
 }
 
 // A path package that lives in the repository is built from the commit's own files, and the Lean-level
@@ -468,14 +752,76 @@ function declaredTargets(leanRoot) {
   return names;
 }
 
-// A target is the project's own if it is one of its modules or declared targets. Anything else
-// would come from a dependency, and a dependency is never rebuilt here.
-function dependencyTargets(targets, files, declared) {
+// A target is the project's own if it is a declared target or a module the project builds (`owns`). Anything else would
+// come from a dependency, and a dependency is never rebuilt here.
+function dependencyTargets(targets, declared, owns) {
   return targets.filter((target) => {
     const base = target.replace(/^\+/, '').split(':')[0];
-    const rel = `${base.replaceAll('.', '/')}.lean`;
-    return !(declared.has(base) || files.some((file) => file === rel || file.endsWith(`/${rel}`)));
+    return !(declared.has(base) || owns(base));
   });
+}
+
+// The modules the libraries of a lakefile.toml build: those that a glob (or the roots, or the name) of a library matches
+// below the source folder of that library, and the modules these import from a source folder of the project. A file that
+// stands in a source folder but that no library reaches is not among them. Null when the project has no lakefile.toml with
+// a library (a lakefile.lean is not read): ownership is then asked of Lake itself (ownership below).
+export function builtModules(leanRoot, files) {
+  const toml = path.join(leanRoot, 'lakefile.toml');
+  if (!fs.existsSync(toml) || fs.existsSync(path.join(leanRoot, 'lakefile.lean'))) return null;
+  const lake = readLakefileToml(fs.readFileSync(toml, 'utf8'));
+  if (lake.libs.length === 0) return null;
+  const libs = lake.libs.map((lib) => {
+    const dir = path.posix.normalize(path.posix.join(lake.srcDir, lib.srcDir ?? '.'));
+    return { folder: dir === '.' ? '' : `${dir}/`, globs: (lib.globs ?? lib.roots ?? (lib.name ? [lib.name] : [])).map(globOf) };
+  });
+  const folders = [...new Set(libs.map((lib) => lib.folder))];
+  const owned = new Set();
+  const queue = [];
+  for (const lib of libs) {
+    for (const rel of files) {
+      if (!rel.startsWith(lib.folder) || !rel.endsWith('.lean')) continue;
+      const module = rel.slice(lib.folder.length, -'.lean'.length).replaceAll('/', '.');
+      if (lib.globs.some((glob) => glob.matches(module))) queue.push({ rel, module });
+    }
+  }
+  while (queue.length > 0) {
+    const { rel, module } = queue.pop();
+    if (owned.has(module)) continue;
+    owned.add(module);
+    let text;
+    try { text = fs.readFileSync(path.join(leanRoot, rel), 'utf8'); } catch { continue; }
+    for (const match of stripLean(text).code.matchAll(IMPORT)) {
+      const imported = match[1].replaceAll(/[«»]/g, '');
+      for (const dir of folders) {
+        const found = `${dir}${imported.replaceAll('.', '/')}.lean`;
+        if (files.includes(found)) queue.push({ rel: found, module: imported });
+      }
+    }
+  }
+  return owned;
+}
+
+// Whether a module is the project's own, as a function of its name. With the libraries of a lakefile.toml it is a module
+// they build (builtModules). Otherwise a file at the path of the module proves nothing, and Lake is asked where it builds
+// the module from (lake query): the project's own when that source is a Lean file inside the Lean project and outside
+// .lake, where the dependencies are. A module Lake cannot place, or one whose source is elsewhere, is not the project's own.
+export function ownership({ leanRoot, files, sourceOf }) {
+  const built = builtModules(leanRoot, files);
+  if (built) return (module) => built.has(module);
+  const real = (target) => { try { return fs.realpathSync(target); } catch { return null; } };
+  const home = real(leanRoot);
+  const asked = new Map();
+  return (module) => {
+    if (!asked.has(module)) {
+      const source = home === null ? null : sourceOf(module);
+      const at = typeof source === 'string' ? real(source) : null;
+      const below = at === null ? null : path.relative(home, at);
+      const parts = below === null ? [] : below.split(path.sep);
+      const regular = at !== null && (() => { try { return fs.statSync(at).isFile(); } catch { return false; } })();
+      asked.set(module, below !== null && below !== '' && !path.isAbsolute(below) && parts[0] !== '..' && !parts.includes('.lake') && below.endsWith('.lean') && regular);
+    }
+    return asked.get(module);
+  };
 }
 
 // `stdoutFile`, when given, takes the standard output apart from the log.
@@ -489,7 +835,7 @@ function runLake(args, { cwd, env, log, timeoutSeconds, stdoutFile }) {
     // killed once the run returns: no Lean worker may outlive the check and overlap the next build.
     const run = spawnSync(argv[0], argv.slice(1), { cwd, env, stdio: ['ignore', main, out], timeout: timeoutSeconds * 1000, detached: true });
     if (run.pid) { try { process.kill(-run.pid, 'SIGKILL'); } catch { /* the group is already gone */ } }
-    return { argv, status: run.status ?? (run.error ? 124 : 1) };
+    return { argv, status: run.status ?? (run.error ? 124 : 1), signal: run.signal ?? null, timedOut: run.error?.code === 'ETIMEDOUT' };
   } finally { fs.closeSync(out); if (main !== out) fs.closeSync(main); }
 }
 
@@ -877,13 +1223,13 @@ function builtFiles(head) {
 
 // A spec, proof or extraction file whose module no lean_lib glob of a default target reaches is never
 // built by a bare `lake build`, though the build passes. Modules that a built module imports are built too.
-function globProblems(head, changed, layout) {
+function globProblems(head, changed, layout, specOnly = false) {
   const built = builtFiles(head);
   if (built === null) return [];
   const { direct, sources, leanFilesHere, moduleOf, covered } = built;
   const problems = [];
   for (const rel of leanFilesHere.sort()) {
-    if (covered.has(rel) || !(changed.has(rel) || isProofPath(rel) || isExtraction(rel, layout) || hasStatements(head.get(rel).text()))) continue;
+    if (covered.has(rel) || !(changed.has(rel) || isProofPath(rel) || isExtraction(rel, layout) || hasStatements(head.get(rel).text()) || (specOnly && specStagePath(rel)))) continue;
     const module = sources.map((folder) => moduleOf(rel, folder)).find((name) => name !== null) ?? rel;
     const reach = direct.length === 0 ? 'no lean_lib is a default target (defaultTargets), so a bare lake build builds nothing'
       : `the globs of the default targets are ${direct.map((lib) => `${lib.name}: ${lib.globs.map((glob) => glob.source).join(', ')}`).join('; ')}`;
@@ -919,8 +1265,9 @@ function uncheckedDeclarations(head) {
 // What the head tree may differ in from the merged spec tree, and whether every spec and proof file is
 // built. `base` is null when there is no merged spec to compare with; the glob check still runs.
 // `externals` returns the records of the run state (or null), and is read only when a new Trusted
-// file needs them.
-export function checkIntegrity({ base: baseTree, head: headTree, externals = () => null, layout = {} }) {
+// file needs them. With `specOnly`, every Specs and Trusted file is held to the glob and built-by-Lake checks
+// as well, whether or not it holds a recall (the spec stage has no proofs to make those files matter otherwise).
+export function checkIntegrity({ base: baseTree, head: headTree, externals = () => null, layout = {}, specOnly = false }) {
   // A folder with a lakefile of its own is left out as another project, unless the build reaches into it:
   // Lake does not skip a folder for holding a lakefile, so a file there that a glob or an import of this
   // project reaches is compiled with it and is judged like any other. When the lakefile cannot be read
@@ -962,7 +1309,7 @@ export function checkIntegrity({ base: baseTree, head: headTree, externals = () 
       if (lean) forbiddenAdded(rel, was.text(), now.text(), problems);
     }
   }
-  problems.push(...globProblems(head, changed, layout), ...uncheckedDeclarations(head));
+  problems.push(...globProblems(head, changed, layout, specOnly), ...uncheckedDeclarations(head));
   // Every spec, proof and extraction file is one Lake must have compiled from that very file, whatever the
   // lakefile says and whether or not it holds a recall. Which module a file has is Lake's to say (the
   // build asks it); the names listed here are only the ones the file could have, its path below a library's
@@ -981,7 +1328,7 @@ export function checkIntegrity({ base: baseTree, head: headTree, externals = () 
     for (const name of moduleCandidates(rel)) claimed.set(name, (claimed.get(name) ?? 0) + 1);
   }
   const required = [...head.keys()].filter((rel) => rel.endsWith('.lean') && !LAKE_FILES.test(rel)
-    && (isProofPath(rel) || isExtraction(rel, layout) || hasStatements(head.get(rel).text()))).sort().map((rel) => {
+    && (isProofPath(rel) || isExtraction(rel, layout) || hasStatements(head.get(rel).text()) || (specOnly && specStagePath(rel)))).sort().map((rel) => {
     const modules = moduleCandidates(rel);
     return { rel, modules, shared: modules.some((name) => claimed.get(name) > 1) };
   });
@@ -1504,11 +1851,21 @@ export function stitchPlan(state, { root }) {
 }
 
 // The merge commit of the last merged spec pull request the run state records, or null.
-export const recordedSpecMerge = (specs) => (specs?.prs ?? []).filter((pr) => pr?.kind === 'spec' && pr.merged === true && typeof pr.mergeCommit === 'string').at(-1)?.mergeCommit ?? null;
+// A merge counts only when the record says literally `merged: true` and gives a full commit hash. The engine reads
+// the recorded merge through these functions too, in every place it does, so that the check and the engine hold a
+// receipt to the same commit.
+// The latest landing is chosen first and its hash is checked after: a later landing with a malformed hash leaves
+// no recorded merge at all (it does not bring back an older one).
+export const landedSpecPr = (specs) => {
+  const latest = (specs?.prs ?? []).filter((pr) => pr?.kind === 'spec' && pr.merged === true).at(-1);
+  return latest !== undefined && typeof latest.mergeCommit === 'string' && /^[0-9a-f]{40}$/.test(latest.mergeCommit) ? latest : null;
+};
+export const recordedSpecMerge = (specs) => landedSpecPr(specs)?.mergeCommit ?? null;
 
-// The commit whose spec the proofs must keep: the recorded spec merge, and `--spec-base` only when it
-// is the same commit. A caller cannot pick a base that suits it, and the base must be in the history
-// of the commit that is checked.
+// The commit the statements are held to: the commit given with --spec-base, else the spec merge commit the run
+// state records; it must be in the history of the commit that is checked. Another commit than the recorded merge
+// serves a preliminary look: the engine counts a receipt only when its spec base is the recorded merge, so such
+// a receipt is never an acceptance there. `recorded` is the recorded merge, or null.
 function resolveSpecBase({ top, root, full, specBase }) {
   const resolve = (value, label) => {
     const found = git(top, ['rev-parse', '--verify', '--quiet', `${value}^{commit}`]);
@@ -1518,15 +1875,450 @@ function resolveSpecBase({ top, root, full, specBase }) {
   const recorded = recordedSpecMerge(readRunRecord(root, 'specs.json'));
   const recordedFull = recorded === null ? null : resolve(recorded, 'the recorded spec merge commit');
   const given = specBase === undefined ? null : resolve(specBase, '--spec-base');
-  if (given !== null && recordedFull !== null && given !== recordedFull) {
-    refuse('spec-base-mismatch', `--spec-base ${given.slice(0, 12)} is not the spec merge commit the run state records (${recordedFull.slice(0, 12)}); the statements are held to the merged spec only`);
-  }
-  const chosen = recordedFull ?? given;
+  const chosen = given ?? recordedFull;
   if (chosen !== null && git(top, ['merge-base', '--is-ancestor', chosen, full]) === null) {
-    refuse('spec-base-not-ancestor', `the spec merge commit ${chosen.slice(0, 12)} is not in the history of ${full.slice(0, 12)}; merge or rebase the proof branch onto the merged spec, then run the build check again`);
+    refuse('spec-base-not-ancestor', `the spec base ${chosen.slice(0, 12)} is not in the history of ${full.slice(0, 12)}; merge or rebase the proof branch onto it, then run the build check again`);
   }
-  return chosen;
+  return { chosen, recorded: recordedFull, given };
 }
+
+// What the receipt already held for a commit is: 'absent' (lstat says ENOENT, and only that), 'accepting', 'other'
+// (a receipt that says accepted: false), or 'unreadable' (anything else that is there: a link, a file that cannot be
+// read or parsed, JSON with no boolean accepted; a check that replaced it could be replacing an acceptance).
+const receiptState = (receipts, full) => {
+  const file = path.join(receipts, `${full}.json`);
+  try { fs.lstatSync(file); } catch (error) { return error?.code === 'ENOENT' ? 'absent' : 'unreadable'; }
+  // Something is there. A link (dangling or not), a folder or anything else that is not a plain file, a file that cannot
+  // be read, text that is not JSON, and JSON that does not say whether it accepted are all unreadable.
+  try {
+    if (!fs.lstatSync(file).isFile()) return 'unreadable';
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (typeof parsed?.accepted !== 'boolean') return 'unreadable';
+    return parsed.accepted ? 'accepting' : 'other';
+  } catch { return 'unreadable'; }
+};
+
+// ---- the spec-stage check ------------------------------------------------------------------
+//
+// `--spec-only` judges one commit on its own, before any proof exists: no receipt, no log in a receipt folder,
+// no spec base. The statements may be proved by `sorry` for now, in the shape the spec stage uses: a theorem in a
+// proof file whose statement a spec file restates with `recall`. So the check lets exactly that one Lean
+// diagnostic through, `declaration uses 'sorry'` at the name of such a theorem, and fails on every other
+// warning or error line, in the localized form (`warning: File.lean:3:4: ...`) or not. The text of the commit
+// is read as well, independently of what Lean said: a `sorry` in a statement, in a `def`, an instance or any
+// declaration that no recall restates, or anywhere in a frozen file, fails, and so do `admit`, `native_decide`,
+// `bv_decide` and `warn.sorry`.
+
+// Lean's message names the sorry with backticks (older versions used straight quotes). Each spelling is exact:
+// the two are never mixed.
+const SORRY_WARNING = /^declaration uses (?:`sorry`|'sorry')$/;
+const SPEC_FORBIDDEN = [...FORBIDDEN, ['sorryAx', /\bsorryAx\b/g]];
+// A line that starts a command ends the declaration above it. Any indentation counts, so a file that indents
+// the declarations of a namespace is read the same.
+const COMMAND_LINE = /^[ \t]*(?:\/--#\d+-\/[ \t]*)?(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|public|meta|noncomputable|unsafe|partial|nonrec|local|scoped)[ \t]+)*(theorem|lemma|def|abbrev|axiom|instance|opaque|structure|inductive|class|recall|example|namespace|section|end|open|variable|universe|attribute|set_option|notation|macro_rules|macro|syntax|elab_rules|elab|mutual|import|export|deriving|initialize|alias|run_cmd|run_elab|infixl|infixr|infix|prefix|postfix|omit|include|#[a-z_]+)\b/gm;
+const DECLARING = new Set(['theorem', 'lemma', 'def', 'abbrev', 'instance', 'example', 'structure', 'inductive', 'class', 'axiom', 'opaque']);
+// A Specs or Trusted file is one the spec stage must see built, whether or not it holds a recall.
+const specStagePath = (rel) => lowerFolders(rel).includes('specs') || isTrusted(rel);
+// Only a file below Specs holds a recall that the spec stage counts.
+const isSpecsFile = (rel) => lowerFolders(rel).includes('specs');
+
+// Words after which a `:=` may belong to something in the statement: a binding, or a tactic block (`by obtain h := e`) or a
+// calc step. The `:=` of one of those is not the `:=` that starts the proof.
+const BINDER_WORD = /(?:let_fun|letI|haveI|let|have|show|suffices|by|calc|do)(?![\p{L}\p{N}_'.!?])/uy;
+
+// The first `:=` of a declaration that is not inside brackets (a binder default has its own), or -1 for `at`; and
+// whether a `let`, `have`, `by` or the like stands before it outside brackets. Then the first `:=` may belong to that
+// binding and not to the proof, so the end of the statement cannot be read from the text, and the caller treats
+// the whole declaration as its statement.
+function assignAt(code, from, to) {
+  let depth = 0;
+  let binds = false;
+  for (let i = from; i < to; i += 1) {
+    const c = code[i];
+    if ('([{⟨⦃'.includes(c)) depth += 1;
+    else if (')]}⟩⦄'.includes(c)) depth -= 1;
+    else if (depth <= 0 && c === ':' && code[i + 1] === '=') return { at: i, binds };
+    else if (depth <= 0 && /\p{L}/u.test(c) && !(i > 0 && IDENTIFIER_CHARACTER.test(code[i - 1]))) {
+      BINDER_WORD.lastIndex = i;
+      if (BINDER_WORD.test(code)) binds = true;
+    }
+  }
+  return { at: -1, binds };
+}
+
+// The commands of a Lean file (comments, docstrings and strings blanked to their own width, so a position in the
+// text that is left is the position in the source), with the theorems and recalls in them, the namespaces each
+// one is in and the namespaces that were opened. A theorem's line and column (counted in characters, as Lean
+// does) are those of its name, where Lean reports its sorry.
+function scanSpecSource(text) {
+  const { code } = stripLean(text, { layout: true });
+  const firstColumn = (index) => {
+    const start = code.lastIndexOf('\n', index - 1) + 1;
+    let at = start;
+    while (text[at] === ' ' || text[at] === '\t') at += 1;
+    return at - start;
+  };
+  // A line more indented than the declaration above it is part of that declaration, even when it starts with a
+  // command word (a tactic block can say `open Nat in` or `set_option ... in`). The indentation is that of the first
+  // thing on the line in the source, a docstring included.
+  let above = null;
+  const starts = [...code.matchAll(COMMAND_LINE)].filter((match) => {
+    const indent = firstColumn(match.index);
+    if (above !== null && DECLARING.has(above.keyword) && indent > above.indent) return false;
+    above = { keyword: match[1], indent };
+    return true;
+  });
+  const frames = [{ names: null, opens: [] }];
+  let pending = [];
+  const theorems = [];
+  const recalls = [];
+  const unreadable = [];
+  const segments = starts.map((match, i) => {
+    const segment = { start: match.index, end: i + 1 < starts.length ? starts[i + 1].index : code.length, keyword: match[1], theorem: null };
+    const after = match.index + match[0].length;
+    const body = code.slice(after, segment.end);
+    const named = /^[ \t\n]+([^\s(\[{:]+)/.exec(body);
+    // The name is read from the source: in `code` a quoted identifier is underscores of its own width.
+    const nameAt = named ? after + named[0].length - named[1].length : -1;
+    const nameText = named ? text.slice(nameAt, nameAt + named[1].length) : '';
+    const where = (index) => ({ line0: lineOf(code, index) - 1, col16: index - (code.lastIndexOf('\n', index - 1) + 1) });
+    const scope = frames.flatMap((frame) => frame.names ?? []);
+    const opens = [...frames.flatMap((frame) => frame.opens), ...pending];
+    pending = [];
+    const qualify = (name) => (name.startsWith('_root_.') ? name.slice('_root_.'.length) : [...scope, name].join('.'));
+    if (segment.keyword === 'namespace' && named) frames.push({ names: nameText.split('.'), opens: [] });
+    else if (segment.keyword === 'section' || segment.keyword === 'mutual') frames.push({ names: null, opens: [] });
+    else if (segment.keyword === 'end') { if (frames.length > 1) frames.pop(); }
+    else if (segment.keyword === 'open') {
+      const words = body.replace(/\bscoped\b/g, ' ');
+      const inAt = words.search(/\bin\b/);
+      const clause = inAt < 0 ? words : words.slice(0, inAt);
+      // A list of names or a hiding clause only narrows what is opened: the namespace is read as opened whole, which
+      // can only add candidates (a recall is then refused as ambiguous, never matched to the wrong theorem unseen).
+      // A renaming makes names this reader cannot list.
+      const list = clause.replace(/\([^)]*\)/g, ' ').replace(/\bhiding\b[\s\S]*$/, ' ').trim();
+      if (/\brenaming\b/.test(clause)) unreadable.push({ line: lineOf(code, match.index) });
+      else if (inAt >= 0) pending = list.split(/\s+/).filter(Boolean);
+      else frames.at(-1).opens.push(...list.split(/\s+/).filter(Boolean));
+    } else if (segment.keyword === 'recall' && named) recalls.push({ raw: nameText, scope, opens, line: lineOf(code, nameAt), ...where(nameAt) });
+    else if ((segment.keyword === 'theorem' || segment.keyword === 'lemma') && named) {
+      const at = nameAt;
+      const lineStart = code.lastIndexOf('\n', at - 1) + 1;
+      const assign = assignAt(code, after + named[0].length, segment.end);
+      segment.theorem = { name: nameText, qualified: qualify(nameText), line: lineOf(code, at), column: [...text.slice(lineStart, at)].length, ...where(at), assign: assign.at, binds: assign.binds };
+      theorems.push(segment.theorem);
+    }
+    return segment;
+  });
+  return { code, segments, theorems, recalls, unreadable };
+}
+
+// The full names a recall may mean where it stands: as written under each enclosing namespace, from the innermost
+// to the root, and under each namespace opened there. Lean decides among them; the text reader only lists them,
+// and a recall that more than one theorem of the commit could be is refused.
+function recallCandidates({ raw, scope, opens }) {
+  if (raw.startsWith('_root_.')) return [raw.slice('_root_.'.length)];
+  const prefixes = [];
+  for (let k = scope.length; k >= 0; k -= 1) prefixes.push(scope.slice(0, k).join('.'));
+  const join = (outer, inner) => (outer === '' ? inner : `${outer}.${inner}`);
+  return [...new Set([...prefixes.map((prefix) => join(prefix, raw)), ...opens.flatMap((open) => prefixes.map((prefix) => join(join(prefix, open), raw)))])];
+}
+
+// What the text of the commit says about the spec stage. `stubs` maps "file:line:column" to each theorem that may
+// carry a sorry warning: a theorem that a recall in a Specs file restates, outside the frozen files, with no sorry
+// in its statement. A recall names its theorem by the full name Lean would resolve it to, so a theorem that
+// only shares the last part of a name is not restated by it.
+export function specStageProblems(head, layout = {}) {
+  const problems = [];
+  const add = (kind, file, line, detail) => problems.push({ kind, file, line, statement: null, detail });
+  const rels = [...head.keys()].filter((rel) => !rel.startsWith('.lake/') && (rel.endsWith('.lean') || LAKEFILE_AT.test(rel))).sort();
+  const scans = new Map(rels.filter((rel) => rel.endsWith('.lean')).map((rel) => [rel, scanSpecSource(head.get(rel).text())]));
+  const declared = new Map();
+  for (const [rel, scan] of scans) for (const theorem of scan.theorems) declared.set(theorem.qualified, [...(declared.get(theorem.qualified) ?? []), { theorem, rel }]);
+  const recalledTheorems = new Set();
+  const recalledNames = new Set();
+  const pairs = [];
+  const claims = [];
+  for (const [rel, scan] of scans) {
+    if (!isSpecsFile(rel)) continue;
+    for (const open of scan.unreadable) add('spec-open-unreadable', rel, open.line, 'an open with renaming makes names that cannot be read without Lean, so which theorem a recall names cannot be told; write the recall with its full name');
+    for (const recall of scan.recalls) {
+      const candidates = recallCandidates(recall);
+      const found = candidates.filter((name) => declared.has(name));
+      if (found.length > 1) add('recall-ambiguous', rel, recall.line, `recall ${recall.raw} could mean ${found.join(' or ')}; write the full name`);
+      else if (found.length === 1 && declared.get(found[0]).length > 1) add('recall-ambiguous', rel, recall.line, `recall ${recall.raw} names ${found[0]}, which is declared in ${declared.get(found[0]).map((entry) => entry.rel).join(' and in ')}; which of them the recall restates cannot be told from the text`);
+      else if (found.length === 1) {
+        for (const entry of declared.get(found[0])) { recalledTheorems.add(entry.theorem); pairs.push({ recallRel: rel, recall, theoremRel: entry.rel, theorem: entry.theorem }); }
+        recalledNames.add(found[0]);
+      }
+      else recalledNames.add(candidates[0]);
+    }
+  }
+  const flawed = new Set();
+  const stubs = new Map();
+  const stubTheorems = new Map();
+  for (const rel of rels) {
+    const text = head.get(rel).text();
+    if (/warn\.sorry/.test(text)) add('forbidden-option', rel, null, 'this file mentions warn.sorry, which switches off the sorry warning');
+    const frozen = isFrozen(rel, layout) || LAKEFILE_AT.test(rel);
+    const scan = scans.get(rel);
+    const code = scan ? scan.code : text.split('\n').map(noComment).join('\n');
+    for (const [token, pattern] of SPEC_FORBIDDEN) {
+      for (const use of code.matchAll(pattern)) {
+        const line = lineOf(code, use.index);
+        if (token !== 'sorry' || frozen || !scan) {
+          add('forbidden', rel, line, `${token} is not allowed ${token === 'sorry' || token === 'sorryAx' ? (frozen ? 'in a frozen file (Specs/Defs, Trusted, Extraction or a lakefile)' : 'here') : 'in a spec-stage commit'}`);
+          continue;
+        }
+        const segment = scan.segments.find((item) => use.index >= item.start && use.index < item.end);
+        const theorem = segment?.theorem;
+        if (!theorem) add('sorry-outside-theorem', rel, line, `sorry in ${segment ? `a ${segment.keyword} declaration` : 'code outside any declaration'}; only the proof of a theorem that a recall restates may be sorry`);
+        else if (theorem.assign < 0 || theorem.binds || use.index < theorem.assign) { flawed.add(theorem); add('sorry-in-statement', rel, line, `the statement of ${theorem.name} contains sorry, or it has no := that ends its statement, or a let, have or by outside brackets hides where the statement ends (put the statement in brackets, : (let x := e; P), so that the text can tell)`); }
+        else if (!recalledTheorems.has(theorem)) add('sorry-not-recalled', rel, line, `the theorem ${theorem.name} has sorry, but no recall in a Specs file restates it`);
+        else claims.push({ theorem, rel, line });
+      }
+    }
+    if (frozen || !scan) continue;
+    for (const theorem of scan.theorems) {
+      if (theorem.assign >= 0 && !theorem.binds && !flawed.has(theorem) && recalledTheorems.has(theorem)) {
+        const key = `${rel}:${theorem.line}:${theorem.column}`;
+        stubs.set(key, { name: theorem.qualified, file: rel, line: theorem.line, column: theorem.column });
+        stubTheorems.set(key, { theorem, rel });
+      }
+    }
+  }
+  return { problems, stubs, stubTheorems, pairs, claims, recalled: [...recalledNames].sort() };
+}
+
+// What the build output says. Every warning or error line fails, in the localized form or not, except Lean's
+// sorry warning at the name of a stub. `allowed` lists the stubs it let through. A line that mentions a warning or
+// an error in any form this reader does not know fails as well: a line that starts with the word, or with a position and
+// then the word, always; a line that only mentions it with a colon (the hint under a message does) while nothing
+// has failed yet, since a message that failed already says so.
+export function specOnlyLogProblems({ text, leanRoot, stubs }) {
+  const problems = [];
+  const allowed = [];
+  const roots = [leanRoot];
+  try { roots.push(fs.realpathSync(leanRoot)); } catch { /* the folder is gone */ }
+  const relative = (file) => {
+    const inside = roots.find((root) => path.isAbsolute(file) && file.startsWith(`${root}${path.sep}`));
+    return path.posix.normalize((inside ? file.slice(inside.length + 1) : file).split(path.sep).join('/'));
+  };
+  for (const line of text.split('\n')) {
+    const match = LOG_MESSAGE.exec(line);
+    if (match) {
+      const [, severity, file, row, column, message] = match;
+      if (severity === 'info') continue;
+      const rel = relative(file);
+      const sorry = SORRY_WARNING.test(message.trim());
+      const stub = severity === 'warning' && sorry ? stubs.get(`${rel}:${row}:${column}`) : undefined;
+      if (stub) { if (!allowed.includes(stub)) allowed.push(stub); continue; }
+      problems.push({ kind: severity === 'error' ? 'lean-error' : 'lean-warning', file: rel, line: Number(row), statement: null,
+        detail: `${severity}: ${message.trim().slice(0, 200)}` + (sorry ? ' (not at the name of a theorem that a recall restates, or its statement holds a sorry)' : '') });
+    } else if (/^\s*(?:[^\s:]+:\d+(?::\d+)?:\s*)?(?:warning|error)\b/i.test(line) || (problems.length === 0 && /\b(?:warning|error)\s*:/i.test(line))) {
+      problems.push({ kind: 'lean-unlocalised', file: null, line: null, statement: null, detail: `a warning or error line that is not in the form "warning: file:line:column: message": ${line.trim().slice(0, 200)}` });
+    }
+  }
+  return { problems, allowed };
+}
+
+// ---- what Lean says a recall means ---------------------------------------------------------
+//
+// The text of a spec file only proposes: a theorem earns a stub when the text reads a recall as restating it AND Lean
+// agrees. Lean's agreement is read from what Lake wrote when it built the Specs module, its `.ilean` file: every
+// identifier of the module, with the constant Lean resolved it to (its module and its name) and the position of each use,
+// and for each declaration the position of its name. The `recall` command resolves its name in the scope it stands in
+// (namespaces, opens, aliases and imports, with no overloads allowed) and records the result there, so the identifier of
+// a recall is a use at one position, and the constant Lean chose is the one listed for it. The theorem the text has in
+// mind must be exactly that constant, declared once, at the position of its name in the module of the file the text
+// found it in: a constant of the same name and position in another module is not it.
+const ILEAN_FOLDER = ['.lake', 'build', 'lib', 'lean'];
+
+function leanReference(key) {
+  if (key.startsWith('{')) {
+    try { const c = JSON.parse(key)?.c; return c && typeof c.n === 'string' ? { m: typeof c.m === 'string' ? c.m : null, n: c.n } : null; } catch { return null; }
+  }
+  return key.startsWith('c:') ? { m: null, n: key.slice(2) } : null;
+}
+
+// The ileans of the project's own modules: for each module the uses it lists, and for each constant name the places
+// it is declared. `unreadable` lists the files that could not be read.
+export function readIleans(leanRoot) {
+  const base = path.join(leanRoot, ...ILEAN_FOLDER);
+  const modules = new Map();
+  const definitions = new Map();
+  const unreadable = [];
+  const walk = (directory) => {
+    for (const item of fs.existsSync(directory) ? fs.readdirSync(directory, { withFileTypes: true }) : []) {
+      const full = path.join(directory, item.name);
+      if (item.isDirectory()) walk(full);
+      else if (item.name.endsWith('.ilean')) {
+        const module = path.relative(base, full).slice(0, -'.ilean'.length).split(path.sep).join('.');
+        try {
+          const references = JSON.parse(fs.readFileSync(full, 'utf8')).references ?? {};
+          const uses = [];
+          for (const [key, entry] of Object.entries(references)) {
+            const id = leanReference(key);
+            if (id === null) continue;
+            const definition = entry?.definition;
+            if (Array.isArray(definition) && definition.length >= 2) definitions.set(id.n, [...(definitions.get(id.n) ?? []), { module, m: id.m, line: definition[0], col: definition[1] }]);
+            for (const use of entry?.usages ?? []) if (Array.isArray(use) && use.length >= 2) uses.push({ m: id.m, n: id.n, line: use[0], col: use[1] });
+          }
+          modules.set(module, { uses });
+        } catch { unreadable.push(module); }
+      }
+    }
+  };
+  walk(base);
+  return { modules, definitions, unreadable };
+}
+
+// Narrows the stubs of the text reader to the theorems Lean agrees on, and fails each sorry that was let through only
+// because of a recall Lean does not resolve to its theorem. `stage` is what specStageProblems returned.
+export function confirmStubs({ stage, ileans, leanRoot, sourceOf = () => null }) {
+  const problems = [];
+  const confirmed = new Map();
+  // The module of a source file is what Lake says it is, not what the name of the file suggests: two libraries with
+  // different source folders can give a file and another file names that end alike. The modules that have an .ilean and
+  // whose name ends the way the path of the file does are the candidates, each is asked for the file it is built from (sourceOf),
+  // and the module of the file is the one candidate built from this very file. No such candidate, or more than one, and
+  // the file has no module that can be told: the answer is never guessed.
+  const real = (target) => { try { return fs.realpathSync(target); } catch { return path.resolve(target); } };
+  const moduleCache = new Map();
+  const moduleOf = (rel) => {
+    if (moduleCache.has(rel)) return moduleCache.get(rel);
+    const parts = rel.replace(/\.lean$/, '').split('/');
+    const candidates = parts.map((_, k) => parts.slice(k).join('.')).filter((candidate) => ileans.modules.has(candidate));
+    const file = real(path.join(leanRoot ?? '.', rel));
+    // A candidate that Lake cannot place is not set aside: another candidate might be built from this very file only because
+    // the first was not asked for properly. If any candidate cannot be placed, the file has no module that can be told.
+    const sources = candidates.map((candidate) => sourceOf(candidate));
+    const built = sources.every((source) => typeof source === 'string') ? candidates.filter((_, index) => real(sources[index]) === file) : [];
+    const found = built.length === 1 ? built[0] : null;
+    moduleCache.set(rel, found);
+    return found;
+  };
+  const unread = new Set();
+  const resolved = new Map();
+  for (const pair of stage.pairs) {
+    const specModule = moduleOf(pair.recallRel);
+    if (specModule === null) { unread.add(pair.recallRel); continue; }
+    const uses = ileans.modules.get(specModule).uses.filter((use) => use.line === pair.recall.line0 && use.col === pair.recall.col16);
+    const distinct = new Set(uses.map((use) => JSON.stringify([use.m, use.n])));
+    if (distinct.size !== 1) { resolved.set(pair.theorem, uses.length === 0 ? 'nothing Lake recorded at the recall' : [...distinct].join(' and ')); continue; }
+    const { m, n } = uses[0];
+    const home = moduleOf(pair.theoremRel);
+    // What is declared under that name in the module of the theorem's file: exactly once, at the name of the theorem. (Another
+    // module may declare a constant of the same name; it is a different constant, and the use must be of this module's.)
+    const declared = (ileans.definitions.get(n) ?? []).filter((entry) => entry.module === home);
+    if (n === pair.theorem.qualified && home !== null && declared.length === 1 && declared[0].line === pair.theorem.line0 && declared[0].col === pair.theorem.col16 && (m === home || (m === null && (ileans.definitions.get(n) ?? []).length === 1))) confirmed.set(pair.theorem, home);
+    else resolved.set(pair.theorem, `${m ? `${m}.` : ''}${n}`);
+  }
+  // A theorem file that has no module either is reported by its claim below (the recall is not confirmed).
+  for (const rel of unread) problems.push({ kind: 'recall-unresolved', file: rel, line: null, statement: null, detail: `no single module that Lake builds from ${rel} has a readable .ilean, so what its recalls mean cannot be read from Lean` });
+  for (const claim of stage.claims) {
+    if (confirmed.has(claim.theorem)) continue;
+    problems.push({ kind: 'recall-not-confirmed', file: claim.rel, line: claim.line, statement: null,
+      detail: `the sorry in ${claim.theorem.name} is allowed only for a theorem that a recall restates, and Lean does not resolve a recall to this theorem (${resolved.get(claim.theorem) ?? 'no recall resolves to it'})` });
+  }
+  const stubs = new Map([...stage.stubs].filter(([key]) => confirmed.has(stage.stubTheorems.get(key).theorem)));
+  return { stubs, problems, confirmed, resolvedStubs: stubs };
+}
+
+// The file Lake builds a module from, asked of Lake itself (lake query +MODULE:lean), once for each module.
+function lakeSourceOf({ leanRoot, env, work, timeoutSeconds }) {
+  const asked = new Map();
+  return (module) => {
+    if (!asked.has(module)) {
+      const dir = path.join(work, 'query');
+      fs.mkdirSync(dir, { recursive: true });
+      const [out, log] = [path.join(dir, `${asked.size}.out`), path.join(dir, `${asked.size}.log`)];
+      const run = runLake(['query', `+${module}:lean`], { cwd: leanRoot, env, log, stdoutFile: out, timeoutSeconds });
+      const lines = run.status === 0 ? fs.readFileSync(out, 'utf8').split('\n').filter((line) => line.trim() !== '') : [];
+      asked.set(module, lines.length === 1 && path.isAbsolute(lines[0].trim()) ? lines[0].trim() : null);
+    }
+    return asked.get(module);
+  };
+}
+
+// A Lean program that says, for each theorem, whether its type rests on `sorryAx`: in the type itself, or in a constant
+// made for it (a proof inside a statement becomes `NAME.proof_1`). The proof of the theorem itself is not looked at. It
+// is the check that does not depend on where the text says a statement ends.
+export const STATEMENT_SOURCE = String.raw`import Lean
+open Lean
+
+def check (env : Environment) (root : Name) : Option Bool := Id.run do
+  let some _ := env.find? root | return none
+  let mut seen : Std.HashSet Name := {}
+  let mut work : List Name := [root]
+  while true do
+    match work with
+    | [] => break
+    | n :: rest =>
+      work := rest
+      if seen.contains n then continue
+      seen := seen.insert n
+      let some c := env.find? n | continue
+      let value : Array Name := if n == root then #[] else match c.value? (allowOpaque := true) with
+        | some v => v.getUsedConstants
+        | none => #[]
+      let used := c.type.getUsedConstants ++ value
+      if used.contains (Name.mkSimple "sorryAx") then return some true
+      work := (used.filter fun u => root.isPrefixOf u).toList ++ work
+  return some false
+
+def main (args : List String) : IO UInt32 := do
+  let [argFile] := args | IO.eprintln "usage: Statement <args.json>"; return 2
+  let input ← IO.ofExcept (Json.parse (← IO.FS.readFile argFile))
+  let mods : Array String ← IO.ofExcept (input.getObjValAs? (Array String) "modules")
+  let names : Array String ← IO.ofExcept (input.getObjValAs? (Array String) "names")
+  initSearchPath (← findSysroot)
+  let env ← importModules (mods.map fun m => { module := m.toName }) {} (trustLevel := 0)
+  for s in names do
+    let r := match check env s.toName with
+      | some b => Json.bool b
+      | none => Json.null
+    IO.println (Json.compress (Json.mkObj [("n", Json.str s), ("sorry", r)]))
+  return 0
+`;
+
+// Asks that program about the confirmed theorems. Any failure (the program, its output, a theorem it does not know)
+// leaves the theorem without a stub and says so: the answer is never guessed.
+function statementProblems({ stubs, stubTheorems, confirmed, leanRoot, env, work, timeoutSeconds }) {
+  const problems = [];
+  const keys = [...stubs.keys()];
+  if (keys.length === 0) return { stubs, problems };
+  const names = keys.map((key) => stubTheorems.get(key).theorem.qualified);
+  const modules = [...new Set(keys.map((key) => confirmed.get(stubTheorems.get(key).theorem)))];
+  const dir = path.join(work, 'statement');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'Statement.lean'), STATEMENT_SOURCE);
+  const args = path.join(dir, 'args.json');
+  fs.writeFileSync(args, JSON.stringify({ modules, names }));
+  const out = path.join(dir, 'out.jsonl');
+  const log = path.join(dir, 'run.log');
+  const run = runLake(['env', 'lean', '--run', path.join(dir, 'Statement.lean'), args], { cwd: leanRoot, env, log, stdoutFile: out, timeoutSeconds });
+  const answers = new Map();
+  if (run.status === 0) {
+    for (const line of fs.readFileSync(out, 'utf8').split('\n')) {
+      if (line.trim() === '') continue;
+      try { const answer = JSON.parse(line); answers.set(answer.n, answer.sorry); } catch { /* the name is then unanswered */ }
+    }
+  }
+  const kept = new Map(stubs);
+  for (const key of keys) {
+    const { theorem, rel } = stubTheorems.get(key);
+    const answer = answers.get(theorem.qualified);
+    if (answer === false) continue;
+    kept.delete(key);
+    problems.push(answer === true
+      ? { kind: 'sorry-in-statement', file: rel, line: theorem.line, statement: null, detail: `Lean reports that the type of ${theorem.name} rests on sorry` }
+      : { kind: 'statement-not-checked', file: rel, line: theorem.line, statement: null, detail: `Lean could not say whether the type of ${theorem.name} rests on sorry (${run.status === 0 ? 'no answer for it' : `the program exited with status ${run.status}`})` });
+  }
+  return { stubs: kept, problems };
+}
+
+const describeSpecProblem = (problem) => `${problem.file ? `${problem.file}${problem.line ? `:${problem.line}` : ''}: ` : ''}${problem.detail}`;
 
 // ---- the check -----------------------------------------------------------------------------
 
@@ -1538,9 +2330,223 @@ function loadAllowedAxioms(file) {
   return { file: resolved, sha256: sha256(bytes), ...readAllowedAxioms(bytes, resolved) };
 }
 
-export function buildCheck({ projectRoot, commit, specBase, allowAxioms, packages, receiptDir, workdir, keep = false, timeoutSeconds = 7200 }) {
+// A link at or below a `.lake` folder of a clean copy (a commit can hold one: `.lake` itself, `.lake/build`, the `.lake` of a path
+// package) would lead what Lake writes there out of the copy. It is refused before Lake runs, in the copy of the commit
+// and in the copy of the spec base, whether or not any packages are copied.
+function refuseLinksUnderLake(cleanRoot) {
+  const walk = (directory, inLake) => {
+    for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (item.name === '.git') continue;
+      const full = path.join(directory, item.name);
+      const lake = inLake || item.name === '.lake';
+      if (item.isSymbolicLink()) {
+        if (lake) refuse('build-folder-unsafe', `${path.relative(cleanRoot, full)} in the copy of the commit is a link, in or at a .lake folder where Lake writes its output; no build ran`);
+      } else if (item.isDirectory()) walk(full, lake);
+    }
+  };
+  walk(cleanRoot, false);
+}
+
+// Lake writes its output into the `.lake` folder of the Lean project, and of every path package, and a folder it writes
+// to must stand where the copy of the commit says: no link may be among the folders that lead to one, from the copy down
+// to the project (the repository folder and the folder below it) and down to each path package, a link inside the copy
+// as much as one that leads out of it (a commit can hold either). The folders of a path package are walked as the
+// manifest writes them, one name at a time, so that a link followed by ".." is not read as the folder above the link.
+// Every path package that can be reached is visited (a folder once), however deep the chain, and a path package of a path
+// package that stands outside the copy is refused.
+// Done in the copy of the commit and in the copy of the spec base, whether or not any packages are copied.
+export function refuseUnsafeBuildFolders(cleanRoot, leanRoot) {
+  const seen = new Set();
+  // The folder the names lead to, and whether it is there: a name that is not there ends the walk, and the rest of the names are
+  // taken as they are written (there is no link to look for below a folder that does not exist).
+  const walk = (start, parts, what) => {
+    let current = start;
+    let exists = true;
+    for (const part of parts) {
+      if (part === '' || part === '.') continue;
+      if (part === '..') { current = path.dirname(current); continue; }
+      current = path.join(current, part);
+      if (!exists) continue;
+      let stat = null;
+      try { stat = fs.lstatSync(current); } catch { exists = false; }
+      if (stat?.isSymbolicLink()) refuse('build-folder-unsafe', `${path.relative(cleanRoot, current) || '.'} in the copy of the commit is a link, among the folders that lead to ${what}, where Lake writes its output; no build ran`);
+    }
+    return { at: current, exists };
+  };
+  const project = walk(cleanRoot, path.relative(cleanRoot, leanRoot).split(path.sep), 'the Lean project').at;
+  const packagesOf = (folder, depth) => {
+    if (folder === null || seen.has(folder)) return;
+    seen.add(folder);
+    let listed = [];
+    try { listed = JSON.parse(fs.readFileSync(path.join(folder, 'lake-manifest.json'), 'utf8')).packages ?? []; } catch { /* no manifest, or one that the package check refuses */ }
+    for (const item of listed.filter((entry) => entry?.type === 'path')) {
+      const dir = String(item.dir ?? '.');
+      const raw = path.isAbsolute(dir) ? path.relative(folder, dir) : dir;
+      const { at: target, exists } = walk(folder, raw.split(/[\\/]/), `the path package ${item.name}`);
+      if (target === cleanRoot || target.startsWith(`${cleanRoot}${path.sep}`)) { if (exists) packagesOf(target, depth + 1); }
+      // A path package of the project itself that leaves the copy is refused by the package check, with its own message.
+      else if (depth > 0) refuse('build-folder-unsafe', `the path package ${item.name}, named by a path package of the commit, is at ${item.dir}, which is outside the copy of the commit; no build ran`);
+    }
+  };
+  packagesOf(project, 0);
+}
+
+// Everything between the clean copy and the build: the prebuilt packages must be the manifest's revisions, the
+// work folder must have room for their copies, and Lake must find the dependencies built.
+function preparePackages({ root, below, packages, cleanRoot, leanRoot, work, copies, timeoutSeconds }) {
+  refuseUnsafeBuildFolders(cleanRoot, leanRoot);
+  refuseLinksUnderLake(cleanRoot);
+  const manifest = readManifest(leanRoot);
+  const source = packages ? path.resolve(packages) : path.join(root, below, '.lake', 'packages');
+  const revisions = manifest.length === 0 ? {} : checkPackages({ packages: manifest, source, cleanRoot, leanRoot });
+  const destination = path.join(leanRoot, '.lake', 'packages');
+  // Only a package fetched into the packages folder is copied; a path package is built from the commit itself.
+  const fetched = manifest.some((item) => item.type !== 'path');
+  const copy = fetched ? copyPackages(source, destination, { within: cleanRoot, work, copies }) : 'none';
+  const env = { ...gitEnvironment(), LEAN_NUM_THREADS: '2' };
+  const lakeVersion = (spawnSync('lake', ['--version'], { cwd: leanRoot, encoding: 'utf8', env }).stdout ?? '').split('\n')[0].trim();
+  const files = leanFiles(leanRoot);
+  // Dependencies must be up to date before the build; only the project's own modules may be missing.
+  const preflightLog = path.join(work, 'preflight.log');
+  const preflight = runLake(['build', '--no-build', '--no-ansi'], { cwd: leanRoot, env, log: preflightLog, timeoutSeconds: 1800 });
+  const preflightText = fs.readFileSync(preflightLog, 'utf8');
+  const sourceOf = lakeSourceOf({ leanRoot, env, work, timeoutSeconds });
+  const owns = ownership({ leanRoot, files: files.files, sourceOf });
+  const stale = dependencyTargets(readLog(preflightText).failedTargets, declaredTargets(leanRoot), owns);
+  if (stale.length > 0) refuse('dependencies-not-prebuilt', `Lake would have to build ${stale.slice(0, 5).join(', ')}${stale.length > 5 ? ` and ${stale.length - 5} more` : ''}, which are not prebuilt in ${source}; no build ran`);
+  return { source, revisions, fetched, copy, env, lakeVersion, files, sourceOf, owns, preflightText, preflightStatus: preflight.status, preflightEnded: { signal: preflight.signal, timedOut: preflight.timedOut } };
+}
+
+// The stateless spec-stage check (--spec-only): see "the spec-stage check" above. It writes no receipt and no
+// log outside the clean copy, and its result is not shaped like a receipt, so nothing can mistake it for an
+// acceptance.
+// The preflight (lake build --no-build) of a spec-only check is read like the build: every line is read as it stands, and
+// a warning or an error in it fails the check. A project that is not built yet is what the preflight is for, and Lake
+// answers that with a non-zero exit, a progress line and the reason for each target that is not up to date, then a list of
+// them. That answer is left out only when it is whole: at least one target is named as out of date, and every target in
+// the list is one of them. The exit status is excused only then, so an exit that nothing explains (a Lake that failed for
+// another reason, a signal, a timeout) fails the check as well.
+const PREFLIGHT_BUILT = /^[^\s\w]\s\[\d+\/\d+\]\s(?:Built|Replayed)\s\S+(?:\s\([\d.]+m?s\))?$/;
+const PREFLIGHT_MISSING = /^[^\s\w]\s\[\d+\/\d+\]\sBuilding\s(\S+)(?:\s\([\d.]+m?s\))?$/;
+const PREFLIGHT_BULLET = /^- (\S+)$/;
+const PREFLIGHT_OUT_OF_DATE = 'error: target is out-of-date and needs to be rebuilt';
+const PREFLIGHT_HEADER = 'Some required targets logged failures:';
+const PREFLIGHT_FAILED = 'error: build failed';
+// Only a line that is exactly one of these, from its first character to its last, is left out, and only when the whole
+// answer holds: a preflight that was killed or timed out (a signal, a timeout, or a status that says so) is never excused,
+// whatever it printed; the summary is one block, read in order: the header once, one bullet for each target (un-indented,
+// each target once), then, in the Lake versions that print it, "error: build failed" as the last line that is not blank, and
+// nothing else in it or after it
+// (an extra, indented or annotated bullet, a second header, a line out of order, anything appended, fails the whole
+// answer); the targets named out of date, each by its progress line and its reason, are the targets of the bullets; and
+// every one of those targets is a module or a target of the project itself (owns).
+export function preflightProblems({ text, status, signal = null, timedOut = false, leanRoot, owns = () => false }) {
+  const lines = text.split('\n');
+  const missing = new Set();
+  for (let index = 0; index < lines.length; index += 1) {
+    const found = PREFLIGHT_MISSING.exec(lines[index]);
+    if (found && lines[index + 1] === PREFLIGHT_OUT_OF_DATE) missing.add(found[1]);
+  }
+  const headers = lines.flatMap((line, index) => (line === PREFLIGHT_HEADER ? [index] : []));
+  const bullets = [];
+  let summary = null;
+  if (headers.length === 1) {
+    let at = headers[0] + 1;
+    for (let found; at < lines.length && (found = PREFLIGHT_BULLET.exec(lines[at])); at += 1) bullets.push(found[1]);
+    // A --no-build run ends its answer at the list (Lake 5.0.0 on Lean 4.35.0 and 4.36.0, exit status 3); the last line
+    // "error: build failed", which a build that failed ends with, is accepted there as well, and nothing else is.
+    const last = bullets.length > 0 && lines[at] === PREFLIGHT_FAILED ? at : at - 1;
+    if (bullets.length > 0 && lines.slice(last + 1).every((line) => line.trim() === '')) summary = { from: headers[0], to: last };
+  }
+  // A line shaped like a bullet outside the block belongs to no summary: the answer is not whole.
+  const stray = lines.some((line, index) => /^\s*-\s/.test(line) && !(summary !== null && index > summary.from && index <= summary.to));
+  const ended = signal !== null || timedOut || status >= 128;
+  const explained = !ended && !stray && status !== 0 && summary !== null && missing.size > 0
+    && bullets.length === missing.size && new Set(bullets).size === missing.size && bullets.every((name) => missing.has(name))
+    && dependencyTargets([...missing], new Set(), owns).length === 0;
+  const excused = (line, index) => PREFLIGHT_BUILT.test(line)
+    || (explained && ((index >= summary.from && index <= summary.to)
+      || (line === PREFLIGHT_OUT_OF_DATE && PREFLIGHT_MISSING.test(lines[index - 1] ?? '')) || (PREFLIGHT_MISSING.test(line) && lines[index + 1] === PREFLIGHT_OUT_OF_DATE)));
+  const rest = lines.filter((line, index) => line.trim() !== '' && !excused(line, index)).join('\n');
+  const { problems } = specOnlyLogProblems({ text: rest, leanRoot, stubs: new Map() });
+  if (status !== 0 && !explained) {
+    const why = ended ? `it was ${timedOut ? 'stopped at its time limit' : 'ended by a signal'}` : 'its output does not say that only targets of the project are not built yet, each listed once under the header';
+    problems.unshift({ kind: 'preflight-failed', file: null, line: null, statement: null, detail: `lake build --no-build exited with status ${status}, and ${why}` });
+  }
+  return problems;
+}
+
+function specOnlyCheck({ top, root, full, tree, sub, below, prefix, cleanRoot, leanRoot, work, layout, packages, timeoutSeconds }) {
+  const head = gitTree(top, full, prefix, layout);
+  const integrity = checkIntegrity({ base: null, head, layout, specOnly: true });
+  const stage = specStageProblems(head, layout);
+  const problems = [...stage.problems, ...integrity.problems];
+  const allowed = [];
+  const verdict = (details = {}) => {
+    const passed = problems.length === 0;
+    const label = passed ? `spec check passed: ${stage.recalled.length} recalled statement${stage.recalled.length === 1 ? '' : 's'}, ${allowed.length} theorem${allowed.length === 1 ? '' : 's'} still proved by sorry`
+      : `spec check failed: ${describeSpecProblem(problems[0])}${problems.length > 1 ? ` (and ${problems.length - 1} more)` : ''}`;
+    const report = [label, `commit ${full}`, `tree ${tree}`, `recalled statements: ${stage.recalled.join(', ') || 'none'}`,
+      `theorems proved by sorry for now: ${allowed.map((stub) => stub.name).join(', ') || 'none'}`,
+      ...problems.map((problem) => `not passed: ${problem.kind}: ${describeSpecProblem(problem)}`), 'no receipt and no build log were written'];
+    return { ok: true, code: passed ? 'spec-passed' : 'spec-failed', specOnly: true, passed, label, commit: full, tree, leanRoot: path.join(sub, below) || '.', toolchain: toolchainOf(leanRoot),
+      recalled: stage.recalled, stubs: allowed, problems, ...details, report };
+  };
+  // The text alone can fail the commit, and then no build is run.
+  if (problems.length > 0) return verdict();
+  const prepared = preparePackages({ root, below, packages, cleanRoot, leanRoot, work, copies: 1, timeoutSeconds });
+  const log = path.join(work, 'spec-build.log');
+  const started = Date.now();
+  const build = runLake(['build', '--no-ansi'], { cwd: leanRoot, env: prepared.env, log, timeoutSeconds });
+  const seconds = Math.round((Date.now() - started) / 1000);
+  const output = fs.readFileSync(log, 'utf8');
+  // What the text proposed is narrowed to what Lean agrees on, and only then is the log read: a sorry is let through
+  // only at a theorem that a recall resolves to in Lean. The warnings of the preflight count as well.
+  const confirmation = build.status === 0 ? confirmStubs({ stage, ileans: readIleans(leanRoot), leanRoot, sourceOf: prepared.sourceOf }) : { stubs: new Map(), problems: [], confirmed: new Map() };
+  problems.push(...confirmation.problems);
+  problems.push(...preflightProblems({ text: prepared.preflightText, status: prepared.preflightStatus, ...prepared.preflightEnded, leanRoot, owns: prepared.owns }));
+  const gate = specOnlyLogProblems({ text: output, leanRoot, stubs: confirmation.stubs });
+  problems.push(...gate.problems);
+  // Lean is asked about the type of every theorem that is in either set: the ones the log let through, and the ones whose
+  // source has a sorry under a recall that Lean confirmed. The second set is the one that cannot be left to the log: a
+  // sorry whose warning was suppressed, or reported elsewhere, would otherwise be neither checked nor counted, so a
+  // confirmed sorry without its warning at the name of the theorem fails the check.
+  const keyOf = (stub) => `${stub.file}:${stub.line}:${stub.column}`;
+  const warned = new Map(gate.allowed.map((stub) => [keyOf(stub), stub]));
+  const keyOfTheorem = new Map([...stage.stubTheorems].map(([key, { theorem }]) => [theorem, key]));
+  const asked = new Map(warned);
+  if (build.status === 0) {
+    for (const claim of new Map(stage.claims.map((item) => [item.theorem, item])).values()) {
+      if (!confirmation.confirmed.has(claim.theorem)) continue;
+      const key = keyOfTheorem.get(claim.theorem);
+      if (key !== undefined) asked.set(key, stage.stubs.get(key));
+      if (key === undefined || !warned.has(key)) problems.push({ kind: 'sorry-warning-missing', file: claim.rel, line: claim.line, statement: null, detail: `the source of ${claim.theorem.name} has a sorry that a recall restates, and the build printed no sorry warning at the name of the theorem (it was suppressed or reported somewhere else), so the sorry is not counted` });
+    }
+  }
+  const statements = asked.size > 0 && build.status === 0
+    ? statementProblems({ stubs: asked, stubTheorems: stage.stubTheorems, confirmed: confirmation.confirmed, leanRoot, env: prepared.env, work, timeoutSeconds })
+    : { stubs: warned, problems: [] };
+  problems.push(...statements.problems);
+  allowed.push(...[...statements.stubs].filter(([key]) => warned.has(key)).map(([, stub]) => stub));
+  if (build.status !== 0) {
+    problems.unshift({ kind: 'build-failed', file: null, line: null, statement: null, detail: `lake exited with status ${build.status}${gate.problems.length === 0 ? `: ${output.trim().split('\n').slice(-3).join(' | ').slice(0, 300)}` : ''}` });
+  }
+  const symlinks = checkSymlinks(cleanRoot, leanRoot, prepared.files.links);
+  if (symlinks.hard.length > 0) problems.push({ kind: 'symlink', file: symlinks.hard[0], line: null, statement: null, detail: 'the commit has symbolic links that lead out of the commit to a folder or a Lean file' });
+  if (problems.length === 0) {
+    // Lake must have compiled every Specs, Trusted, proof and extraction file from that very file.
+    const asked = lakeBuilt({ leanRoot, env: prepared.env, work, files: integrity.required, timeoutSeconds });
+    for (const { rel } of integrity.required) {
+      if (asked.built.get(rel) !== true) problems.push({ kind: 'not-built', file: rel, line: null, statement: null, detail: 'Lake did not build this file from that very file in this build (lake build --no-build does not report it up to date)' });
+    }
+  }
+  return verdict({ lake: prepared.lakeVersion, packages: { source: prepared.source, copy: prepared.copy, revisions: prepared.revisions }, build: { argv: build.argv, exitCode: build.status, seconds } });
+}
+
+export function buildCheck({ projectRoot, commit, specBase, specOnly = false, allowAxioms, packages, receiptDir, workdir, keep = false, timeoutSeconds = 7200 }) {
   if (!projectRoot) refuse('usage', '--project-root is required');
   if (!SHA_ARGUMENT.test(commit ?? '')) refuse('usage', '--commit must be a commit hash of 7 to 64 hexadecimal digits');
+  if (specOnly && (specBase !== undefined || allowAxioms !== undefined)) refuse('usage', '--spec-only checks one commit on its own and takes neither --spec-base nor --allow-axioms');
   const root = fs.existsSync(projectRoot) ? fs.realpathSync(projectRoot) : refuse('usage', `no such project root: ${projectRoot}`);
   const topLevel = git(root, ['rev-parse', '--show-toplevel']);
   if (topLevel === null) refuse('not-a-git-checkout', `${root} is not inside a git checkout`);
@@ -1549,21 +2555,37 @@ export function buildCheck({ projectRoot, commit, specBase, allowAxioms, package
   const tree = full === null ? null : git(top, ['rev-parse', `${full}^{tree}`]);
   if (full === null || tree === null) refuse('commit-not-found', `${commit} is not a commit of this repository`);
 
-  // From here on the commit is known. Once this check holds the lock, an earlier receipt for the commit
-  // no longer stands in for it: a non-accepting receipt replaces it at once, and the verdict (or, if
-  // the check is refused or dies, the refusal) replaces that. A caller that is refused the lock changes
-  // nothing, so it cannot spoil the receipt of the check that is running.
+  // Once a proof check holds the lock and has made its work folder, an earlier receipt for the commit no longer
+  // stands in for it: a non-accepting receipt replaces it at once, and the verdict (or, if the check is refused
+  // or dies, the refusal) replaces that. What is refused before that point (a bad argument, a spec base that is
+  // not in the history, a work folder that cannot be made) changes no receipt, and so does a caller that is
+  // refused the lock, so neither can spoil the receipt of a check that is running or finished. The spec-only
+  // check never writes a receipt.
   const receipts = path.resolve(receiptDir ?? path.join(root, '.formalising', 'auto-fv', 'build-check'));
   const release = acquireLock();
   let work = null;
+  let checking = false;
   try {
-    writeReceipt(receipts, full, { schema: RECEIPT_SCHEMA, kind: 'fvs-build-check', accepted: false, label: labelFailed('the check started and did not finish'), commit: full, tree, startedAt: new Date().toISOString() });
     if (specBase !== undefined && !SHA_ARGUMENT.test(specBase)) refuse('usage', '--spec-base must be a commit hash of 7 to 64 hexadecimal digits');
-    const specBaseFull = resolveSpecBase({ top, root, full, specBase });
+    const { chosen: specBaseFull, recorded, given } = specOnly ? { chosen: null, recorded: null, given: null } : resolveSpecBase({ top, root, full, specBase });
+    const baseName = specBaseFull !== null && specBaseFull === recorded ? 'the merged spec' : 'the spec base';
+    // A --spec-base other than the recorded merge (or any --spec-base when no merge is recorded) makes a
+    // preliminary receipt that the engine does not count, so it must not replace the acceptance that one holds.
+    const held = given !== null && given !== recorded ? receiptState(receipts, full) : 'absent';
+    if (held === 'unreadable') {
+      refuse('receipt-unreadable', `the receipt held for ${full.slice(0, 12)} in ${receipts} cannot be read or parsed, and this preliminary check (--spec-base ${given.slice(0, 12)}${recorded === null ? ', with no spec merge recorded' : ', not the recorded spec merge'}) would replace it; repair or move that file, or give another --receipt-dir`);
+    }
+    if (held === 'accepting') {
+      refuse('spec-base-would-replace-acceptance', `--spec-base ${given.slice(0, 12)} is ${recorded === null ? 'given while the run state records no spec merge commit' : `not the spec merge commit the run state records (${recorded.slice(0, 12)})`}, and the receipt held for ${full.slice(0, 12)} is an acceptance that this check would replace; for a preliminary check give another --receipt-dir, or leave --spec-base out to check against the recorded merge`);
+    }
     if (allowAxioms === '') refuse('usage', '--allow-axioms needs the path of the allowed-axioms file');
     const allowed = allowAxioms === undefined ? null : loadAllowedAxioms(allowAxioms);
     const allowedRecord = allowed && { file: allowed.file, sha256: allowed.sha256, names: allowed.names.size, ...(allowed.crates ? { crates: allowed.crates.size } : {}) };
-    work = fs.mkdtempSync(path.join(workdir ? path.resolve(workdir) : os.tmpdir(), `fvs-build-check-${full.slice(0, 12)}-`));
+    work = makeWorkdir({ workdir, apart: [['the checkout', top], ...packageFolders(root, packages).map((folder) => ['the packages folder', folder]), ['the receipt folder', realWithTail(receipts)]], full });
+    if (!specOnly) {
+      writeReceipt(receipts, full, { schema: RECEIPT_SCHEMA, kind: 'fvs-build-check', accepted: false, label: labelFailed('the check started and did not finish'), commit: full, tree, startedAt: new Date().toISOString() });
+      checking = true;
+    }
     const cleanRoot = path.join(work, 'tree');
     extractCommit(top, full, work, cleanRoot);
     const sub = path.relative(top, root);
@@ -1579,6 +2601,7 @@ export function buildCheck({ projectRoot, commit, specBase, allowAxioms, package
     const prefix = path.join(sub, below).split(path.sep).filter((part) => part && part !== '.').join('/');
     const runState = readRunRecord(root, 'state.json');
     const layout = extractionLayout(runState, { root, top, prefix });
+    if (specOnly) return specOnlyCheck({ top, root, full, tree, sub, below, prefix, cleanRoot, leanRoot, work, layout, packages, timeoutSeconds });
     // externals.json is read once, when the first rule needs it or, if none does, before the receipt is made,
     // and every use (the records a new Trusted axiom is tied to, the ids the Lean program may bind, the digests
     // in the receipt) is of that snapshot. A file that cannot be read refuses the check; it never reads as no
@@ -1614,25 +2637,11 @@ export function buildCheck({ projectRoot, commit, specBase, allowAxioms, package
         schema: RECEIPT_SCHEMA, kind: 'fvs-build-check', accepted: false, label: labelFailed(reason), commit: full, tree,
         leanRoot: path.join(sub, below) || '.', toolchain: toolchainOf(leanRoot), lake: null, packages: null, build: null,
         specFiles: [], flags: [], warnings: [], specBase: specBaseFull, allowAxioms: allowedRecord, externals: externalsRecord, integrity: integrityRecord, checkedAt: new Date().toISOString(),
-      });
+      }, baseName);
     }
 
-    const manifest = readManifest(leanRoot);
-    const source = packages ? path.resolve(packages) : path.join(root, below, '.lake', 'packages');
-    const revisions = manifest.length === 0 ? {} : checkPackages({ packages: manifest, source, cleanRoot, leanRoot });
-    const destination = path.join(leanRoot, '.lake', 'packages');
-    // Only a package fetched into the packages folder is copied; a path package is built from the commit itself.
-    const fetched = manifest.some((item) => item.type !== 'path');
-    const copy = fetched ? copyPackages(source, destination) : 'none';
-
-    const env = { ...gitEnvironment(), LEAN_NUM_THREADS: '2' };
-    const lakeVersion = (spawnSync('lake', ['--version'], { cwd: leanRoot, encoding: 'utf8', env }).stdout ?? '').split('\n')[0].trim();
-    const files = leanFiles(leanRoot);
-    // Dependencies must be up to date before the build; only the project's own modules may be missing.
-    const preflightLog = path.join(work, 'preflight.log');
-    runLake(['build', '--no-build', '--no-ansi'], { cwd: leanRoot, env, log: preflightLog, timeoutSeconds: 1800 });
-    const stale = dependencyTargets(readLog(fs.readFileSync(preflightLog, 'utf8')).failedTargets, files.files, declaredTargets(leanRoot));
-    if (stale.length > 0) refuse('dependencies-not-prebuilt', `Lake would have to build ${stale.slice(0, 5).join(', ')}${stale.length > 5 ? ` and ${stale.length - 5} more` : ''}, which are not prebuilt in ${source}; no build ran`);
+    const prepared = preparePackages({ root, below, packages, cleanRoot, leanRoot, work, copies: specBaseFull === null ? 1 : 2, timeoutSeconds });
+    const { source, revisions, fetched, copy, env, lakeVersion, files } = prepared;
 
     fs.mkdirSync(receipts, { recursive: true });
     const logFile = path.join(receipts, `${full}.log`);
@@ -1720,7 +2729,7 @@ export function buildCheck({ projectRoot, commit, specBase, allowAxioms, package
     // The Lean-level comparison with the merged spec. Without a merged spec there is nothing to compare.
     if (reason === null && specBaseFull !== null) {
       const accepted = new Set((externalsFile()?.data?.records ?? []).filter((r) => r?.status === 'assumption-accepted' && r.decision && typeof r.id === 'string').map((r) => r.id));
-      const lean = leanCheck({ top, sub, below, specBaseFull, work, leanRoot, source, hasPackages: fetched, env, timeoutSeconds, integrity, recalled, recalledFiles, allowed, acceptedIds: accepted });
+      const lean = leanCheck({ top, sub, below, specBaseFull, baseName, work, leanRoot, source, hasPackages: fetched, env, timeoutSeconds, integrity, recalled, recalledFiles, allowed, acceptedIds: accepted });
       if (lean.error) reason = `the Lean check could not run: ${lean.error}`;
       else {
         integrityRecord.semantic = { toolchain: lean.toolchain, statements: lean.statements, bindings: lean.bindings, dumps: lean.dumps };
@@ -1751,9 +2760,9 @@ export function buildCheck({ projectRoot, commit, specBase, allowAxioms, package
       build: { argv: build.argv, exitCode: build.status, seconds, log: logFile, logSha256: sha256(logBytes) },
       specFiles, flags, warnings, specBase: specBaseFull, allowAxioms: allowedRecord, externals: externalsRecord, integrity: integrityRecord, checkedAt: new Date().toISOString(),
     };
-    return finish(receipts, full, receipt);
+    return finish(receipts, full, receipt, baseName);
   } catch (error) {
-    throw leaveRefusal(receipts, full, tree, error);
+    throw checking ? leaveRefusal(receipts, full, tree, error) : error;
   } finally {
     release();
     if (work && !keep) fs.rmSync(work, { recursive: true, force: true });
@@ -1798,7 +2807,7 @@ function projectModules(root) {
 
 // Runs the Lean program on the built head and on a fresh build of the merged spec in a copy of its own,
 // then compares them. An `error` means the comparison could not be made, which is not an acceptance.
-function leanCheck({ top, sub, below, specBaseFull, work, leanRoot, source, hasPackages, env, timeoutSeconds, integrity, recalled, recalledFiles, allowed, acceptedIds }) {
+function leanCheck({ top, sub, below, specBaseFull, baseName, work, leanRoot, source, hasPackages, env, timeoutSeconds, integrity, recalled, recalledFiles, allowed, acceptedIds }) {
   const dump = path.join(work, 'dump');
   fs.mkdirSync(dump, { recursive: true });
   fs.writeFileSync(path.join(dump, 'Dump.lean'), DUMP_SOURCE);
@@ -1820,13 +2829,15 @@ function leanCheck({ top, sub, below, specBaseFull, work, leanRoot, source, hasP
   fs.mkdirSync(path.join(work, 'base-index'), { recursive: true });
   extractCommit(top, specBaseFull, path.join(work, 'base-index'), baseClean);
   const baseRoot = path.join(baseClean, sub, below);
-  if (!hasLakefile(baseRoot)) return { error: `the merged spec ${specBaseFull.slice(0, 12)} has no Lean project at ${path.join(sub, below) || '.'}` };
-  if (hasPackages) copyPackages(source, path.join(baseRoot, '.lake', 'packages'));
+  if (!hasLakefile(baseRoot)) return { error: `${baseName} ${specBaseFull.slice(0, 12)} has no Lean project at ${path.join(sub, below) || '.'}` };
+  refuseUnsafeBuildFolders(baseClean, baseRoot);
+  refuseLinksUnderLake(baseClean);
+  if (hasPackages) copyPackages(source, path.join(baseRoot, '.lake', 'packages'), { within: baseClean, work, copies: 1 });
   const baseLog = path.join(work, 'base-build.log');
   const build = runLake(['build', '--no-ansi'], { cwd: baseRoot, env, log: baseLog, timeoutSeconds });
   if (build.status !== 0) {
     const problem = firstProblem(readLog(fs.readFileSync(baseLog, 'utf8')).messages);
-    return { error: `the merged spec ${specBaseFull.slice(0, 12)} does not build (${problem ? describe(problem) : `lake exited with status ${build.status}`})` };
+    return { error: `${baseName} ${specBaseFull.slice(0, 12)} does not build (${problem ? describe(problem) : `lake exited with status ${build.status}`})` };
   }
   const base = dumpOf('base', baseRoot);
   if (base.error) return base;
@@ -1871,17 +2882,18 @@ function leaveRefusal(receipts, full, tree, error) {
 
 // Writes the receipt for a verdict, bound to the commit, and returns the result. A receipt is written
 // for every verdict, so a later verdict for the same commit replaces an earlier one.
-function finish(receipts, full, receipt) {
+function finish(receipts, full, receipt, baseName) {
   const receiptPath = writeReceipt(receipts, full, receipt);
   const code = receipt.accepted ? 'accepted' : receipt.label === LABEL_UNCHECKED ? 'unchecked' : 'failed';
-  return { ok: true, code, ...receipt, receipt: receiptPath, report: reportLines(receipt) };
+  return { ok: true, code, ...receipt, receipt: receiptPath, report: reportLines(receipt, baseName) };
 }
 
-function reportLines(receipt) {
+function reportLines(receipt, baseName = 'the merged spec') {
   const { integrity } = receipt;
   const lines = [receipt.label, `commit ${receipt.commit}`, `tree ${receipt.tree}`, ...receipt.warnings.map((warning) => `warning: ${warning}`)];
-  lines.push(integrity.compared ? `spec base ${integrity.specBase}: statements, frozen paths and added code compared with the merged spec`
+  lines.push(integrity.compared ? `spec base ${integrity.specBase}: statements, frozen paths and added code compared with ${baseName}`
     : 'spec base: none given or recorded, so the statements were not compared with a merged spec and this is not an acceptance');
+  if (integrity.compared && baseName !== 'the merged spec') lines.push('this spec base is not the spec merge commit the run state records, so the engine does not count this receipt as an acceptance');
   lines.push(receipt.allowAxioms ? `allowed axioms: ${receipt.allowAxioms.names} names${receipt.allowAxioms.crates === undefined ? '' : ` in ${receipt.allowAxioms.crates} crate${receipt.allowAxioms.crates === 1 ? '' : 's'}`} from ${receipt.allowAxioms.file} (sha256 ${receipt.allowAxioms.sha256}); a statement that rests on any other non-standard axiom does not pass`
     : 'allowed axioms: no list given, so no statement is held to a list of axioms');
   const { folders, files } = integrity.extraction ?? { folders: [], files: [] };
@@ -1914,6 +2926,7 @@ function parseArguments(argv) {
   const valued = { '--project-root': 'projectRoot', '--commit': 'commit', '--spec-base': 'specBase', '--allow-axioms': 'allowAxioms', '--packages': 'packages', '--receipt-dir': 'receiptDir', '--workdir': 'workdir', '--timeout': 'timeoutSeconds' };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--keep') options.keep = true;
+    else if (argv[i] === '--spec-only') options.specOnly = true;
     else if (valued[argv[i]] && i + 1 < argv.length) { options[valued[argv[i]]] = argv[i + 1]; i += 1; } else refuse('usage', `unknown or incomplete argument ${argv[i]}`);
   }
   if (options.timeoutSeconds !== undefined) {
@@ -1933,7 +2946,7 @@ if (direct) {
     // stdout holds the JSON result and nothing else, so a caller can parse it; the report is for people.
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     process.stderr.write(`${report.join('\n')}\n`);
-    process.exitCode = result.accepted ? 0 : 1;
+    process.exitCode = (result.specOnly ? result.passed : result.accepted) ? 0 : 1;
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
     process.stdout.write(`${JSON.stringify({ ok: false, code: error.code, message: error.message, ...(error.receipt ? { receipt: error.receipt } : {}) }, null, 2)}\n`);

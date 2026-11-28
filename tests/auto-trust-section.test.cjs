@@ -15,6 +15,8 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'fvs-auto-bundle.mjs');
 const COMMIT = 'a'.repeat(40);
+// The spec merge commit the run records, and the one the receipts of these tests were made against.
+const MERGE = '9'.repeat(40);
 const STANDARD = ['propext', 'Classical.choice', 'Quot.sound'];
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');
 
@@ -47,7 +49,7 @@ const FILES = {
   'Demo/Specs/Other.lean': [statement('other_spec', ['libcrux_sha2.impl_hacl.Sha384'])],
 };
 
-function makeProject({ files = FILES, externals = EXTERNALS, receipt = {}, specs = true, prs = [] } = {}) {
+function makeProject({ files = FILES, externals = EXTERNALS, receipt = {}, specs = true, prs = [], merged = true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-trust-')));
   const auto = path.join(root, '.formalising', 'auto-fv');
   fs.mkdirSync(path.join(auto, 'build-check'), { recursive: true });
@@ -61,9 +63,9 @@ function makeProject({ files = FILES, externals = EXTERNALS, receipt = {}, specs
   }
   const fileRows = Object.entries(files).map(([file, statements]) => ({ path: file, sha256: 'e'.repeat(64), status: 'built', reason: null, statements }));
   fs.writeFileSync(path.join(auto, 'build-check', `${COMMIT}.json`), JSON.stringify({ schema: 2, kind: 'fvs-build-check', accepted: true, label: 'accepted (build check)',
-    commit: COMMIT, tree: 'b'.repeat(40), specFiles: fileRows, flags: [], warnings: [], externals: { records: [] }, integrity: { semantic: LEAN }, ...receipt }));
+    commit: COMMIT, tree: 'b'.repeat(40), specFiles: fileRows, flags: [], warnings: [], externals: { records: [] }, integrity: { semantic: LEAN }, specBase: MERGE, ...receipt }));
   if (externals !== null) fs.writeFileSync(path.join(auto, 'externals.json'), JSON.stringify({ schema: 'fvs/auto-externals', schemaVersion: 1, records: externals }));
-  if (specs) fs.writeFileSync(path.join(auto, 'specs.json'), JSON.stringify({ schema: 'fvs/auto-specs', schemaVersion: 1, specs: specRows.map(({ statements, ...row }) => row), prs }));
+  if (specs) fs.writeFileSync(path.join(auto, 'specs.json'), JSON.stringify({ schema: 'fvs/auto-specs', schemaVersion: 1, specs: specRows.map(({ statements, ...row }) => row), prs: merged ? [{ kind: 'spec', merged: true, mergeCommit: MERGE }, ...prs] : prs }));
   return root;
 }
 // Makes the project a git repository with one commit and moves the receipt to that commit, the way a
@@ -145,6 +147,61 @@ describe('pull request trust section', () => {
       assert.equal(held.build.accepted, true, 'the record as it was');
       const changed = EXTERNALS.map((entry) => (entry.id === relied.id ? { ...entry, status: 'open', decision: null } : entry));
       notAccepted(build({ externals: { records: [{ id: relied.id, sha256: digest(relied) }] } }, { externals: changed }), /the externals record std-div it relied on changed after the check/);
+    });
+
+    it('does not count a receipt made against another spec base, with none, or when no spec merge is recorded, and the engine says the same', async () => {
+      const engine = await import('../scripts/fvs-auto.mjs');
+      const other = 'f'.repeat(40);
+      for (const [name, receipt, options, reason] of [
+        ['a spec base that is not the merge', { specBase: other }, {}, new RegExp(`it was made against the spec base ${other}, not against the recorded spec merge ${MERGE}`)],
+        ['no spec base', { specBase: null }, {}, /it was made without a spec base, not against the recorded spec merge/],
+        ['a shortened spec merge', { specBase: MERGE.slice(0, 12) }, {}, /it was made against the spec base 9{12}, not against the recorded spec merge/],
+        ['no merge recorded', {}, { merged: false }, /no spec merge is recorded, so a receipt cannot count as an acceptance/],
+        ['a later merge recorded', {}, { prs: [{ kind: 'spec', merged: true, mergeCommit: other }] }, new RegExp(`it was made against the spec base ${MERGE}, not against the recorded spec merge ${other}`)],
+        ['no run state at all', {}, { specs: false }, /no spec merge is recorded/],
+      ]) {
+        const root = project({ receipt, ...options });
+        notAccepted(api.trustSection({ projectRoot: root, commit: COMMIT }), reason);
+        const verdict = engine.buildCheckReceipt(root, COMMIT);
+        assert.equal(verdict.accepted, false, name);
+        assert.match(verdict.stale, reason, name);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(root, '.formalising', 'auto-fv', 'build-check', `${COMMIT}.json`), 'utf8')).accepted, true, 'the file still says accepted: the verdict is the one the engine reads');
+      }
+      const root = project({});
+      assert.equal(engine.buildCheckReceipt(root, COMMIT).accepted, true, 'against the recorded merge it counts');
+      assert.equal(api.trustSection({ projectRoot: root, commit: COMMIT }).build.accepted, true);
+    });
+
+    it('counts a spec pull request as merged only when its record says merged: true and gives a full lowercase commit hash', async () => {
+      const engine = await import('../scripts/fvs-auto.mjs');
+      const other = 'f'.repeat(40);
+      const open = { kind: 'spec', url: 'https://example.test/pr/1', branch: 'spec', head: other, mergeCommit: MERGE };
+      const none = /no spec merge is recorded, so a receipt cannot count as an acceptance/;
+      for (const [name, pr] of [
+        ['a truthy merged that is not true', { ...open, merged: 'yes' }],
+        ['a merged of 1', { ...open, merged: 1 }],
+        ['an open pull request with a stray commit field', { kind: 'spec', url: open.url, branch: open.branch, head: MERGE, commit: MERGE }],
+        ['a shortened merge commit', { kind: 'spec', merged: true, mergeCommit: MERGE.slice(0, 12) }],
+        ['an upper-case merge commit', { kind: 'spec', merged: true, mergeCommit: 'A'.repeat(40) }],
+      ]) {
+        const root = project({ receipt: { specBase: pr.mergeCommit ?? MERGE }, merged: false, prs: [pr] });
+        notAccepted(api.trustSection({ projectRoot: root, commit: COMMIT }), none);
+        const verdict = engine.buildCheckReceipt(root, COMMIT);
+        assert.equal(verdict.accepted, false, name);
+        assert.match(verdict.stale, none, name);
+      }
+      // A later landing that is malformed is the latest landing and is not a merge: the earlier merge does not come back, in the check or in the engine.
+      for (const bad of [MERGE.slice(0, 12), 'A'.repeat(40)]) {
+        const reverted = project({ receipt: { specBase: MERGE }, prs: [{ kind: 'spec', merged: true, mergeCommit: bad }] });
+        notAccepted(api.trustSection({ projectRoot: reverted, commit: COMMIT }), none);
+        const verdict = engine.buildCheckReceipt(reverted, COMMIT);
+        assert.equal(verdict.accepted, false, bad);
+        assert.match(verdict.stale, none, bad);
+      }
+      // A later pull request that is not merged does not hide the merge that is, and the check and the engine read the same one.
+      const later = project({ prs: [{ ...open, merged: 'yes', mergeCommit: other }] });
+      assert.equal(engine.buildCheckReceipt(later, COMMIT).accepted, true);
+      assert.equal(api.trustSection({ projectRoot: later, commit: COMMIT }).build.accepted, true);
     });
 
     it('keeps the label of a build check that did not accept the commit', () => {

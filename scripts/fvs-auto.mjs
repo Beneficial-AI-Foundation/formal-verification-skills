@@ -20,6 +20,7 @@ import {
   which,
 } from './fvs-probe-inventory.mjs';
 import { selectProbeToolPaths } from './fvs-probe-linux.mjs';
+import { landedSpecPr, recordedSpecMerge } from './fvs-build-check.mjs';
 
 const GREEN = 'supported-and-tested';
 
@@ -1312,7 +1313,7 @@ function crateReport(context, acceptance = null) {
 // The per-crate acceptance at the head of the open proof PR, once an accepting receipt for it
 // was made against the recorded spec merge; null before that, and for a single-crate project.
 function proofAcceptance(root, state, specs, context) {
-  const specMerge = (specs?.prs ?? []).filter((pr) => pr.kind === 'spec' && pr.merged).at(-1);
+  const specMerge = landedSpecPr(specs);
   if (!context || !specMerge) return null;
   const proofPr = specs.prs.slice(specs.prs.lastIndexOf(specMerge) + 1).filter((pr) => pr.kind === 'proof' && !pr.merged).at(-1);
   const receipt = proofPr ? buildCheckReceipt(root, proofPr.head) : null;
@@ -2011,6 +2012,16 @@ function stitchStale(root, checked) {
 // the authority the check used is not the one on record, so the check has to run again.
 function staleReason(root, receipt) {
   if (receipt.schema !== BUILD_CHECK_RECEIPT_SCHEMA) return `it is a version ${receipt.schema ?? 'unknown'} receipt, made before the build check compared the statements with the merged spec in Lean (this engine reads version ${BUILD_CHECK_RECEIPT_SCHEMA})`;
+  // An acceptance holds the statements to the recorded spec merge and to nothing else: a receipt made with no spec
+  // base, or against another commit (a preliminary check, or a merge that is not recorded), proves nothing about them.
+  // This is the one place that says so, so read-state, the per-crate report and the trust section share the verdict.
+  let specs;
+  try { specs = loadSpecs(root); } catch { return 'the recorded spec merge cannot be read, so the receipt cannot be held to it'; }
+  // The same recorded merge the build check holds its spec base to: a pull request counts as merged only when its record says
+  // `merged: true` and gives a full commit hash.
+  const merged = recordedSpecMerge(specs);
+  if (merged === null) return 'no spec merge is recorded, so a receipt cannot count as an acceptance of statements held to the merged spec';
+  if (receipt.specBase !== merged) return `it was made ${typeof receipt.specBase === 'string' ? `against the spec base ${receipt.specBase}` : 'without a spec base'}, not against the recorded spec merge ${merged}`;
   if (!hasLeanComparison(receipt.integrity?.semantic)) return 'it carries no Lean-level comparison of the statements with the merged spec (integrity.semantic)';
   const bound = receipt.externals;
   if (!bound || !Array.isArray(bound.records)) return 'it does not list the externals records it relied on (an older build check wrote it)';
@@ -2045,9 +2056,9 @@ export function buildCheckReceipt(root, head) {
     return null;
   }
 }
-// The owner's change per spec file at the last spec merge; a later review round clears it.
+// The owner's change per spec file at the last spec merge (read through the one definition of a landed spec PR); a later review round clears it.
 function ownerChangesOf(specs) {
-  const merge = (specs?.prs ?? []).filter((pr) => pr.kind === 'spec' && pr.merged).at(-1);
+  const merge = landedSpecPr(specs);
   const rows = new Map(currentSpecRows(specs).map((row) => [row.specFile, row]));
   return new Map((merge?.ownerChanges ?? []).filter((entry) => rows.get(entry.specFile)?.recordedAt <= merge.recordedAt)
     .map((entry) => [entry.specFile, entry.change]));
@@ -2247,7 +2258,7 @@ function progress(root, state, specs = null) {
   const unsettled = scopeUnsettled(state.extraction);
   if (unsettled !== null) return { phase: 'extract', warnings: [], nextAction: `Rerun /fvs:auto-extract: ${unsettled}.${settleAdvice(state.extraction)}` };
   // A recorded spec PR merge starts the proof phase.
-  const specMerge = (specs?.prs ?? []).filter((pr) => pr.kind === 'spec' && pr.merged).at(-1);
+  const specMerge = landedSpecPr(specs);
   const stageName = specMerge ? 'auto-execute' : 'auto-top-specs';
   // Recomputed from the recorded profile, never read from a stored field.
   const stage = readiness(state.profile).find((entry) => entry.stage === stageName);

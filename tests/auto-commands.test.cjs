@@ -1821,6 +1821,25 @@ describe('spec phase: record-spec and spec-status', () => {
     assert.match(refactor.warnings.at(-1), /^the spec refactor PR https:\/\/example\.invalid\/pr\/2 is open: after the owner merges it/);
   });
 
+  it('a later spec landing with a malformed merge commit does not bring the earlier merge back as the spec base', () => {
+    const root = project();
+    init(root);
+    const { out } = prepared(root);
+    assert.equal(record(root, out, 0).code, 'recorded');
+    assert.equal(recordMerge(root, 'HEAD').status, 0);
+    assert.equal(auto.readState({ projectRoot: root }).phase, 'proofs');
+    const file = path.join(root, '.formalising', 'auto-fv', 'specs.json');
+    const specs = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const bad of ['abc1234', 'F'.repeat(40), 'g'.repeat(40)]) {
+      fs.writeFileSync(file, JSON.stringify({ ...specs, prs: [...specs.prs, { kind: 'spec', merged: true, mergeCommit: bad, recordedAt: '2026-11-18T00:00:00.000Z' }] }));
+      const view = auto.readState({ projectRoot: root });
+      assert.notEqual(view.phase, 'proofs', `a landing with ${bad} is the latest, and it is not a merge`);
+      assert.doesNotMatch(view.nextAction, /^The spec PR merge is recorded at/);
+    }
+    fs.writeFileSync(file, JSON.stringify({ ...specs, prs: [...specs.prs, { kind: 'spec', url: 'https://example.invalid/pr/9', branch: 'refactor', head: 'a'.repeat(40), merged: 'yes', mergeCommit: 'b'.repeat(40) }] }));
+    assert.equal(auto.readState({ projectRoot: root }).phase, 'proofs', 'an open pull request with a truthy merged does not hide the merge that is recorded');
+  });
+
   it('a recorded proof PR reaches done only with an accepting build-check receipt for its head', () => {
     const root = project();
     init(root);

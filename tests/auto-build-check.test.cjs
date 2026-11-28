@@ -25,11 +25,13 @@ const LAKEFILE = (extra = '') => `name = "fixture"\ndefaultTargets = ["Specs"]\n
 
 const STUB_LAKE = `#!/bin/sh
 if [ "$1" = "--version" ]; then echo "Lake version 5.0.0-stub"; exit 0; fi
+if [ "$1" = query ]; then exec "$NODE" "$STUB/query.js" "$2"; fi
 if [ "$1" = build ] && [ "$2" = --no-build ]; then
   files=""
   for a in "$@"; do case "$a" in *.lean) files="$files $a";; esac; done
   if [ -z "$files" ]; then
-    if [ -f "$STUB/preflight" ]; then cat "$STUB/preflight"; exit 3; fi
+    if [ -f "$STUB/preflight" ]; then cat "$STUB/preflight"; if [ -f "$STUB/preflight-kill" ]; then kill -KILL $$; fi; exit "$(cat "$STUB/preflight-status" 2>/dev/null || echo 3)"; fi
+    if [ -f "$STUB/preflight-status" ]; then exit "$(cat "$STUB/preflight-status")"; fi
     exit 0
   fi
   # A source check: up to date when the file has a .olean under its path or under a suffix of its path.
@@ -47,6 +49,10 @@ fi
 side=head
 case "$(pwd)" in */fvs-build-check-*/base|*/fvs-build-check-*/base/*) side=base;; esac
 if [ "$1" = env ] && [ "$2" = printenv ]; then pwd; exit 0; fi
+if [ "$1" = env ] && [ "$4" != "\${4%/Statement.lean}" ]; then
+  cp "$5" "$STUB/statement-args.json"
+  exec "$NODE" "$STUB/statement.js" "$5"
+fi
 if [ "$1" = env ]; then
   pwd > "$STUB/dump-$side-cwd"
   echo "$LEAN_NUM_THREADS" > "$STUB/dump-$side-threads"
@@ -65,6 +71,8 @@ if [ "$1" = build ]; then
     echo $! > "$STUB/child-pid"
     wait
   fi
+  if [ -L .lake/packages ]; then echo yes > "$STUB/packages-link"; fi
+  if [ -f "$STUB/plant" ] && [ -z "$tag" ]; then ln -s "$(sed -n 2p "$STUB/plant")" "$(sed -n 1p "$STUB/plant")"; fi
   ls .lake/build > "$STUB/\${tag}prebuild-listing" 2>&1
   if [ -f "$STUB/manifest-after" ] && [ -z "$tag" ]; then cp "$STUB/manifest-after" lake-manifest.json; fi
   cat Specs/A.lean > "$STUB/\${tag}seen-A.lean" 2>/dev/null
@@ -78,9 +86,11 @@ if [ "$1" = build ]; then
       fi
     done < "$list"
   fi
+  if [ -z "$tag" ] && [ ! -f "$STUB/no-ileans" ]; then "$NODE" "$STUB/ilean.js"; fi
   if [ -f "$STUB/\${tag}build.out" ] || [ -f "$STUB/build.out" ]; then
     if [ -f "$STUB/\${tag}build.out" ]; then cat "$STUB/\${tag}build.out"; elif [ -z "$tag" ]; then cat "$STUB/build.out"; fi
   fi
+  if [ -f "$STUB/build.err" ] && [ -z "$tag" ]; then cat "$STUB/build.err" >&2; fi
   if [ -f "$STUB/\${tag}status" ]; then exit "$(cat "$STUB/\${tag}status")"; fi
   if [ -z "$tag" ] && [ -f "$STUB/status" ]; then exit "$(cat "$STUB/status")"; fi
   exit 0
@@ -125,6 +135,66 @@ if (side === 'head') {
 }
 `;
 
+// What the stub writes where Lake writes the .ilean files of a build: for every recall that the text reader credits to a
+// theorem, a use of that theorem at the recall and the declaration at the theorem (a recall that the text resolves
+// one way and Lean another is made by a file "ilean-resolve.json", which maps the name written in a recall to the
+// constant to resolve it to, or to null for none).
+const STUB_ILEAN = `const fs = require('node:fs');
+const path = require('node:path');
+(async () => {
+  const { specStageProblems } = await import('__SCRIPT__');
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.name === '.lake' || e.name === '.git' ? [] : e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+  const head = new Map(walk(process.cwd()).filter((f) => f.endsWith('.lean')).map((f) => [path.relative(process.cwd(), f).split(path.sep).join('/'), { text: () => fs.readFileSync(f, 'utf8') }]));
+  const stage = specStageProblems(head);
+  const override = fs.existsSync(process.env.STUB + '/ilean-resolve.json') ? JSON.parse(fs.readFileSync(process.env.STUB + '/ilean-resolve.json', 'utf8')) : {};
+  const map = fs.existsSync(process.env.STUB + '/module-map.json') ? JSON.parse(fs.readFileSync(process.env.STUB + '/module-map.json', 'utf8')) : {};
+  const moduleOf = (rel) => map[rel] ?? rel.replace(/\\.lean$/, '').split('/').join('.');
+  const files = new Map();
+  const ofModule = (m) => { if (!files.has(m)) files.set(m, { version: 5, module: m, references: {} }); return files.get(m).references; };
+  const file = (rel) => ofModule(moduleOf(rel));
+  const defs = fs.existsSync(process.env.STUB + '/ilean-definition.json') ? JSON.parse(fs.readFileSync(process.env.STUB + '/ilean-definition.json', 'utf8')) : {};
+  const entry = (refs, m, n) => { const key = JSON.stringify({ c: { m, n } }); refs[key] ??= { usages: [] }; return refs[key]; };
+  for (const pair of stage.pairs) {
+    const theoremModule = moduleOf(pair.theoremRel);
+    file(pair.theoremRel);
+    const declaredIn = defs[pair.theorem.qualified] ?? theoremModule;
+    entry(ofModule(declaredIn), declaredIn, pair.theorem.qualified).definition = [pair.theorem.line0, pair.theorem.col16, pair.theorem.line0, pair.theorem.col16 + 1];
+    const resolved = pair.recall.raw in override ? override[pair.recall.raw] : { m: declaredIn, n: pair.theorem.qualified };
+    if (resolved !== null) entry(file(pair.recallRel), resolved.m, resolved.n).usages.push([pair.recall.line0, pair.recall.col16, pair.recall.line0, pair.recall.col16 + 1]);
+    else file(pair.recallRel);
+  }
+  for (const [rel, m] of Object.entries(map)) if (fs.existsSync(rel)) ofModule(m);
+  for (const [m, content] of files) {
+    const target = path.join('.lake', 'build', 'lib', 'lean', ...m.split('.')) + '.ilean';
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, JSON.stringify(content));
+  }
+})();
+`;
+
+// What the stub prints for the Lean program that asks whether the type of a theorem rests on sorry: no, unless the
+// test names the theorem in "type-sorry" (one name a line); "statement-fail" makes it exit with that status, and
+// "statement-garbage" makes it print something that is not an answer.
+const STUB_STATEMENT = `const fs = require('node:fs');
+const stub = process.env.STUB;
+if (fs.existsSync(stub + '/statement-fail')) { console.error('stub: the Lean program failed'); process.exit(Number(fs.readFileSync(stub + '/statement-fail', 'utf8')) || 1); }
+if (fs.existsSync(stub + '/statement-garbage')) { console.log('not json'); process.exit(0); }
+const names = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).names;
+const bad = fs.existsSync(stub + '/type-sorry') ? fs.readFileSync(stub + '/type-sorry', 'utf8').split('\\n') : [];
+for (const n of names) console.log(JSON.stringify({ n, sorry: bad.includes(n) }));
+`;
+
+const STUB_QUERY = `const fs = require('node:fs');
+const path = require('node:path');
+const target = process.argv[2].replace(/^\\+/, '').replace(/:lean$/, '');
+const stub = process.env.STUB;
+const map = fs.existsSync(stub + '/module-map.json') ? JSON.parse(fs.readFileSync(stub + '/module-map.json', 'utf8')) : {};
+const rel = Object.keys(map).find((name) => map[name] === target) ?? target.split('.').join('/') + '.lean';
+if (fs.existsSync(stub + '/query-fail') || (fs.existsSync(stub + '/query-fail-for') && fs.readFileSync(stub + '/query-fail-for', 'utf8').split('\\n').includes(target)) || !fs.existsSync(path.join(process.cwd(), rel))) { console.error('error: unknown module ' + target); process.exit(1); }
+const override = fs.existsSync(stub + '/query-source.json') ? JSON.parse(fs.readFileSync(stub + '/query-source.json', 'utf8')) : {};
+console.log(path.join(process.cwd(), override[target] ?? rel));
+`;
+
 const sh = (cwd, file, args, env = {}) => {
   const clean = { ...process.env };
   for (const key of Object.keys(clean)) if (key.startsWith('GIT_')) delete clean[key];
@@ -137,9 +207,14 @@ const git = (cwd, ...args) => {
 };
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
 
+// Every folder a test makes is removed when the file is done, so the run leaves nothing in the temporary folder.
+const madeFolders = [];
+after(() => { for (const folder of madeFolders) fs.rmSync(folder, { recursive: true, force: true }); });
+
 // A git repository holding a Lean project (optionally one folder down) and a prebuilt package.
-function fixture({ spec = SPEC, sub = '', files = {}, attributes = '', manifestExtra = [], dsl = false } = {}) {
+function fixture({ spec = SPEC, sub = '', files = {}, attributes = '', manifestExtra = [], dsl = false, noDeps = false } = {}) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-')));
+  madeFolders.push(base);
   const repo = path.join(base, 'repo');
   const lean = path.join(repo, sub);
   const stub = path.join(base, 'stub');
@@ -148,19 +223,25 @@ function fixture({ spec = SPEC, sub = '', files = {}, attributes = '', manifestE
   fs.mkdirSync(stub);
   write(path.join(bin, 'lake'), STUB_LAKE);
   write(path.join(stub, 'dump.js'), STUB_DUMP);
+  write(path.join(stub, 'ilean.js'), STUB_ILEAN.replace('__SCRIPT__', require('node:url').pathToFileURL(path.join(__dirname, '..', 'scripts', 'fvs-build-check.mjs')).href));
+  write(path.join(stub, 'statement.js'), STUB_STATEMENT);
+  write(path.join(stub, 'query.js'), STUB_QUERY);
   fs.chmodSync(path.join(bin, 'lake'), 0o755);
   git(repo, 'init', '-q', '-b', 'main');
   const dep = path.join(lean, '.lake', 'packages', 'dep');
-  write(path.join(dep, 'Dep.lean'), 'def Dep.x := 1\n');
-  git(dep, 'init', '-q', '-b', 'main');
-  git(dep, 'add', '-A');
-  git(dep, 'commit', '-q', '-m', 'dep');
-  const rev = git(dep, 'rev-parse', 'HEAD');
+  let rev = null;
+  if (!noDeps) {
+    write(path.join(dep, 'Dep.lean'), 'def Dep.x := 1\n');
+    git(dep, 'init', '-q', '-b', 'main');
+    git(dep, 'add', '-A');
+    git(dep, 'commit', '-q', '-m', 'dep');
+    rev = git(dep, 'rev-parse', 'HEAD');
+  }
   write(path.join(repo, '.gitignore'), '.lake/\n');
   if (attributes) write(path.join(repo, '.gitattributes'), attributes);
   if (!dsl) write(path.join(lean, 'lakefile.toml'), LAKEFILE());
   write(path.join(lean, 'lean-toolchain'), 'leanprover/lean4:v4.35.0\n');
-  write(path.join(lean, 'lake-manifest.json'), JSON.stringify({ version: '1.1.0', packages: [{ type: 'git', name: 'dep', url: 'https://example.invalid/dep', rev, inputRev: 'main', configFile: 'lakefile.toml', inherited: false }, ...manifestExtra] }));
+  write(path.join(lean, 'lake-manifest.json'), JSON.stringify({ version: '1.1.0', packages: [...(noDeps ? [] : [{ type: 'git', name: 'dep', url: 'https://example.invalid/dep', rev, inputRev: 'main', configFile: 'lakefile.toml', inherited: false }]), ...manifestExtra] }));
   write(path.join(lean, 'Specs', 'A.lean'), spec);
   for (const [name, text] of Object.entries(files)) write(path.join(lean, name), text);
   git(repo, 'add', '-A');
@@ -174,10 +255,12 @@ function fixture({ spec = SPEC, sub = '', files = {}, attributes = '', manifestE
 
 // A check with no --spec-base given is held to the commit itself, so these tests ask for the checks they
 // are about; `noBase` runs the check with no spec base at all.
-function check(fx, { args = [], root = fx.repo, commit = fx.commit, noBase = false, preflight, out, status, oleans = ['Specs/A'], baseOleans, baseStatus, baseOut, dump = {}, dumpFail = {}, env = {} } = {}) {
+function check(fx, { args = [], root = fx.repo, commit = fx.commit, noBase = false, workdir = fx.work, preflight, preflightStatus, out, err, status, oleans = ['Specs/A'], baseOleans, baseStatus, baseOut, dump = {}, dumpFail = {}, env = {} } = {}) {
   if (!noBase && !args.includes('--spec-base') && /^[0-9a-f]{7,64}$/i.test(commit)) args = ['--spec-base', commit, ...args];
   if (preflight) write(path.join(fx.stub, 'preflight'), preflight);
+  if (preflightStatus !== undefined) write(path.join(fx.stub, 'preflight-status'), String(preflightStatus));
   if (out) write(path.join(fx.stub, 'build.out'), out);
+  if (err) write(path.join(fx.stub, 'build.err'), err);
   if (baseOut) write(path.join(fx.stub, 'base-build.out'), baseOut);
   if (status !== undefined) write(path.join(fx.stub, 'status'), String(status));
   if (baseStatus !== undefined) write(path.join(fx.stub, 'base-status'), String(baseStatus));
@@ -188,7 +271,7 @@ function check(fx, { args = [], root = fx.repo, commit = fx.commit, noBase = fal
     if (dump[side] !== undefined) write(path.join(fx.stub, `dump-${side}.jsonl`), dump[side]);
     if (dumpFail[side] !== undefined) write(path.join(fx.stub, `dump-${side}-fail`), String(dumpFail[side]));
   }
-  const run = sh(fx.base, process.execPath, [SCRIPT, '--project-root', root, '--commit', commit, '--receipt-dir', fx.receipts, '--workdir', fx.work, ...args], { PATH: `${fx.bin}${path.delimiter}${process.env.PATH}`, STUB: fx.stub, NODE: process.execPath, TMPDIR: fx.base, ...env });
+  const run = sh(fx.base, process.execPath, [SCRIPT, '--project-root', root, '--commit', commit, '--receipt-dir', fx.receipts, ...(workdir === null ? [] : ['--workdir', workdir]), ...args], { PATH: `${fx.bin}${path.delimiter}${process.env.PATH}`, STUB: fx.stub, NODE: process.execPath, TMPDIR: fx.base, ...env });
   let json = null;
   try { json = JSON.parse(run.stdout); } catch { /* reported by the assertions */ }
   return { status: run.status, json, stdout: run.stdout, stderr: run.stderr };
@@ -280,7 +363,8 @@ describe('a build that passes', () => {
     const result = check(fx, { root: fx.repo });
     assert.equal(result.json.accepted, true, JSON.stringify(result.json));
     assert.equal(result.json.leanRoot, 'formal');
-    assert.equal(check(fx, { root: path.join(fx.repo, 'formal') }).json.accepted, true);
+    // The first check left an acceptance for the commit, and a base that is not the recorded merge would replace it: the second one keeps its own receipts.
+    assert.equal(check(fx, { root: path.join(fx.repo, 'formal'), args: ['--receipt-dir', path.join(fx.base, 'receipts-second')] }).json.accepted, true);
   });
 });
 
@@ -596,7 +680,7 @@ describe('a check that is refused or does not finish leaves no accepting receipt
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 
   test('a recheck refused after an acceptance replaces the acceptance: the externals it needs became unreadable', () => {
-    const fx = layered();
+    const fx = layered({ recorded: true });
     const first = checkTip(fx);
     assert.equal(first.json.accepted, true, first.stderr);
     assert.equal(left(fx, fx.tip).accepted, true);
@@ -615,17 +699,21 @@ describe('a check that is refused or does not finish leaves no accepting receipt
     assert.equal(left(fx, fx.tip).accepted, true);
   });
 
-  test('a spec base that is not the recorded merge refuses and leaves a non-accepting receipt as well', () => {
+  test('a spec base that is not the recorded merge does not replace an acceptance of the commit, and the acceptance stays as it was', () => {
     const fx = layered({ recorded: true });
     assert.equal(check(fx, { commit: fx.tip, oleans: OLEANS, noBase: true }).json.accepted, true);
+    const kept = fs.readFileSync(path.join(fx.receipts, `${fx.tip}.json`), 'utf8');
     const result = check(fx, { commit: fx.tip, args: ['--spec-base', fx.tip], oleans: OLEANS });
-    assert.equal(result.json.code, 'spec-base-mismatch');
-    assert.equal(left(fx, fx.tip).accepted, false);
-    assert.equal(left(fx, fx.tip).refusal.code, 'spec-base-mismatch');
+    assert.equal(result.status, 2);
+    assert.equal(result.json.code, 'spec-base-would-replace-acceptance');
+    assert.match(result.json.message, /another --receipt-dir/);
+    assert.equal(Object.hasOwn(result.json, 'receipt'), false);
+    assert.equal(fs.readFileSync(path.join(fx.receipts, `${fx.tip}.json`), 'utf8'), kept, 'the acceptance is byte for byte what it was');
+    assert.equal(left(fx, fx.tip).accepted, true);
   });
 
   test('a check that dies while it builds leaves a receipt that is not an acceptance', async () => {
-    const fx = layered();
+    const fx = layered({ recorded: true });
     assert.equal(checkTip(fx).json.accepted, true);
     write(path.join(fx.stub, 'hang'), '');
     const child = spawn(process.execPath, [SCRIPT, '--project-root', fx.repo, '--commit', fx.tip, '--spec-base', fx.merged, '--receipt-dir', fx.receipts, '--workdir', fx.work],
@@ -721,6 +809,10 @@ function layered({ head = HEAD_FILES, base = BASE_FILES, remove = [], lakefile =
   if (externals) write(path.join(state, 'externals.json'), JSON.stringify(externals));
   if (recorded) write(path.join(state, 'specs.json'), JSON.stringify({ schema: 'fvs/auto-specs', schemaVersion: 1, prs: [{ kind: 'spec', merged: true, mergeCommit: merged, recordedAt: '2026-11-17T00:00:00Z' }] }));
   return { ...fx, merged, tip: git(fx.repo, 'rev-parse', 'HEAD') };
+}
+// Records the spec merge in the run state, so that a check against that commit is the one the engine counts.
+function recordMerge(fx, commit = fx.commit) {
+  write(path.join(fx.repo, '.formalising', 'auto-fv', 'specs.json'), JSON.stringify({ schema: 'fvs/auto-specs', schemaVersion: 1, prs: [{ kind: 'spec', merged: true, mergeCommit: commit, recordedAt: '2026-11-17T00:00:00Z' }] }));
 }
 const checkTip = (fx, options = {}) => check(fx, { commit: fx.tip, args: ['--spec-base', fx.merged], oleans: OLEANS, ...options });
 const noBuild = (fx) => assert.equal(fs.existsSync(path.join(fx.stub, 'build-cwd')), false, 'no build ran');
@@ -965,7 +1057,7 @@ describe('the merged spec: changes that are refused', () => {
   });
 
   test('a failed verdict replaces an accepted receipt that an earlier run left for the same commit', () => {
-    const fx = layered({ head: { ...HEAD_FILES, 'formal/specs/Specs/A.lean': SPEC_HEAD.replace('0 < n', '0 ≤ n') } });
+    const fx = layered({ recorded: true, head: { ...HEAD_FILES, 'formal/specs/Specs/A.lean': SPEC_HEAD.replace('0 < n', '0 ≤ n') } });
     assert.equal(check(fx, { commit: fx.tip, oleans: OLEANS, args: ['--spec-base', fx.tip] }).json.accepted, true, 'held to itself, nothing differs');
     const receiptFile = path.join(fx.receipts, `${fx.tip}.json`);
     assert.equal(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).accepted, true);
@@ -1615,9 +1707,7 @@ describe('the allowed axioms', () => {
       assert.equal(result.status, 2, bad);
       assert.equal(result.json.code, 'allow-axioms-invalid', bad);
     }
-    const left = JSON.parse(fs.readFileSync(path.join(fx.receipts, `${fx.commit}.json`), 'utf8'));
-    assert.equal(left.accepted, false, 'the refusal left a non-accepting receipt');
-    assert.equal(left.refusal.code, 'allow-axioms-invalid');
+    assert.equal(fs.existsSync(path.join(fx.receipts, `${fx.commit}.json`)), false, 'a refusal before the check starts writes no receipt');
     assert.equal(check(fx, { args: ['--allow-axioms'] }).json.code, 'usage');
   });
 
@@ -1687,11 +1777,47 @@ describe('the allowed axioms', () => {
 });
 
 describe('the spec base itself', () => {
-  test('refuses a --spec-base that is not the recorded spec merge', () => {
+  test('runs a --spec-base that is not the recorded spec merge, and says in its report and its words that the base is not the merged spec', () => {
     const fx = layered({ recorded: true });
     const result = check(fx, { commit: fx.tip, args: ['--spec-base', fx.tip], oleans: OLEANS });
-    assert.equal(result.status, 2, result.stderr);
-    assert.equal(result.json.code, 'spec-base-mismatch');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.json.specBase, fx.tip, 'the given base wins over the recorded merge');
+    assert.match(result.stderr, /compared with the spec base\n|compared with the spec base$/m);
+    assert.match(result.stderr, /not the spec merge commit the run state records, so the engine does not count this receipt/);
+    assert.doesNotMatch(result.stderr, /compared with the merged spec/);
+    // The recorded merge itself keeps the old words, and is not flagged.
+    const again = layered({ recorded: true });
+    const plain = check(again, { commit: again.tip, noBase: true, oleans: OLEANS });
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stderr, /compared with the merged spec/);
+    assert.doesNotMatch(plain.stderr, /does not count this receipt/);
+  });
+
+  test('a preliminary check with another --spec-base and another --receipt-dir runs, and the acceptance in the default folder is as it was', () => {
+    const fx = layered({ recorded: true });
+    assert.equal(check(fx, { commit: fx.tip, oleans: OLEANS, noBase: true }).json.accepted, true);
+    const kept = fs.readFileSync(path.join(fx.receipts, `${fx.tip}.json`), 'utf8');
+    const elsewhere = path.join(fx.base, 'preliminary');
+    const result = sh(fx.base, process.execPath, [SCRIPT, '--project-root', fx.repo, '--commit', fx.tip, '--spec-base', fx.tip, '--receipt-dir', elsewhere, '--workdir', fx.work],
+      { PATH: `${fx.bin}${path.delimiter}${process.env.PATH}`, STUB: fx.stub, NODE: process.execPath, TMPDIR: fx.base });
+    assert.equal(result.status, 0, result.stderr);
+    const json = JSON.parse(result.stdout);
+    assert.equal(json.specBase, fx.tip);
+    assert.equal(json.receipt, path.join(elsewhere, `${fx.tip}.json`));
+    assert.equal(fs.readFileSync(path.join(fx.receipts, `${fx.tip}.json`), 'utf8'), kept, 'the acceptance against the recorded merge is byte for byte what it was');
+  });
+
+  test('a --spec-base that is not an ancestor of the commit is still refused, and a refusal before the check starts changes no receipt', () => {
+    const fx = layered({ recorded: true });
+    assert.equal(check(fx, { commit: fx.tip, oleans: OLEANS, noBase: true }).json.accepted, true);
+    const kept = fs.readFileSync(path.join(fx.receipts, `${fx.tip}.json`), 'utf8');
+    git(fx.repo, 'checkout', '-q', '--orphan', 'unrelated');
+    git(fx.repo, 'commit', '-q', '--allow-empty', '-m', 'unrelated');
+    const stranger = git(fx.repo, 'rev-parse', 'HEAD');
+    const result = check(fx, { commit: fx.tip, args: ['--spec-base', stranger], oleans: OLEANS });
+    assert.equal(result.status, 2);
+    assert.equal(result.json.code, 'spec-base-not-ancestor');
+    assert.equal(fs.readFileSync(path.join(fx.receipts, `${fx.tip}.json`), 'utf8'), kept);
   });
 
   test('refuses a spec base that is not in the history of the commit, and one that does not exist', () => {
@@ -1711,11 +1837,31 @@ describe('the spec base itself', () => {
   });
 
   test('the last merged spec pull request is the base', async () => {
-    const { recordedSpecMerge } = await library();
-    const prs = [{ kind: 'spec', merged: true, mergeCommit: 'a' }, { kind: 'proof', merged: true, mergeCommit: 'p' }, { kind: 'spec', merged: true, mergeCommit: 'b' }, { kind: 'spec', url: 'u', branch: 'b', head: 'h' }];
-    assert.equal(recordedSpecMerge({ prs }), 'b');
+    const { recordedSpecMerge, landedSpecPr } = await library();
+    const [a, p, b] = ['a', 'b', 'c'].map((digit) => digit.repeat(40));
+    const prs = [{ kind: 'spec', merged: true, mergeCommit: a }, { kind: 'proof', merged: true, mergeCommit: p }, { kind: 'spec', merged: true, mergeCommit: b }, { kind: 'spec', url: 'u', branch: 'b', head: 'h' }];
+    assert.equal(recordedSpecMerge({ prs }), b);
     assert.equal(recordedSpecMerge({ prs: [] }), null);
     assert.equal(recordedSpecMerge(null), null);
+    // Only a record that says `merged: true` and gives a full lowercase hash is a landed spec: an open pull request with a
+    // truthy merged field, a stray commit field, a short or upper-case hash never is, and does not hide an earlier merge.
+    const open = { kind: 'spec', url: 'u', branch: 'b', head: 'h' };
+    assert.equal(recordedSpecMerge({ prs: [{ kind: 'spec', merged: true, mergeCommit: a }, { ...open, merged: 'yes', mergeCommit: b }] }), a, 'a truthy merged that is not true');
+    assert.equal(recordedSpecMerge({ prs: [{ kind: 'spec', merged: true, mergeCommit: a }, { ...open, merged: 1, mergeCommit: b }] }), a);
+    assert.equal(recordedSpecMerge({ prs: [{ kind: 'spec', merged: true, mergeCommit: a }, { ...open, commit: b }] }), a, 'a stray commit field');
+    assert.equal(recordedSpecMerge({ prs: [{ kind: 'spec', merged: true, mergeCommit: b.toUpperCase() }] }), null, 'an upper-case hash');
+    // The latest landing is chosen first and judged after: a landing whose hash is malformed does not bring an older base back.
+    for (const bad of [b.slice(0, 12), b.toUpperCase(), `${b.slice(0, 39)}g`, '', undefined, 7, `${b}0`]) {
+      assert.equal(recordedSpecMerge({ prs: [{ kind: 'spec', merged: true, mergeCommit: a }, { kind: 'spec', merged: true, mergeCommit: bad }] }), null, `a later landing with ${JSON.stringify(bad)}`);
+      assert.equal(landedSpecPr({ prs: [{ kind: 'spec', merged: true, mergeCommit: a }, { kind: 'spec', merged: true, mergeCommit: bad }] }), null);
+    }
+    // A one-element array reads as its text in a pattern test; it is not a hash.
+    assert.equal(recordedSpecMerge({ prs: [{ kind: 'spec', merged: true, mergeCommit: [a] }] }), null, 'an array holding a hash');
+    assert.equal(recordedSpecMerge({ prs: [{ kind: 'spec', merged: true, mergeCommit: a }, { kind: 'spec', merged: true, mergeCommit: [b] }] }), null, 'a later array does not bring the earlier base back');
+    assert.equal(landedSpecPr({ prs: [{ kind: 'spec', merged: true, mergeCommit: [a] }] }), null);
+    // A later record that is not a landing at all (an open pull request, a proof landing) leaves the earlier landing as the base.
+    for (const merged of ['yes', 1, 'true', false, undefined]) assert.equal(recordedSpecMerge({ prs: [{ kind: 'spec', merged: true, mergeCommit: a }, { ...open, merged, mergeCommit: b }] }), a, `merged: ${JSON.stringify(merged)}`);
+    assert.equal(landedSpecPr({ prs: [{ kind: 'spec', merged: true, mergeCommit: a }, { kind: 'proof', merged: true, mergeCommit: p }] }).mergeCommit, a);
   });
 });
 
@@ -1921,10 +2067,13 @@ describe('the Lean program: what runs, and what an unusable run means', () => {
   });
 
   test('a merged spec that does not build cannot be compared with, so the head is not accepted', () => {
-    const fx = layered();
+    const fx = layered({ recorded: true });
     const result = checkTip(fx, { baseStatus: 1, baseOut: 'error: Specs/A.lean:3:0: unknown identifier\n' });
     assert.equal(result.status, 1);
     assert.match(result.json.label, /the Lean check could not run: the merged spec [0-9a-f]{12} does not build/);
+    const other = layered();
+    const loose = checkTip(other, { baseStatus: 1, baseOut: 'error: Specs/A.lean:3:0: unknown identifier\n' });
+    assert.match(loose.json.label, /the Lean check could not run: the spec base [0-9a-f]{12} does not build/, 'a base that is not the recorded merge is not called the merged spec');
   });
 });
 
@@ -2727,4 +2876,1518 @@ describe('the real libcrux-hmac rc2 range', { skip: haveReal ? false : 'FVS_RC2_
     assert.deepEqual([...new Set(partial.map((problem) => problem.kind))], ['allowed-axioms-crate-unknown']);
     assert.deepEqual([...new Set(partial.map((problem) => problem.file))], [files[0]]);
   });
+});
+
+// ---- the spec-stage check (--spec-only) -----------------------------------------------------------
+
+// The shape the spec stage uses: a theorem proved by sorry in a proof file, restated with recall in a spec file.
+const STUB_PROOF = 'theorem foo : True := by\n  sorry\n';
+const STUB_SPEC = 'import Proofs.P\n\nrecall foo : True\n';
+const BACKTICK = String.fromCharCode(96);
+const SORRY_AT = (rel, line, column) => 'warning: ' + rel + ':' + line + ':' + column + ': declaration uses ' + BACKTICK + 'sorry' + BACKTICK + '\n';
+function stage({ proof = STUB_PROOF, spec = STUB_SPEC, files = {}, lakefile } = {}) {
+  return fixture({ spec, files: { 'Proofs/P.lean': proof, ...(lakefile ? { 'lakefile.toml': lakefile } : {}), ...files } });
+}
+const specOnly = (fx, options = {}) => check(fx, { noBase: true, args: ['--spec-only'], oleans: 'all', out: SORRY_AT('Proofs/P.lean', 1, 8), ...options });
+const problemKinds = (result) => result.json.problems.map((problem) => problem.kind);
+const treeOf = (files) => { const tree = {}; for (const [name, text] of Object.entries(files)) tree[name] = text; return tree; };
+
+describe('--spec-only', () => {
+  test('passes a theorem proved by sorry that a spec file restates, with no receipt, no log, and the build not asked to fail on warnings', () => {
+    const fx = stage();
+    const result = specOnly(fx);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.json.passed, true);
+    assert.equal(result.json.code, 'spec-passed');
+    assert.deepEqual(result.json.recalled, ['foo']);
+    assert.deepEqual(result.json.stubs.map((stub) => stub.name), ['foo']);
+    assert.deepEqual(result.json.problems, []);
+    assert.equal(fs.existsSync(fx.receipts), false, 'the receipt folder was never made');
+    assert.match(seen(fx, 'build-args'), /^build --no-ansi$/, 'a plain build: --wfail is for the proof check only');
+    assert.equal(seen(fx, 'threads'), '2');
+    assert.deepEqual(fs.readdirSync(fx.work), [], 'the clean copy and its logs are gone');
+    assert.match(result.stderr, /theorems proved by sorry for now: foo/);
+    assert.match(result.stderr, /no receipt and no build log were written/);
+  });
+
+  test('prints a result that is not shaped like a receipt, so nothing can read it as an acceptance', () => {
+    const result = specOnly(stage());
+    for (const key of ['kind', 'accepted', 'schema', 'receipt']) assert.equal(Object.hasOwn(result.json, key), false, key);
+    assert.equal(`${JSON.stringify(JSON.parse(result.stdout), null, 2)}\n`, result.stdout, 'stdout is one JSON object');
+  });
+
+  test('leaves a proof receipt and its log that were there byte for byte as they were, and adds nothing', () => {
+    const fx = stage();
+    const receipt = path.join(fx.receipts, `${fx.commit}.json`);
+    const log = path.join(fx.receipts, `${fx.commit}.log`);
+    write(receipt, '{"kind":"fvs-build-check","accepted":true}\n');
+    write(log, 'the proof build log\n');
+    const before = [fs.readFileSync(receipt), fs.readFileSync(log), fs.statSync(receipt).mtimeMs, fs.statSync(log).mtimeMs, fs.readdirSync(fx.receipts).sort()];
+    assert.equal(specOnly(fx).status, 0);
+    assert.equal(specOnly(fx, { status: 1 }).status, 1, 'a failing spec check leaves them alone too');
+    assert.equal(specOnly(fx, { preflight: 'Some required targets logged failures:\n- Dep\n' }).status, 2, 'and so does a refusal');
+    const after = [fs.readFileSync(receipt), fs.readFileSync(log), fs.statSync(receipt).mtimeMs, fs.statSync(log).mtimeMs, fs.readdirSync(fx.receipts).sort()];
+    assert.deepEqual(after, before);
+  });
+
+  test('takes neither a spec base nor an allowed-axioms list, and holds the machine lock', () => {
+    const fx = stage();
+    assert.equal(check(fx, { args: ['--spec-only', '--spec-base', fx.commit], noBase: true }).json.code, 'usage');
+    assert.equal(check(fx, { args: ['--spec-only', '--allow-axioms', path.join(fx.base, 'x.json')], noBase: true }).json.code, 'usage');
+    write(path.join(fx.base, 'fvs-build-check.lock', 'pid'), String(process.pid));
+    assert.equal(specOnly(fx).json.code, 'build-check-running');
+    assert.equal(fs.existsSync(fx.receipts), false);
+  });
+
+  test('fails on every warning or error line that is not the sorry of a recalled theorem, in the localized form or not, on either stream', () => {
+    const sorry = SORRY_AT('Proofs/P.lean', 1, 8);
+    const kinds = (options) => problemKinds(specOnly(stage(), { out: sorry, ...options }));
+    assert.deepEqual(kinds({ out: sorry + 'warning: Proofs/P.lean:1:20: unused variable ' + BACKTICK + 'x' + BACKTICK + '\n' }), ['lean-warning']);
+    assert.deepEqual(kinds({ err: 'warning: Specs/A.lean:3:0: a linter said something\n' }), ['lean-warning'], 'a message on standard error counts');
+    assert.deepEqual(kinds({ err: 'warning: something with no file and no position\n' }), ['lean-unlocalised']);
+    assert.deepEqual(kinds({ out: `${sorry}error: the build went wrong\n` }), ['lean-unlocalised']);
+    assert.deepEqual(kinds({ out: `${sorry}error: Specs/A.lean:3:0: unknown identifier\n` }), ['lean-error']);
+    assert.deepEqual(kinds({ out: `${sorry}Warning: capitalised and unknown\n` }), ['lean-unlocalised']);
+    assert.deepEqual(kinds({ out: `${sorry}info: Specs/A.lean:3:0: just a #print\n` }), [], 'info lines are not warnings');
+    assert.deepEqual(kinds({ out: SORRY_AT('Proofs/P.lean', 1, 8).replace(/\x60/g, "'") }), [], 'an older Lean quotes sorry with straight quotes');
+  });
+
+  test('credits the sorry warning only to the name of a recalled theorem, at that line and column', () => {
+    const kinds = (out, options) => problemKinds(specOnly(stage(options), { out }));
+    assert.deepEqual(kinds(SORRY_AT('Proofs/P.lean', 2, 2)), ['lean-warning', 'sorry-warning-missing'], 'the sorry token is not the name');
+    assert.deepEqual(kinds(SORRY_AT('Proofs/P.lean', 1, 9)), ['lean-warning', 'sorry-warning-missing'], 'nor is another column on the line');
+    assert.deepEqual(kinds(SORRY_AT('Specs/A.lean', 1, 8)), ['lean-warning', 'sorry-warning-missing'], 'nor the same position in another file');
+    assert.deepEqual(kinds(`${SORRY_AT('Proofs/P.lean', 1, 8)}warning: Proofs/P.lean:1:8: declaration uses a different message\n`), ['lean-warning']);
+    assert.deepEqual(kinds(SORRY_AT('Proofs/P.lean', 1, 8) + SORRY_AT('Proofs/P.lean', 7, 0)), ['lean-warning'], 'a second sorry warning, at no recalled theorem, fails');
+  });
+
+  test('fails a sorry that is not in the proof of a recalled theorem, before any build runs', () => {
+    const cases = [
+      ['a helper theorem no recall restates', 'theorem foo : True := trivial\n\ntheorem helper : True := by\n  sorry\n', 'sorry-not-recalled'],
+      ['the statement of a theorem', 'theorem foo : (sorry : True) := by\n  trivial\n', 'sorry-in-statement'],
+      ['a binder of a theorem', 'theorem foo (h : sorry) : True := trivial\n', 'sorry-in-statement'],
+      ['a def', 'def helper : Nat := sorry\n\ntheorem foo : True := trivial\n', 'sorry-outside-theorem'],
+      ['an abbrev', 'abbrev A : Type := sorry\n\ntheorem foo : True := trivial\n', 'sorry-outside-theorem'],
+      ['a structure', 'structure S where\n  x : Nat := sorry\n\ntheorem foo : True := trivial\n', 'sorry-outside-theorem'],
+      ['an anonymous instance', 'instance : Inhabited Nat := ⟨sorry⟩\n\ntheorem foo : True := by\n  sorry\n', 'sorry-outside-theorem'],
+      ['an example', 'example : True := sorry\n\ntheorem foo : True := by\n  sorry\n', 'sorry-outside-theorem'],
+      ['sorryAx written out', 'theorem foo : True := sorryAx _\n', 'forbidden'],
+      ['admit', 'theorem foo : True := by\n  admit\n', 'forbidden'],
+      ['native_decide', 'theorem foo : True := by\n  native_decide\n', 'forbidden'],
+      ['bv_decide', 'theorem foo : True := by\n  bv_decide\n', 'forbidden'],
+      ['decide +native', 'theorem foo : True := by\n  decide +native\n', 'forbidden'],
+      ['warn.sorry', 'set_option warn.sorry false\n\ntheorem foo : True := sorry\n', 'forbidden-option'],
+    ];
+    for (const [name, proof, kind] of cases) {
+      const fx = stage({ proof });
+      const result = specOnly(fx);
+      assert.equal(result.status, 1, `${name}: ${result.stderr}`);
+      assert.ok(problemKinds(result).includes(kind), `${name}: ${JSON.stringify(result.json.problems)}`);
+      noBuild(fx);
+      assert.equal(fs.existsSync(fx.receipts), false);
+    }
+  });
+
+  test('reads a theorem in a namespace by its full name, and an indented file the same way', () => {
+    const inNamespace = 'namespace N\n  theorem foo : True := by\n    sorry\nend N\n';
+    assert.equal(specOnly(stage({ proof: inNamespace, spec: 'import Proofs.P\n\nrecall N.foo : True\n' }), { out: SORRY_AT('Proofs/P.lean', 2, 10) }).status, 0);
+    assert.equal(specOnly(stage({ proof: inNamespace, spec: 'import Proofs.P\n\nopen N\nrecall foo : True\n' }), { out: SORRY_AT('Proofs/P.lean', 2, 10) }).status, 0, 'an open namespace');
+    const wrong = specOnly(stage({ proof: inNamespace, spec: 'import Proofs.P\n\nrecall M.foo : True\n' }), { out: SORRY_AT('Proofs/P.lean', 2, 10) });
+    assert.equal(wrong.status, 1);
+    assert.deepEqual(problemKinds(wrong), ['sorry-not-recalled']);
+  });
+
+  test('fails a sorry, admit or native_decide anywhere in Specs/Defs, Trusted, Extraction or a lakefile', () => {
+    const cases = [
+      ['Specs/Defs', { 'Specs/Defs/D.lean': 'def d : Nat := sorry\n' }],
+      ['Specs/Defs, a theorem', { 'Specs/Defs/D.lean': 'theorem foo2 : True := by\n  sorry\n' }],
+      ['Trusted', { 'Trusted/T.lean': 'theorem t : True := by\n  sorry\n' }],
+      ['an Extraction folder', { 'Extraction/E.lean': 'def e : Nat := sorry\n' }],
+      ['a lakefile.lean', { 'lakefile.lean': 'import Lake\nopen Lake DSL\n\npackage fixture\n-- sorry\ndef x := sorry\n' }],
+      ['native_decide in Trusted', { 'Trusted/T.lean': 'theorem t : True := by\n  native_decide\n' }],
+    ];
+    for (const [name, files] of cases) {
+      const fx = stage({ files });
+      const result = specOnly(fx);
+      assert.equal(result.status, 1, `${name}: ${result.stderr}`);
+      assert.ok(problemKinds(result).includes('forbidden'), `${name}: ${JSON.stringify(result.json.problems)}`);
+      noBuild(fx);
+    }
+    const option = stage({ lakefile: LAKEFILE('leanOptions = { "warn.sorry" = false }\n') });
+    assert.ok(problemKinds(specOnly(option)).includes('forbidden-option'));
+    assert.equal(specOnly(stage({ files: { 'Specs/Defs/D.lean': '-- no sorry here, only a comment\ndef d : Nat := 1\n' } })).status, 0, 'a comment is not code');
+  });
+
+  test('fails a Specs/Defs or Trusted module that Lake does not build from that very file, whether or not it holds a recall', () => {
+    const files = { 'Specs/Defs/D.lean': 'def d : Nat := 1\n', 'Trusted/T.lean': 'axiom t : True\n' };
+    const unreached = stage({ files, lakefile: `name = "fixture"\ndefaultTargets = ["Specs"]\n\n[[lean_lib]]\nname = "Specs"\nglobs = ["Specs.A"]\n` });
+    const reached = specOnly(unreached);
+    assert.equal(reached.status, 1, reached.stderr);
+    assert.deepEqual([...new Set(problemKinds(reached))], ['not-covered-by-lean-lib']);
+    assert.deepEqual(reached.json.problems.map((problem) => problem.file).sort(), ['Specs/Defs/D.lean', 'Trusted/T.lean']);
+    noBuild(unreached);
+    const reaching = 'name = "fixture"\ndefaultTargets = ["Specs"]\n\n[[lean_lib]]\nname = "Specs"\nglobs = ["Specs.+", "Trusted.+"]\n';
+    const omitted = stage({ files, lakefile: reaching });
+    const result = specOnly(omitted, { oleans: ['Specs/A', 'Proofs/P', 'Trusted/T'] });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(result.json.problems.map((problem) => [problem.kind, problem.file]), [['not-built', 'Specs/Defs/D.lean']]);
+    assert.equal(specOnly(stage({ files, lakefile: reaching })).status, 0, 'with both built it passes');
+  });
+
+  test('fails when Lake exits with an error, and says why when it printed nothing it could read', () => {
+    const result = specOnly(stage(), { status: 1, out: '', err: 'something broke\n' });
+    assert.equal(result.status, 1);
+    assert.equal(result.json.problems[0].kind, 'build-failed');
+    assert.match(result.json.problems[0].detail, /status 1: something broke/);
+  });
+
+  test('judges a commit with no recall and no sorry as passing, and says it recalled nothing', () => {
+    const result = specOnly(stage({ proof: 'theorem foo : True := trivial\n', spec: 'import Proofs.P\n' }), { out: '' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.json.recalled, []);
+    assert.match(result.stderr, /recalled statements: none/);
+  });
+});
+
+describe('the spec-stage readers', () => {
+  const stubAt = (line, column, extra = {}) => new Map([[`Proofs/P.lean:${line}:${column}`, { name: 'foo', file: 'Proofs/P.lean', line, column, ...extra }]]);
+
+  test('the log reader does not credit an anonymous instance or an example to the theorem above it', async () => {
+    const { specOnlyLogProblems } = await library();
+    const text = [SORRY_AT('Proofs/P.lean', 1, 8), SORRY_AT('Proofs/P.lean', 4, 0), SORRY_AT('Proofs/P.lean', 6, 0)].join('');
+    const { problems, allowed } = specOnlyLogProblems({ text, leanRoot: '/nowhere', stubs: stubAt(1, 8) });
+    assert.deepEqual(allowed.map((stub) => stub.line), [1]);
+    assert.deepEqual(problems.map((problem) => problem.line), [4, 6]);
+  });
+
+  test('the log reader maps an absolute path to the project, and credits a sorry warning at the exact line and column only', async () => {
+    const { specOnlyLogProblems } = await library();
+    const stubs = new Map([...stubAt(1, 8), ...new Map([['Proofs/P.lean:3:8', { name: 'bar', file: 'Proofs/P.lean', line: 3, column: 8 }]])]);
+    const read = (text) => specOnlyLogProblems({ text, leanRoot: '/nowhere', stubs });
+    const exact = read(SORRY_AT('/nowhere/Proofs/P.lean', 1, 8) + SORRY_AT('Proofs/P.lean', 3, 8));
+    assert.deepEqual(exact.problems, []);
+    assert.deepEqual(exact.allowed.map((stub) => stub.name), ['foo', 'bar']);
+    assert.deepEqual(read(SORRY_AT('Proofs/P.lean', 3, 40)).problems.map((problem) => problem.kind), ['lean-warning'], 'a line that holds a stub is not enough: the column is checked too');
+  });
+
+  test('the log reader takes the two exact spellings of the sorry message and nothing between them, and fails what it cannot read', async () => {
+    const { specOnlyLogProblems } = await library();
+    const stubs = stubAt(1, 8);
+    const kinds = (text) => specOnlyLogProblems({ text, leanRoot: '/nowhere', stubs }).problems.map((problem) => problem.kind);
+    const at = 'Proofs/P.lean:1:8';
+    assert.deepEqual(kinds(`warning: ${at}: declaration uses ${BACKTICK}sorry${BACKTICK}\n`), []);
+    assert.deepEqual(kinds(`warning: ${at}: declaration uses 'sorry'\n`), []);
+    assert.deepEqual(kinds(`warning: ${at}: declaration uses 'sorry${BACKTICK}\n`), ['lean-warning'], 'mixed quotes');
+    assert.deepEqual(kinds(`warning: ${at}: declaration uses ${BACKTICK}sorry'\n`), ['lean-warning'], 'mixed quotes the other way');
+    assert.deepEqual(kinds(`warning: ${at}: declaration uses ${BACKTICK}sorry${BACKTICK} and more\n`), ['lean-warning']);
+    // A message that names a file but not in the form the reader knows is not skipped.
+    assert.deepEqual(kinds(`${at}: warning: declaration uses ${BACKTICK}sorry${BACKTICK}\n`), ['lean-unlocalised'], 'the position first');
+    assert.deepEqual(kinds('warning: Proofs/P.lean:1: no column\n'), ['lean-unlocalised']);
+    assert.deepEqual(kinds('Proofs/P.lean:2:0: error: bad\n'), ['lean-unlocalised']);
+    assert.deepEqual(kinds('  Warning : spaced\n'), ['lean-unlocalised']);
+    assert.deepEqual(kinds('info: Proofs/P.lean:2:0: fine\nsome output line\n'), []);
+    // The hint under a message that failed names the word again and is not a second problem; the same words after nothing that failed are.
+    assert.deepEqual(kinds(`warning: Proofs/P.lean:4:13: Variable name x is not used.\n\nHint: prefix the name with an underscore to silence this warning:\n  [apply] _x\n`), ['lean-warning']);
+    assert.deepEqual(kinds(`warning: ${at}: declaration uses ${BACKTICK}sorry${BACKTICK}\nLake says: something odd, a warning: here\n`), ['lean-unlocalised']);
+  });
+
+  test('the text reader pairs a theorem with a recall, finds the end of a statement at the first := outside brackets, and skips frozen files for stubs', async () => {
+    const { specStageProblems, memoryTree } = await library();
+    const read = (files) => specStageProblems(memoryTree(files));
+    const ok = read({ 'Proofs/P.lean': 'theorem foo (x : Nat := 3) (h : let y := 1; y = 1) : True := by\n  sorry\n', 'Specs/A.lean': 'import Proofs.P\n\nrecall foo (x : Nat := 3) (h : let y := 1; y = 1) : True\n' });
+    assert.deepEqual(ok.problems, []);
+    assert.deepEqual([...ok.stubs.keys()], ['Proofs/P.lean:1:8']);
+    const frozen = read({ 'Specs/Defs/D.lean': 'theorem foo : True := by\n  sorry\n', 'Specs/A.lean': 'recall foo : True\n' });
+    assert.deepEqual(frozen.problems.map((problem) => problem.kind), ['forbidden']);
+    assert.equal(frozen.stubs.size, 0, 'a theorem in a frozen file never earns a sorry warning');
+    const header = read({ 'Proofs/P.lean': 'theorem foo : (sorry : True) := by\n  sorry\n', 'Specs/A.lean': 'recall foo : True\n' });
+    assert.deepEqual(header.problems.map((problem) => problem.kind), ['sorry-in-statement']);
+    assert.equal(header.stubs.size, 0);
+    const none = read({ 'Proofs/P.lean': 'theorem foo : True := by\n  sorry\n' });
+    assert.deepEqual(none.problems.map((problem) => problem.kind), ['sorry-not-recalled'], 'no recall at all');
+    const tactic = read({ 'Proofs/P.lean': 'theorem foo : True := by\n  open Nat in\n  set_option maxRecDepth 100 in\n  sorry\n', 'Specs/A.lean': 'recall foo : True\n' });
+    assert.deepEqual(tactic.problems, [], 'a command word inside a tactic block does not end the theorem');
+    assert.deepEqual([...tactic.stubs.keys()], ['Proofs/P.lean:1:8']);
+    const modifiers = read({ 'Proofs/P.lean': 'public theorem foo : True := by\n  sorry\n\nnamespace N\nmutual\n  theorem a : True := trivial\nend\ntheorem bar : True := by\n  sorry\nend N\n', 'Specs/A.lean': 'recall foo : True\nrecall N.bar : True\n' });
+    assert.deepEqual(modifiers.problems, [], 'public, and a mutual block that does not close the namespace');
+    assert.deepEqual([...modifiers.stubs.keys()].sort(), ['Proofs/P.lean:1:15', 'Proofs/P.lean:8:8']);
+    const noAssign = read({ 'Proofs/P.lean': 'theorem foo : True\n  | _ => sorry\n', 'Specs/A.lean': 'recall foo : True\n' });
+    assert.deepEqual(noAssign.problems.map((problem) => problem.kind), ['sorry-in-statement'], 'a theorem with no := cannot be told from its statement');
+  });
+});
+
+// ---- the work folder, the disk guard and the copied packages ----------------------------------------
+
+describe('the work folder', () => {
+  const built = (fx, root) => seen(fx, 'build-cwd').startsWith(`${fs.realpathSync(root)}`);
+
+  test('is made, with its parents, when it is missing', () => {
+    const fx = fixture();
+    const nested = path.join(fx.base, 'one', 'two', 'three');
+    const result = check(fx, { workdir: nested });
+    assert.equal(result.json.accepted, true, result.stderr);
+    assert.ok(fs.existsSync(nested));
+    assert.ok(seen(fx, 'build-cwd').startsWith(nested));
+    assert.deepEqual(fs.readdirSync(nested), [], 'the clean copy is removed, the folder stays');
+  });
+
+  test('is chosen by --workdir, else FVS_WORKDIR, else the system temporary folder, and the lock stays in the temporary folder', () => {
+    const fx = fixture();
+    recordMerge(fx);
+    const viaEnv = path.join(fx.base, 'env-work');
+    assert.equal(check(fx, { workdir: null, env: { FVS_WORKDIR: viaEnv } }).json.accepted, true);
+    assert.ok(built(fx, viaEnv), seen(fx, 'build-cwd'));
+    const viaFlag = path.join(fx.base, 'flag-work');
+    assert.equal(check(fx, { workdir: viaFlag, env: { FVS_WORKDIR: viaEnv } }).json.accepted, true);
+    assert.ok(built(fx, viaFlag), 'the flag wins over the variable');
+    assert.equal(check(fx, { workdir: null, env: { FVS_WORKDIR: '' } }).json.accepted, true);
+    assert.match(seen(fx, 'build-cwd'), new RegExp(`^${fs.realpathSync(fx.base).replace(/[.*+?^$()|[\]\\]/g, '\\$&')}/fvs-build-check-[0-9a-f]{12}-`), 'an empty variable is the system temporary folder (TMPDIR is the fixture folder)');
+    // The lock is the machine's, not the work folder's: a live lock in the temporary folder stops a build whose work folder is elsewhere.
+    write(path.join(fx.base, 'fvs-build-check.lock', 'pid'), String(process.pid));
+    const busy = check(fx, { workdir: null, env: { FVS_WORKDIR: viaEnv } });
+    assert.equal(busy.json.code, 'build-check-running');
+    assert.equal(fs.existsSync(path.join(viaEnv, 'fvs-build-check.lock')), false);
+  });
+
+  test('is refused inside the checkout, the packages folder or the receipt folder, and a refusal like that changes no receipt', () => {
+    const fx = fixture();
+    recordMerge(fx);
+    assert.equal(check(fx).json.accepted, true);
+    const kept = fs.readFileSync(path.join(fx.receipts, `${fx.commit}.json`), 'utf8');
+    for (const [inside, extra] of [[path.join(fx.repo, 'scratch'), []], [path.join(fx.receipts, 'scratch'), []], [path.join(fx.base, 'elsewhere', 'scratch'), ['--packages', path.join(fx.base, 'elsewhere')]]]) {
+      if (extra.length > 0) fs.cpSync(path.join(fx.lean, '.lake', 'packages'), extra[1], { recursive: true });
+      const result = check(fx, { workdir: inside, args: extra });
+      assert.equal(result.status, 2, `${inside}: ${result.stderr}`);
+      assert.equal(result.json.code, 'workdir-not-apart');
+      assert.equal(fs.existsSync(inside), false, 'nothing was made there');
+    }
+    assert.equal(fs.readFileSync(path.join(fx.receipts, `${fx.commit}.json`), 'utf8'), kept);
+  });
+
+  test('is refused when it cannot be made, and a refusal before the check starts leaves an earlier acceptance and writes no receipt', () => {
+    const fx = fixture();
+    recordMerge(fx);
+    const aFile = path.join(fx.base, 'a-file');
+    write(aFile, 'x');
+    const fresh = check(fx, { workdir: path.join(aFile, 'below') });
+    assert.equal(fresh.status, 2, fresh.stderr);
+    assert.equal(fresh.json.code, 'workdir-unusable');
+    assert.equal(fs.existsSync(fx.receipts), false, 'no receipt for a check that never started');
+    assert.equal(check(fx).json.accepted, true);
+    const kept = fs.readFileSync(path.join(fx.receipts, `${fx.commit}.json`), 'utf8');
+    assert.equal(check(fx, { workdir: path.join(aFile, 'below') }).json.code, 'workdir-unusable');
+    assert.equal(check(fx, { args: ['--spec-base', 'not-a-sha!'] }).json.code, 'usage');
+    assert.equal(fs.readFileSync(path.join(fx.receipts, `${fx.commit}.json`), 'utf8'), kept);
+  });
+
+  test('copies the packages, never links them, and refuses a copied link that leads out of the copy', () => {
+    const fx = fixture();
+    recordMerge(fx);
+    const result = check(fx);
+    assert.equal(result.json.accepted, true);
+    assert.ok(['clone', 'full'].includes(result.json.packages.copy), result.json.packages.copy);
+    assert.equal(fs.existsSync(path.join(fx.stub, 'packages-link')), false, '.lake/packages is a real folder in the copy');
+    // A link that stays inside the packages is fine; one that points out is not, and the author's folder is untouched.
+    fs.symlinkSync('Dep.lean', path.join(fx.dep, 'Alias.lean'));
+    assert.equal(check(fx).json.accepted, true, 'a link inside the copy');
+    fs.symlinkSync(fx.base, path.join(fx.dep, 'out'));
+    const escaped = check(fx);
+    assert.equal(escaped.status, 2, escaped.stderr);
+    assert.equal(escaped.json.code, 'packages-link-escapes');
+    assert.match(escaped.json.message, /out, that points out of the copy/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(fx.receipts, `${fx.commit}.json`), 'utf8')).accepted, false, 'a refusal after the check started is not an acceptance');
+    assert.equal(fs.readdirSync(fx.work).length, 0);
+    assert.equal(fs.readlinkSync(path.join(fx.dep, 'out')), fx.base);
+  });
+});
+
+describe('the disk-space guard', () => {
+  const GIB = 1024 ** 3;
+
+  test('needs the copies and two GiB more: one copy, or two with a spec base', async () => {
+    const { workdirSpaceNeeded, workdirSpaceProblem, WORKDIR_RESERVE_BYTES } = await library();
+    assert.equal(WORKDIR_RESERVE_BYTES, 2 * GIB);
+    assert.equal(workdirSpaceNeeded({ packageBytes: 10 * GIB, copies: 1 }), 12 * GIB);
+    assert.equal(workdirSpaceNeeded({ packageBytes: 10 * GIB, copies: 2 }), 22 * GIB);
+    assert.equal(workdirSpaceProblem({ workdir: '/w', free: 12 * GIB, packageBytes: 10 * GIB, copies: 1 }), null);
+    assert.equal(workdirSpaceProblem({ workdir: '/w', free: 22 * GIB, packageBytes: 10 * GIB, copies: 2 }), null);
+    const one = workdirSpaceProblem({ workdir: '/w', free: 12 * GIB - 1, packageBytes: 10 * GIB, copies: 1 });
+    assert.match(one, /the work folder \/w has 12\.00 GiB \(12884901887 bytes\) free, but a full copy of the prebuilt packages \(10\.00 GiB \(10737418240 bytes\) each\) and 2\.00 GiB \(2147483648 bytes\) of room need 12\.00 GiB \(12884901888 bytes\)/, 'two sizes that differ by a byte never read alike');
+    assert.match(one, /--workdir \(or FVS_WORKDIR\)/);
+    const two = workdirSpaceProblem({ workdir: '/w', free: 21 * GIB, packageBytes: 10 * GIB, copies: 2 });
+    assert.match(two, /has 21\.00 GiB \(22548578304 bytes\) free, but two full copies .* need 22\.00 GiB \(23622320128 bytes\)/);
+  });
+
+  test('is skipped where the copy shares blocks, refuses before copying where it does not, and does not guess when free space is unknown', async () => {
+    const { ensureWorkdirSpace } = await library();
+    const space = (free) => () => ({ bavail: free / 4096, bsize: 4096 });
+    const never = () => { throw new Error('should not be asked'); };
+    assert.equal(ensureWorkdirSpace({ source: '/p', work: '/w/x', copies: 2, shares: () => true, statfs: never, measure: never }), 'shared');
+    assert.equal(ensureWorkdirSpace({ source: '/p', work: '/w/x', copies: 1, shares: () => false, statfs: space(100 * GIB), measure: () => 10 * GIB }), 'enough');
+    const refused = (() => { try { ensureWorkdirSpace({ source: '/p', work: '/w/x', copies: 2, shares: () => false, statfs: space(15 * GIB), measure: () => 10 * GIB }); } catch (error) { return error; } return null; })();
+    assert.equal(refused?.code, 'workdir-too-small');
+    assert.match(refused.message, /the work folder \/w has 15\.00 GiB \(16106127360 bytes\) free, but two full copies/);
+    assert.equal(ensureWorkdirSpace({ source: '/p', work: '/w/x', copies: 2, shares: () => false, statfs: never, measure: never }), 'unknown');
+    assert.equal(ensureWorkdirSpace({ source: '/p', work: '/w/x', copies: 2, shares: () => false, statfs: () => ({ bavail: undefined, bsize: 4096 }), measure: never }), 'unknown');
+  });
+
+  test('reads the real free space and the real size of a folder, and knows block sharing only where it can be tried', async () => {
+    const { ensureWorkdirSpace, canShareBlocks } = await library();
+    const fx = fixture();
+    const source = path.join(fx.lean, '.lake', 'packages');
+    const answer = ensureWorkdirSpace({ source, work: fx.work, copies: 2 });
+    assert.ok(['shared', 'enough'].includes(answer), answer);
+    assert.equal(ensureWorkdirSpace({ source, work: fx.work, copies: 2, shares: () => false }), 'enough', 'the tiny fixture fits the real volume');
+    assert.equal(typeof canShareBlocks(source, fx.work), 'boolean');
+    assert.equal(canShareBlocks(path.join(fx.base, 'stub-has-files'), fx.work), false, 'nothing to try it on');
+    assert.equal(canShareBlocks(source, fx.work, 'win32'), false);
+    assert.equal(canShareBlocks(source, fx.work, 'darwin'), false, 'a clone is never confirmed on macOS, so the room for full copies is required there');
+    assert.equal(fs.readdirSync(fx.work).length, 0, 'the probe leaves nothing behind');
+  });
+});
+
+// ---- which theorems a recall restates, and how the statement of a theorem ends ----------------------
+
+describe('the spec-stage text reader: recalls and statements', () => {
+  const read = async (files) => { const { specStageProblems, memoryTree } = await library(); return specStageProblems(memoryTree(files)); };
+  const kinds = (result) => result.problems.map((problem) => problem.kind);
+  const SORRY = (name) => 'theorem ' + name + ' : True := by\n  sorry\n';
+
+  test('a recall restates the theorem it resolves to by full name, not another theorem that shares the last part of the name', async () => {
+    const twice = 'namespace A\n' + SORRY('foo') + 'end A\n\nnamespace B\n' + SORRY('foo') + 'end B\n';
+    const result = await read({ 'Proofs/P.lean': twice, 'Specs/A.lean': 'import Proofs.P\n\nrecall A.foo : True\n' });
+    assert.deepEqual(kinds(result), ['sorry-not-recalled'], 'B.foo is not restated by a recall of A.foo');
+    assert.equal(result.problems[0].line, 8, 'the sorry of B.foo');
+    assert.deepEqual([...result.stubs.keys()], ['Proofs/P.lean:2:8'], 'only A.foo may carry the sorry warning');
+    assert.deepEqual(result.recalled, ['A.foo']);
+    const inside = await read({ 'Proofs/P.lean': twice, 'Specs/A.lean': 'import Proofs.P\n\nnamespace B\nrecall foo : True\nend B\n' });
+    assert.deepEqual(kinds(inside), ['sorry-not-recalled']);
+    assert.equal(inside.problems[0].line, 3, 'now it is the sorry of A.foo');
+    assert.deepEqual(inside.recalled, ['B.foo']);
+    const only = await read({ 'Proofs/P.lean': 'namespace A\n' + SORRY('foo') + 'end A\n\nnamespace B\ntheorem foo : True := trivial\nend B\n', 'Specs/A.lean': 'import Proofs.P\n\nrecall A.foo : True\n' });
+    assert.deepEqual(only.problems, []);
+  });
+
+  test('a recall counts only in a file below Specs', async () => {
+    const proof = SORRY('foo') + '\nrecall foo : True\n';
+    assert.deepEqual(kinds(await read({ 'Proofs/P.lean': proof, 'Specs/A.lean': 'import Proofs.P\n' })), ['sorry-not-recalled'], 'a recall in a proof file');
+    assert.deepEqual(kinds(await read({ 'Proofs/P.lean': SORRY('foo'), 'Other/R.lean': 'recall foo : True\n' })), ['sorry-not-recalled'], 'or in any other folder');
+    assert.deepEqual(kinds(await read({ 'Proofs/P.lean': SORRY('foo'), 'Specs/Deep/R.lean': 'recall foo : True\n' })), [], 'a Specs folder at any depth');
+  });
+
+  test('a name that more than one theorem could be is refused, and so is an open that the text cannot read', async () => {
+    const both = { 'Proofs/P.lean': 'namespace N\n' + SORRY('foo') + 'end N\n\n' + SORRY('foo') };
+    assert.deepEqual(kinds(await read({ ...both, 'Specs/A.lean': 'namespace N\nrecall foo : True\nend N\n' })), ['recall-ambiguous', 'sorry-not-recalled', 'sorry-not-recalled'], 'N.foo and foo, from inside N');
+    const opened = { 'Proofs/P.lean': 'namespace A\n' + SORRY('foo') + 'end A\n\nnamespace B\n' + SORRY('foo') + 'end B\n' };
+    assert.ok(kinds(await read({ ...opened, 'Specs/A.lean': 'open A B\nrecall foo : True\n' })).includes('recall-ambiguous'), 'A.foo and B.foo, both open');
+    assert.ok(!kinds(await read({ ...opened, 'Specs/A.lean': 'open A\nrecall foo : True\n' })).includes('recall-ambiguous'));
+    assert.ok(kinds(await read({ ...opened, 'Specs/A.lean': 'open A renaming foo -> baz\nrecall foo : True\n' })).includes('spec-open-unreadable'), 'a renaming');
+    // A list of names or a hiding clause is read as the namespace opened whole: it only adds candidates.
+    for (const open of ['open A hiding bar', 'open A (foo)', 'open A (\n    foo\n    bar)']) {
+      const result = await read({ ...opened, 'Specs/A.lean': open + '\nrecall foo : True\n' });
+      assert.ok(!kinds(result).includes('spec-open-unreadable'), open);
+      assert.ok(!kinds(result).includes('recall-ambiguous'), open);
+      assert.deepEqual(result.recalled, ['A.foo'], open);
+    }
+    assert.ok(kinds(await read({ ...opened, 'Specs/A.lean': 'open A (foo)\nopen B (foo)\nrecall foo : True\n' })).includes('recall-ambiguous'), 'both opened, so the recall may be either');
+  });
+
+  test('a full name declared in two files is refused: the text cannot tell which of them a recall restates', async () => {
+    const result = await read({ 'Proofs/One.lean': SORRY('foo'), 'Proofs/Two.lean': SORRY('foo'), 'Specs/A.lean': 'import Proofs.One\n\nrecall foo : True\n' });
+    assert.ok(kinds(result).includes('recall-ambiguous'));
+    assert.match(result.problems.find((problem) => problem.kind === 'recall-ambiguous').detail, /Proofs\/One\.lean and in Proofs\/Two\.lean/);
+    assert.equal(result.stubs.size, 0, 'neither earns a sorry warning');
+  });
+
+  test('an open lasts to the end of its section or namespace, and `open X in` for one command', async () => {
+    const proof = { 'Proofs/P.lean': 'namespace N\n' + SORRY('foo') + 'end N\n' };
+    assert.deepEqual(kinds(await read({ ...proof, 'Specs/A.lean': 'open N\nrecall foo : True\n' })), []);
+    assert.deepEqual(kinds(await read({ ...proof, 'Specs/A.lean': 'open N in\nrecall foo : True\n' })), []);
+    assert.deepEqual(kinds(await read({ ...proof, 'Specs/A.lean': 'section\nopen N\nend\nrecall foo : True\n' })), ['sorry-not-recalled'], 'the section closed');
+    assert.deepEqual(kinds(await read({ ...proof, 'Specs/A.lean': 'open N in\nrecall N.bar : True\nrecall foo : True\n' })), ['sorry-not-recalled'], 'in covers one command: the second recall does not see N');
+    assert.deepEqual(kinds(await read({ ...proof, 'Specs/A.lean': 'recall _root_.foo : True\n' })), ['sorry-not-recalled'], 'a root name is the root theorem');
+  });
+
+  test('the first := outside brackets ends the statement unless a let or have stands before it, and then nothing about the statement is assumed', async () => {
+    const recall = { 'Specs/A.lean': 'recall foo : True\n' };
+    for (const [name, proof] of [
+      ['a let in the result type', 'theorem foo : let x : Nat := sorry; True := by\n  trivial\n'],
+      ['a have in the result type', 'theorem foo : have h : True := sorry; True := by\n  trivial\n'],
+      ['a letI', 'theorem foo : letI x : Nat := sorry; True := by\n  trivial\n'],
+      ['a let on a later line', 'theorem foo (n : Nat) :\n    let x := sorry\n    True := by\n  trivial\n'],
+      ['a tactic block with its own := (Lean accepts it in a type)', 'theorem foo : by obtain h := (sorry : True); exact True := by\n  trivial\n'],
+      ['a calc', 'theorem foo : calc True = True := sorry := by\n  trivial\n'],
+    ]) {
+      const result = await read({ 'Proofs/P.lean': proof, ...recall });
+      assert.deepEqual(kinds(result), ['sorry-in-statement'], name);
+      assert.equal(result.stubs.size, 0, name);
+    }
+    const honest = await read({ 'Proofs/P.lean': 'theorem foo : let x := 1; x = 1 := by\n  sorry\n', ...recall });
+    assert.deepEqual(kinds(honest), ['sorry-in-statement'], 'a sorry after the proof := is refused too: the text cannot tell where the statement ends');
+    const bracketed = await read({ 'Proofs/P.lean': 'theorem foo (h : let y := 1; y = 1) : True := by\n  sorry\n', ...recall });
+    assert.deepEqual(bracketed.problems, [], 'a let inside brackets does not hide the := of the proof');
+    const inside = await read({ 'Proofs/P.lean': 'theorem foo (h : let y := sorry; True) : True := by\n  trivial\n', ...recall });
+    assert.deepEqual(kinds(inside), ['sorry-in-statement'], 'and a sorry in it is a sorry in the statement');
+    const body = await read({ 'Proofs/P.lean': 'theorem foo : True := by\n  have h : True := trivial\n  let x := 1\n  sorry\n', ...recall });
+    assert.deepEqual(body.problems, [], 'a have or let in the proof is not in the statement');
+    assert.deepEqual([...body.stubs.keys()], ['Proofs/P.lean:1:8']);
+  });
+
+  test('a line and a column are those of the source: a docstring, a comment or a character on the same line shifts nothing', async () => {
+    const recall = { 'Specs/A.lean': 'recall foo : True\n' };
+    const at = async (proof) => [...(await read({ 'Proofs/P.lean': proof, ...recall })).stubs.keys()];
+    assert.deepEqual(await at('/-- a docstring -/ theorem foo : True := by\n  sorry\n'), ['Proofs/P.lean:1:' + '/-- a docstring -/ theorem '.length]);
+    assert.deepEqual(await at('/- a comment -/ theorem foo : True := by\n  sorry\n'), ['Proofs/P.lean:1:' + '/- a comment -/ theorem '.length]);
+    assert.deepEqual(await at('/-- multi\nline -/ theorem foo : True := by\n  sorry\n'), ['Proofs/P.lean:2:' + 'line -/ theorem '.length]);
+    const astral = '/-- \u{1F600} -/ theorem ';
+    assert.deepEqual(await at(astral + 'foo : True := by\n  sorry\n'), ['Proofs/P.lean:1:' + [...astral].length], 'Lean counts characters, not UTF-16 units');
+    assert.deepEqual(await at('theorem foo : True := by -- trailing\n  sorry\n'), ['Proofs/P.lean:1:8']);
+    assert.deepEqual(await at('/-- d -/ theorem a : True := trivial\n\n/-- d -/ theorem foo : True := by\n  sorry\n'), ['Proofs/P.lean:3:' + '/-- d -/ theorem '.length], 'a docstring on the line does not make it a continuation of the declaration above');
+  });
+});
+
+describe('--spec-only: what Lean printed, against the text', () => {
+  test('fails the sorry message spelled with mixed quotes, a sorry at the wrong column of a line with a docstring, and a warning in a form it cannot read', () => {
+    const mixed = specOnly(stage(), { out: "warning: Proofs/P.lean:1:8: declaration uses 'sorry" + BACKTICK + '\n' });
+    assert.equal(mixed.status, 1);
+    assert.deepEqual(problemKinds(mixed), ['lean-warning', 'sorry-warning-missing']);
+    const documented = { proof: '/-- A docstring. -/ theorem foo : True := by\n  sorry\n' };
+    const name = '/-- A docstring. -/ theorem '.length;
+    assert.equal(specOnly(stage(documented), { out: SORRY_AT('Proofs/P.lean', 1, name) }).status, 0, 'at the name');
+    const wrong = specOnly(stage(documented), { out: SORRY_AT('Proofs/P.lean', 1, 8) });
+    assert.equal(wrong.status, 1, 'the column of a line with a docstring is checked like any other');
+    assert.deepEqual(problemKinds(wrong), ['lean-warning', 'sorry-warning-missing']);
+    const prefixed = specOnly(stage(), { out: SORRY_AT('Proofs/P.lean', 1, 8) + 'Proofs/P.lean:1:8: warning: something Lake printed in another form\n' });
+    assert.deepEqual(problemKinds(prefixed), ['lean-unlocalised']);
+    assert.deepEqual(problemKinds(specOnly(stage(), { err: 'Proofs/P.lean:3:1: error: the position comes first\n' })), ['lean-unlocalised']);
+  });
+
+  test('fails a theorem that a recall of the same last name does not restate, with Lean reporting both sorry warnings', () => {
+    const proof = 'namespace A\ntheorem foo : True := by\n  sorry\nend A\n\nnamespace B\ntheorem foo : True := by\n  sorry\nend B\n';
+    const fx = stage({ proof, spec: 'import Proofs.P\n\nrecall A.foo : True\n' });
+    const result = specOnly(fx, { out: SORRY_AT('Proofs/P.lean', 2, 8) + SORRY_AT('Proofs/P.lean', 7, 8) });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(problemKinds(result), ['sorry-not-recalled']);
+    noBuild(fx);
+    const proved = stage({ proof: proof.replace('theorem foo : True := by\n  sorry\nend B', 'theorem foo : True := trivial\nend B'), spec: 'import Proofs.P\n\nrecall A.foo : True\n' });
+    const passed = specOnly(proved, { out: SORRY_AT('Proofs/P.lean', 2, 8) });
+    assert.equal(passed.status, 0, passed.stderr);
+    assert.deepEqual(passed.json.recalled, ['A.foo']);
+  });
+
+  test('fails a sorry inside a let of the result type before any build, even where Lean puts its warning at the name', () => {
+    const fx = stage({ proof: 'theorem foo : let x : Nat := sorry; True := by\n  trivial\n' });
+    const result = specOnly(fx);
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(problemKinds(result), ['sorry-in-statement']);
+    noBuild(fx);
+  });
+});
+
+describe('--workdir against the receipts and the packages, in every mode', () => {
+  const untouched = (fx, folder) => assert.equal(fs.existsSync(folder), false, 'nothing was made there');
+
+  test('the spec-only check refuses a work folder inside the receipt folder, before it makes anything', () => {
+    const fx = stage();
+    const inside = path.join(fx.receipts, 'scratch');
+    const result = specOnly(fx, { workdir: inside });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.json.code, 'workdir-not-apart');
+    assert.match(result.json.message, /the receipt folder/);
+    untouched(fx, inside);
+    untouched(fx, fx.receipts);
+    const kept = path.join(fx.receipts, 'kept.json');
+    write(kept, '{}\n');
+    assert.equal(specOnly(fx, { workdir: path.join(fx.receipts, 'deeper', 'still') }).json.code, 'workdir-not-apart');
+    assert.deepEqual(fs.readdirSync(fx.receipts), ['kept.json']);
+  });
+
+  test('a work folder inside the packages folder is refused with no --packages given, also when the folder is a link to another place and the project sits one folder down', () => {
+    for (const sub of ['', 'formal']) {
+      const fx = fixture({ sub });
+      const real = path.join(fx.base, 'elsewhere', 'packages');
+      fs.mkdirSync(path.dirname(real), { recursive: true });
+      const own = path.join(fx.lean, '.lake', 'packages');
+      fs.renameSync(own, real);
+      fs.symlinkSync(real, own);
+      for (const mode of [[], ['--spec-only']]) {
+        for (const inside of [path.join(own, 'scratch'), path.join(real, 'scratch')]) {
+          const result = check(fx, { workdir: inside, noBase: mode.length > 0, args: mode });
+          assert.equal(result.status, 2, sub + ' ' + mode + ' ' + inside + ': ' + result.stderr);
+          assert.equal(result.json.code, 'workdir-not-apart');
+          assert.match(result.json.message, /the packages folder/);
+          untouched(fx, inside);
+        }
+      }
+      assert.equal(check(fx, { workdir: path.join(fx.base, 'apart') }).json.accepted, true, 'a folder apart from it builds');
+    }
+  });
+});
+
+describe('the copied packages: where they go and what they hold', () => {
+  const GIB = 1024 ** 3;
+  const room = (free) => () => ({ bavail: free / 4096, bsize: 4096 });
+  const refusal = (action) => { try { action(); } catch (error) { return error; } return null; };
+  function arrange() {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-copy-')));
+    madeFolders.push(base);
+    const source = path.join(base, 'source');
+    write(path.join(source, 'dep', 'f.txt'), 'x');
+    const within = path.join(base, 'tree');
+    fs.mkdirSync(path.join(within, 'proj'), { recursive: true });
+    const work = path.join(base, 'work');
+    fs.mkdirSync(work);
+    return { base, source, within, work, destination: path.join(within, 'proj', '.lake', 'packages') };
+  }
+  // A cp that does what a clone or a copy would, and says how it went.
+  const fakeCopy = (calls, { cloneWorks }) => (file, args) => {
+    calls.push(args.join(' '));
+    if (args.includes('--reflink=always') && !cloneWorks) return { status: 1, stderr: 'cannot clone' };
+    fs.mkdirSync(args.at(-1), { recursive: true });
+    return { status: 0, stderr: '' };
+  };
+
+  test('the room is checked before a full copy that follows a clone that failed, and no copy starts without it', async () => {
+    const { copyPackages } = await library();
+    const s = arrange();
+    const calls = [];
+    const common = { within: s.within, work: s.work, copies: 2, platform: 'linux', shares: () => true, measure: () => 10 * GIB };
+    const error = refusal(() => copyPackages(s.source, s.destination, { ...common, statfs: room(15 * GIB), run: fakeCopy(calls, { cloneWorks: false }) }));
+    assert.equal(error?.code, 'workdir-too-small');
+    assert.equal(calls.length, 1, 'only the clone was tried');
+    assert.match(calls[0], /--reflink=always/);
+    calls.length = 0;
+    assert.equal(copyPackages(s.source, s.destination, { ...common, statfs: room(15 * GIB), run: fakeCopy(calls, { cloneWorks: true }) }), 'clone', 'a clone that works needs no room');
+    calls.length = 0;
+    assert.equal(copyPackages(s.source, s.destination, { ...common, statfs: room(25 * GIB), run: fakeCopy(calls, { cloneWorks: false }) }), 'full', 'with room the full copy follows');
+    assert.equal(calls.length, 2);
+  });
+
+  test('where a clone is never confirmed (macOS) the room is checked before the first copy', async () => {
+    const { copyPackages } = await library();
+    const s = arrange();
+    const calls = [];
+    const error = refusal(() => copyPackages(s.source, s.destination, { within: s.within, work: s.work, copies: 1, platform: 'darwin', shares: () => false, measure: () => 10 * GIB, statfs: room(11 * GIB), run: fakeCopy(calls, { cloneWorks: true }) }));
+    assert.equal(error?.code, 'workdir-too-small');
+    assert.equal(calls.length, 0, 'nothing was copied');
+    assert.equal(fs.existsSync(path.join(s.within, 'proj', '.lake')), false, 'and nothing was made');
+  });
+
+  test('the folders above the destination must be real folders, and nothing is made or removed before that is known', async () => {
+    const { copyPackages } = await library();
+    const s = arrange();
+    const outside = path.join(s.base, 'outside');
+    write(path.join(outside, 'packages', 'keep.txt'), 'x');
+    fs.symlinkSync(outside, path.join(s.within, 'proj', '.lake'));
+    const calls = [];
+    const error = refusal(() => copyPackages(s.source, s.destination, { within: s.within, work: s.work, copies: 1, platform: 'linux', shares: () => true, run: fakeCopy(calls, { cloneWorks: true }) }));
+    assert.equal(error?.code, 'packages-destination-unsafe');
+    assert.match(error.message, /proj\/\.lake in the copy of the commit is a link/);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(fs.readdirSync(path.join(outside, 'packages')), ['keep.txt'], 'what the link led to was not removed');
+    fs.rmSync(path.join(s.within, 'proj', '.lake'));
+    fs.mkdirSync(path.join(s.within, 'proj', '.lake'));
+    fs.symlinkSync(outside, s.destination);
+    assert.equal(refusal(() => copyPackages(s.source, s.destination, { within: s.within, work: s.work, copies: 1, platform: 'linux', shares: () => true, run: fakeCopy(calls, { cloneWorks: true }) }))?.code, 'packages-destination-unsafe', 'the destination itself');
+    assert.equal(refusal(() => copyPackages(s.source, path.join(s.base, 'elsewhere', 'packages'), { within: s.within, work: s.work, copies: 1, platform: 'linux', shares: () => true, run: fakeCopy(calls, { cloneWorks: true }) }))?.code, 'packages-destination-unsafe', 'a destination outside the copy');
+    assert.equal(calls.length, 0);
+  });
+
+  test('a commit that holds a link where the packages go is refused before any build, and the place the link leads to is left as it was', () => {
+    const fx = fixture();
+    const outside = path.join(fx.base, 'outside');
+    write(path.join(outside, 'keep.txt'), 'x');
+    write(path.join(fx.base, 'link-text'), outside);
+    const blob = git(fx.repo, 'hash-object', '-w', path.join(fx.base, 'link-text'));
+    git(fx.repo, 'update-index', '--add', '--cacheinfo', '120000,' + blob + ',.lake');
+    git(fx.repo, 'commit', '-q', '-m', 'a link where .lake goes');
+    const commit = git(fx.repo, 'rev-parse', 'HEAD');
+    for (const mode of [[], ['--spec-only']]) {
+      const result = check(fx, { commit, noBase: mode.length > 0, args: mode });
+      assert.equal(result.status, 2, result.stderr);
+      assert.equal(result.json.code, 'build-folder-unsafe', 'the build folder is judged before anything is made, whether or not packages are copied');
+      assert.deepEqual(fs.readdirSync(outside), ['keep.txt'], 'nothing was made or removed through the link');
+      noBuild(fx);
+      assert.equal(fs.readdirSync(fx.work).length, 0);
+    }
+  });
+
+  test('a link that passes when read as text but leads out through another link is refused, and so is one in the copy for the spec base', () => {
+    const fx = fixture();
+    fs.mkdirSync(path.join(fx.dep, 'p'));
+    fs.symlinkSync('..', path.join(fx.dep, 'p', 'a'));
+    fs.symlinkSync('p/a/../..', path.join(fx.dep, 'q'));
+    const through = check(fx);
+    assert.equal(through.status, 2, through.stderr);
+    assert.equal(through.json.code, 'packages-link-escapes');
+    assert.match(through.json.message, /q, that points out of the copy/);
+    fs.rmSync(path.join(fx.dep, 'q'));
+    assert.equal(check(fx).json.accepted, true, 'the link that stays inside is fine');
+    // The copy for the spec base is made after the build of the commit, from the same packages, and is judged too.
+    fs.rmSync(fx.stub, { recursive: true, force: true });
+    fs.mkdirSync(fx.stub);
+    write(path.join(fx.stub, 'dump.js'), STUB_DUMP);
+    write(path.join(fx.stub, 'plant'), path.join(fx.dep, 'out') + '\n' + fx.base + '\n');
+    const base = check(fx, { args: ['--receipt-dir', path.join(fx.base, 'receipts-base')] });
+    assert.equal(base.status, 2, base.stderr);
+    assert.equal(base.json.code, 'packages-link-escapes');
+    assert.match(base.json.message, /out, that points out of the copy/);
+    assert.ok(fs.existsSync(path.join(fx.stub, 'build-cwd')), 'the commit was built');
+    assert.equal(fs.existsSync(path.join(fx.stub, 'base-build-cwd')), false, 'the base was not');
+    assert.equal(fs.readdirSync(fx.work).length, 0);
+  });
+});
+
+describe('an explicit --spec-base and an accepting receipt', () => {
+  test('does not replace it even when the run state records no spec merge, and leaves it byte for byte', () => {
+    const fx = fixture();
+    assert.equal(check(fx).json.accepted, true, 'no receipt yet, so nothing to protect');
+    const file = path.join(fx.receipts, fx.commit + '.json');
+    const kept = fs.readFileSync(file, 'utf8');
+    for (const base of [fx.commit, fx.commit.slice(0, 12)]) {
+      const result = check(fx, { args: ['--spec-base', base] });
+      assert.equal(result.status, 2, result.stderr);
+      assert.equal(result.json.code, 'spec-base-would-replace-acceptance');
+      assert.match(result.json.message, /records no spec merge commit/);
+      assert.match(result.json.message, /another --receipt-dir/);
+      assert.equal(Object.hasOwn(result.json, 'receipt'), false);
+      assert.equal(fs.readFileSync(file, 'utf8'), kept, 'byte for byte');
+    }
+    assert.equal(fs.readdirSync(fx.work).length, 0);
+    const other = check(fx, { args: ['--receipt-dir', path.join(fx.base, 'preliminary')] });
+    assert.equal(other.json.accepted, true, 'a preliminary check in a folder of its own is fine');
+    assert.equal(fs.readFileSync(file, 'utf8'), kept);
+  });
+});
+
+describe('--spec-only: what Lean says a recall resolves to, and what it says about a statement', () => {
+  const resolve = (fx, table) => write(path.join(fx.stub, 'ilean-resolve.json'), JSON.stringify(table));
+  const kinds = (result) => problemKinds(result);
+
+  test('lets the sorry of a theorem through when Lean resolves the recall to that theorem, and asks Lean about its statement once', () => {
+    const fx = stage();
+    const result = specOnly(fx);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.json.stubs.map((stub) => stub.name), ['foo']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(fx.stub, 'statement-args.json'), 'utf8')), { modules: ['Proofs.P'], names: ['foo'] });
+  });
+
+  test('fails a sorry when Lean resolves the recall to another constant, to nothing, or to the same name in another module, whatever the text of the recall says', () => {
+    for (const [name, table] of [['an imported constant of the same last name', { foo: { m: 'Init.Core', n: 'trivial' } }], ['nothing', { foo: null }], ['the name in another module', { foo: { m: 'Other.Module', n: 'foo' } }]]) {
+      const fx = stage();
+      resolve(fx, table);
+      const result = specOnly(fx);
+      assert.equal(result.status, 1, name + result.stderr);
+      assert.ok(kinds(result).includes('recall-not-confirmed'), name + JSON.stringify(result.json.problems));
+      assert.deepEqual(result.json.stubs, [], name);
+      assert.equal(fs.existsSync(path.join(fx.stub, 'statement-args.json')), false, 'no stub, so Lean is not asked about a statement');
+    }
+  });
+
+
+  test('binds each file to the module Lake builds from it when two source folders give modules whose names end alike, and fails closed when Lake cannot say', () => {
+    const files = { 'Proofs/P.lean': 'def p := 1\n', 'x/sub/Foo.lean': 'theorem a : True := by\n  sorry\n', 'y/sub/Foo.lean': 'def b := 1\n' };
+    const modules = { 'x/sub/Foo.lean': 'Foo', 'y/sub/Foo.lean': 'sub.Foo', 'Specs/A.lean': 'Specs.A', 'Proofs/P.lean': 'Proofs.P' };
+    const arrange = (extra = {}) => {
+      const fx = stage({ spec: 'import Proofs.P\nimport sub.Foo\n\nrecall a : True\n', files });
+      write(path.join(fx.stub, 'module-map.json'), JSON.stringify(modules));
+      for (const [name, value] of Object.entries(extra)) write(path.join(fx.stub, name), JSON.stringify(value));
+      return fx;
+    };
+    const run = (fx) => specOnly(fx, { out: SORRY_AT('x/sub/Foo.lean', 1, 8) });
+    // x/sub/Foo.lean is the module Foo, and the recall resolves to it.
+    const good = run(arrange());
+    assert.equal(good.status, 0, good.stderr);
+    assert.deepEqual(good.json.stubs.map((stub) => stub.name), ['a']);
+    // The recall resolves to a constant of sub.Foo (y/sub/Foo.lean) that stands at the same place as the theorem of x/sub/Foo.lean.
+    // The longest suffix of the path of x/sub/Foo.lean that is a module, sub.Foo, is not the module Lake builds from it.
+    const wrong = run(arrange({ 'ilean-definition.json': { a: 'sub.Foo' }, 'ilean-resolve.json': { a: { m: 'sub.Foo', n: 'a' } } }));
+    assert.equal(wrong.status, 1, wrong.stderr);
+    assert.ok(problemKinds(wrong).includes('recall-not-confirmed'), JSON.stringify(wrong.json.problems));
+    assert.deepEqual(wrong.json.stubs, []);
+    // Lake cannot say which file a module is built from, or says that two modules are built from the file.
+    const silent = arrange();
+    write(path.join(silent.stub, 'query-fail'), '');
+    const lost = run(silent);
+    assert.equal(lost.status, 1, lost.stderr);
+    assert.ok(problemKinds(lost).includes('recall-unresolved'));
+    const half = arrange();
+    write(path.join(half.stub, 'query-fail-for'), 'Foo\n');
+    const partly = run(half);
+    assert.equal(partly.status, 1, partly.stderr);
+    assert.deepEqual(partly.json.stubs, [], 'one candidate of the file cannot be placed, so the one that can is not taken');
+    const twice = run(arrange({ 'query-source.json': { Foo: 'x/sub/Foo.lean', 'sub.Foo': 'x/sub/Foo.lean' } }));
+    assert.equal(twice.status, 1, twice.stderr);
+    assert.ok(problemKinds(twice).includes('recall-not-confirmed'), JSON.stringify(twice.json.problems));
+    assert.deepEqual(twice.json.stubs, []);
+  });
+
+  test('fails closed when Lake wrote no readable .ilean for the module of a recall that is credited to a theorem', () => {
+    const fx = stage();
+    write(path.join(fx.stub, 'no-ileans'), '');
+    const result = specOnly(fx);
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(kinds(result).includes('recall-unresolved'), JSON.stringify(result.json.problems));
+    assert.deepEqual(result.json.stubs, []);
+  });
+
+  test('fails a theorem whose type rests on sorry, as Lean says, even when the text of the file reads fine', () => {
+    const fx = stage();
+    write(path.join(fx.stub, 'type-sorry'), 'foo\n');
+    const result = specOnly(fx);
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(kinds(result), ['sorry-in-statement']);
+    assert.equal(result.json.problems[0].file, 'Proofs/P.lean');
+    assert.deepEqual(result.json.stubs, []);
+  });
+
+  test('fails closed when the Lean program that reads statements fails or prints nothing usable', () => {
+    for (const [file, text] of [['statement-fail', '3'], ['statement-garbage', '']]) {
+      const fx = stage();
+      write(path.join(fx.stub, file), text);
+      const result = specOnly(fx);
+      assert.equal(result.status, 1, file + result.stderr);
+      assert.deepEqual(kinds(result), ['statement-not-checked'], file);
+      assert.deepEqual(result.json.stubs, [], file);
+    }
+  });
+
+  test('fails a confirmed recalled theorem whose source has a sorry when the build log has no sorry warning for it, and still asks Lean about its type', () => {
+    const fx = stage();
+    const result = specOnly(fx, { out: '' });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(kinds(result), ['sorry-warning-missing']);
+    assert.equal(result.json.problems[0].file, 'Proofs/P.lean');
+    assert.deepEqual(result.json.stubs, [], 'and it is not counted as still proved by sorry');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(fx.stub, 'statement-args.json'), 'utf8')), { modules: ['Proofs.P'], names: ['foo'] });
+    const typed = stage();
+    write(path.join(typed.stub, 'type-sorry'), 'foo\n');
+    assert.deepEqual(kinds(specOnly(typed, { out: '' })).sort(), ['sorry-in-statement', 'sorry-warning-missing']);
+    // A warning at another place does not stand in for it.
+    const elsewhere = specOnly(stage(), { out: SORRY_AT('Proofs/P.lean', 1, 9) });
+    assert.equal(elsewhere.status, 1);
+    assert.ok(kinds(elsewhere).includes('sorry-warning-missing') && kinds(elsewhere).includes('lean-warning'));
+  });
+
+  test('asks Lean nothing when no theorem carries a sorry warning', () => {
+    const fx = stage({ proof: 'theorem foo : True := trivial\n' });
+    const result = specOnly(fx, { out: '' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.existsSync(path.join(fx.stub, 'statement-args.json')), false);
+  });
+
+  test('reads the output of the preflight like the build: a warning there fails, and what it says about targets not built yet does not', () => {
+    const expected = '✖ [2/4] Building Specs.A\nerror: target is out-of-date and needs to be rebuilt\nSome required targets logged failures:\n- Specs.A';
+    assert.equal(specOnly(stage(), { preflight: expected }).status, 0, 'the answer to a project that is not built yet: Lake ends the list there, with no last line');
+    assert.equal(specOnly(stage(), { preflight: expected + '\nerror: build failed\n' }).status, 0, 'and with the last line, for the Lake versions that print it');
+    const warned = specOnly(stage(), { preflight: 'warning: Proofs/P.lean:3:6: unused variable ' + BACKTICK + 'x' + BACKTICK + '\n' + expected });
+    assert.equal(warned.status, 1, warned.stderr);
+    assert.deepEqual(problemKinds(warned), ['lean-warning']);
+    assert.equal(warned.json.problems[0].file, 'Proofs/P.lean');
+    const sorryOnly = specOnly(stage(), { preflight: SORRY_AT('Proofs/P.lean', 1, 8) + expected });
+    assert.equal(sorryOnly.status, 1, 'a sorry warning in the preflight is not a stub: stubs are read from the build');
+    const unknown = specOnly(stage(), { preflight: 'error: something Lake never says\n' + expected });
+    assert.equal(unknown.status, 1);
+    assert.ok(problemKinds(unknown).includes('lean-unlocalised'));
+  });
+
+  test('excuses the non-zero exit of the preflight, its "build failed" line and its list of targets only when the targets it lists are the ones it says are out of date', () => {
+    const missing = '✖ [2/4] Building Specs.A\nerror: target is out-of-date and needs to be rebuilt\n';
+    const list = (...names) => 'Some required targets logged failures:\n' + names.map((name) => '- ' + name + '\n').join('');
+    assert.equal(specOnly(stage(), { preflight: missing + list('Specs.A') + 'error: build failed\n' }).status, 0, 'the whole answer');
+    for (const [name, preflight, status] of [
+      ['a failure that names no target', 'error: build failed\n', 3],
+      ['a list with no target that is said to be out of date', list('Specs.A'), 3],
+      ['a target in the list that was not said to be out of date', missing + list('Specs.A', 'Proofs.P'), 3],
+      ['an exit that nothing explains, with no output', '', 1],
+      ['a whole answer with an exit of 0', missing + list('Specs.A'), 0],
+      ['no list at all', missing + 'error: build failed\n', 3],
+      ['an empty list', missing + 'Some required targets logged failures:\nerror: build failed\n', 3],
+      ['a target that is not the project\'s own, with no list', '✖ [1/4] Building Dep\nerror: target is out-of-date and needs to be rebuilt\nerror: build failed\n', 3],
+    ]) {
+      const result = specOnly(stage(), { preflight: preflight === '' ? undefined : preflight, preflightStatus: status });
+      assert.equal(result.status, 1, name + result.stderr);
+      assert.ok(problemKinds(result).some((kind) => kind === 'preflight-failed' || kind === 'lean-unlocalised'), name + JSON.stringify(result.json.problems));
+    }
+  });
+
+  test('never excuses a preflight that was killed or timed out, however whole its output looks', async () => {
+    const { preflightProblems } = await library();
+    const whole = '✖ [2/4] Building Specs.A\nerror: target is out-of-date and needs to be rebuilt\nSome required targets logged failures:\n- Specs.A\nerror: build failed\n';
+    const base = { text: whole, status: 3, leanRoot: '/p', declared: new Set(), owns: () => true };
+    assert.deepEqual(preflightProblems(base), [], 'the same output of a preflight that ended by itself');
+    for (const [name, ended] of [['a signal', { signal: 'SIGKILL' }], ['a time limit', { timedOut: true, signal: 'SIGTERM' }], ['a status that says it was killed', { status: 137 }]]) {
+      const problems = preflightProblems({ ...base, ...ended });
+      const failed = problems.find((problem) => problem.kind === 'preflight-failed');
+      assert.ok(failed, name + JSON.stringify(problems));
+      assert.match(failed.detail, /signal|time limit|killed|exited with status 137/, name);
+      assert.ok(problems.every((problem) => ['preflight-failed', 'lean-unlocalised'].includes(problem.kind)), name + ': nothing of its output is excused');
+    }
+    // Through the whole check: a preflight that was killed after it printed the whole answer.
+    const fx = stage();
+    write(path.join(fx.stub, 'preflight-kill'), '');
+    const result = specOnly(fx, { preflight: whole });
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(problemKinds(result).includes('preflight-failed'), JSON.stringify(result.json.problems));
+  });
+
+  test('excuses a preflight only when its header is there, its list and its out-of-date targets are the same set, and each line is exactly as Lake prints it', () => {
+    const out = (name) => '✖ [2/4] Building ' + name + '\nerror: target is out-of-date and needs to be rebuilt\n';
+    const header = 'Some required targets logged failures:\n';
+    const two = out('Specs.A') + out('Proofs.P');
+    for (const [name, preflight] of [
+      ['no header', out('Specs.A') + '- Specs.A\nerror: build failed\n'],
+      ['an out-of-date target left out of the list', two + header + '- Specs.A\nerror: build failed\n'],
+      ['a target listed twice', out('Specs.A') + header + '- Specs.A\n- Specs.A\nerror: build failed\n'],
+      ['a listed target that was not named out of date', out('Specs.A') + header + '- Specs.A\n- Proofs.P\nerror: build failed\n'],
+      ['an indented bullet', out('Specs.A') + header + '  - Specs.A\nerror: build failed\n'],
+      ['a bullet with a note after it', out('Specs.A') + header + '- Specs.A (the one that matters)\nerror: build failed\n'],
+      ['an indented bullet appended to the summary', out('Specs.A') + header + '- Specs.A\nerror: build failed\n  - Dep\n'],
+      ['an annotated bullet appended to the summary', out('Specs.A') + header + '- Specs.A\nerror: build failed\n- Foo (extra)\n'],
+      ['an indented bullet before the last line', out('Specs.A') + header + '- Specs.A\n  - Dep\nerror: build failed\n'],
+      ['an unexpected line appended to the summary', out('Specs.A') + header + '- Specs.A\nerror: build failed\nnote: something else\n'],
+      ['an indented header', out('Specs.A') + ' ' + header + '- Specs.A\nerror: build failed\n'],
+      ['an indented reason', '✖ [2/4] Building Specs.A\n error: target is out-of-date and needs to be rebuilt\n' + header + '- Specs.A\nerror: build failed\n'],
+    ]) {
+      const result = specOnly(stage(), { preflight });
+      // A note after the bullet makes it another target than the one named out of date, and that target is no module of the project.
+      if (name === 'a bullet with a note after it' || name === 'an annotated bullet appended to the summary') {
+        assert.equal(result.status, 2, name + result.stderr);
+        assert.equal(result.json.code, 'dependencies-not-prebuilt', name);
+      } else {
+        assert.equal(result.status, 1, name + result.stderr);
+        assert.ok(problemKinds(result).includes('preflight-failed'), name + JSON.stringify(result.json.problems));
+      }
+    }
+    assert.equal(specOnly(stage(), { preflight: two + header + '- Specs.A\n- Proofs.P\nerror: build failed\n' }).status, 0, 'two targets, each listed once');
+  });
+
+  test('a target that is only the end of another path is not the project\'s own: Dep is not Extra/Dep, and a target of the project is judged by the folders its libraries take modules from', () => {
+    const fx = stage({ files: { 'Extra/Dep.lean': 'def d := 1\n' } });
+    const result = specOnly(fx, { preflight: '✖ [2/4] Building Dep\nerror: target is out-of-date and needs to be rebuilt\nSome required targets logged failures:\n- Dep\nerror: build failed\n' });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.json.code, 'dependencies-not-prebuilt');
+    noBuild(fx);
+    // Extra.Dep is the module of that file once a library of the project takes it.
+    const target = (name) => '✖ [2/4] Building ' + name + '\nerror: target is out-of-date and needs to be rebuilt\nSome required targets logged failures:\n- ' + name + '\nerror: build failed\n';
+    const reached = specOnly(stage({ lakefile: LAKEFILE('\n[[lean_lib]]\nname = "Extra"\nglobs = ["Extra.+"]\n'), files: { 'Extra/Dep.lean': 'def d := 1\n' } }), { preflight: target('Extra.Dep') });
+    assert.equal(reached.status, 0, reached.stderr);
+    // The same file with no library that reaches it: it stands in the project, but Lake builds no module from it.
+    const unreached = specOnly(stage({ files: { 'Extra/Dep.lean': 'def d := 1\n' } }), { preflight: target('Extra.Dep') });
+    assert.equal(unreached.status, 2, unreached.stderr);
+    assert.equal(unreached.json.code, 'dependencies-not-prebuilt');
+  });
+
+  test('knows the modules a project builds from its lakefile: a library takes them from its own source folder, by its globs, its roots or its name, and what they import', async () => {
+    const { builtModules } = await library();
+    const project = (lakefile, files, lean = false) => {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-')));
+      madeFolders.push(dir);
+      fs.writeFileSync(path.join(dir, lean ? 'lakefile.lean' : 'lakefile.toml'), lakefile);
+      for (const [rel, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); }
+      return { dir, files: ['lakefile.toml', ...Object.keys(files)] };
+    };
+    const tree = { 'x/sub/Foo.lean': 'import Foo.Bar\ndef f := 1\n', 'x/sub/Foo/Bar.lean': 'def b := 1\n', 'x/sub/Unused.lean': 'def u := 1\n', 'Elsewhere.lean': 'def e := 1\n' };
+    // Every library has a source folder of its own: the project folder is not one, and a module is named below its folder.
+    const own = project('name = "p"\n\n[[lean_lib]]\nname = "L1"\nsrcDir = "x/sub"\nroots = ["Foo"]\n', tree);
+    assert.deepEqual([...builtModules(own.dir, own.files)].sort(), ['Foo', 'Foo.Bar'], 'the root, and the module it imports; not a file that nothing reaches');
+    // A library with no source folder takes its modules from the project folder.
+    const plain = project('name = "p"\n\n[[lean_lib]]\nname = "L1"\nglobs = ["Elsewhere", "x.+"]\n', tree);
+    assert.deepEqual([...builtModules(plain.dir, plain.files)].sort(), ['Elsewhere', 'x.sub.Foo', 'x.sub.Foo.Bar', 'x.sub.Unused']);
+    // The name of a library is its root when it names no roots or globs.
+    const named = project('name = "p"\n\n[[lean_lib]]\nname = "Elsewhere"\n', tree);
+    assert.deepEqual([...builtModules(named.dir, named.files)], ['Elsewhere']);
+    // No library: the lakefile does not say which modules the project builds.
+    const none = project('name = "p"\nsrcDir = "src"\n', tree);
+    assert.equal(builtModules(none.dir, none.files), null);
+    // A lakefile.lean is not read for libraries.
+    const dsl = project('import Lake\nopen Lake DSL\npackage p\n', tree, true);
+    assert.equal(builtModules(dsl.dir, dsl.files), null);
+  });
+
+  test('asks Lake who owns a module when no library list is readable: a file at the path of the module proves nothing', async () => {
+    const { ownership, preflightProblems } = await library();
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-own-')));
+    const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-own-out-')));
+    madeFolders.push(dir, elsewhere);
+    const put = (root, rel) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), 'def x := 1\n'); return path.join(root, rel); };
+    fs.writeFileSync(path.join(dir, 'lakefile.lean'), 'import Lake\nopen Lake DSL\npackage p\n');
+    fs.writeFileSync(path.join(dir, 'lake-manifest.json'), '{}');
+    const own = put(dir, 'Extra/Dep.lean');
+    const dependency = put(dir, '.lake/packages/dep/Dep.lean');
+    const outside = put(elsewhere, 'Out.lean');
+    const nested = put(dir, 'sub/.lake/packages/dep/Dep.lean');
+    fs.mkdirSync(path.join(dir, 'Dir.lean'));
+    const files = ['lakefile.lean', 'Extra/Dep.lean'];
+    const answers = { 'Extra.Dep': own, Dep: dependency, Out: outside, Dir: dir, Text: path.join(dir, 'lake-manifest.json'), Folder: path.join(dir, 'Dir.lean'), Nested: nested, Gone: path.join(dir, 'Gone.lean') };
+    const asked = [];
+    const owns = ownership({ leanRoot: dir, files, sourceOf: (module) => { asked.push(module); return answers[module] ?? null; } });
+    assert.equal(owns('Extra.Dep'), true, 'Lake builds it from a file inside the project');
+    assert.equal(owns('Dep'), false, 'its source is in .lake, where the dependencies are');
+    assert.equal(owns('Out'), false, 'its source is outside the project');
+    assert.equal(owns('Dir'), false, 'a folder is no source');
+    assert.equal(owns('Text'), false, 'not a Lean file');
+    assert.equal(owns('Folder'), false, 'a folder whose name ends in .lean is no source file');
+    assert.equal(owns('Nested'), false, 'a source below a .lake folder that is not the first part of its path is a dependency cache too');
+    assert.equal(owns('Gone'), false, 'a source that is not there');
+    assert.equal(owns('Unplaced'), false, 'Lake cannot place it');
+    assert.equal(ownership({ leanRoot: dir, files, sourceOf: () => null })('Extra.Dep'), false, 'a file stands at the path of the module, and Lake cannot place it: not owned');
+    owns('Extra.Dep'); owns('Extra.Dep');
+    assert.equal(asked.filter((module) => module === 'Extra.Dep').length, 1, 'Lake is asked once for each module');
+    // With the libraries of a lakefile.toml the modules they build decide, and Lake is not asked.
+    const toml = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-own-toml-')));
+    madeFolders.push(toml);
+    fs.writeFileSync(path.join(toml, 'lakefile.toml'), 'name = "p"\n\n[[lean_lib]]\nname = "L"\nglobs = ["Extra.+"]\n');
+    put(toml, 'Extra/Dep.lean');
+    const byLibrary = ownership({ leanRoot: toml, files: ['lakefile.toml', 'Extra/Dep.lean'], sourceOf: () => { throw new Error('Lake must not be asked'); } });
+    assert.equal(byLibrary('Extra.Dep'), true);
+    assert.equal(byLibrary('Dep'), false);
+    // The preflight excuses only the targets that the project owns.
+    const failure = (target) => '✖ [2/4] Building ' + target + '\nerror: target is out-of-date and needs to be rebuilt\nSome required targets logged failures:\n- ' + target + '\nerror: build failed\n';
+    const judged = (target, who) => preflightProblems({ text: failure(target), status: 3, leanRoot: dir, declared: new Set(), owns: who });
+    assert.deepEqual(judged('Extra.Dep', owns), []);
+    assert.ok(judged('Dep', owns).some((problem) => problem.kind === 'preflight-failed'));
+    assert.ok(judged('Extra.Dep', undefined).some((problem) => problem.kind === 'preflight-failed'), 'no one to say who owns it: nothing is');
+  });
+
+  test('with a lakefile.lean a file at the path of a module proves nothing: the check refuses a target of the preflight that Lake cannot place, and accepts one that it places inside the project', () => {
+    const dsl = 'import Lake\nopen Lake DSL\npackage fixture\n';
+    const preflight = '✖ [2/4] Building Extra.Dep\nerror: target is out-of-date and needs to be rebuilt\nSome required targets logged failures:\n- Extra.Dep';
+    const files = () => ({ files: { 'lakefile.lean': dsl, 'Extra/Dep.lean': 'def d := 1\n' } });
+    const unplaced = stage(files());
+    write(path.join(unplaced.stub, 'query-fail-for'), 'Extra.Dep\n');
+    const refused = specOnly(unplaced, { preflight });
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.equal(refused.json.code, 'dependencies-not-prebuilt');
+    noBuild(unplaced);
+    const placed = specOnly(stage(files()), { preflight });
+    assert.equal(placed.status, 0, placed.stderr + JSON.stringify(placed.json && placed.json.problems));
+  });
+
+  test('reads the summary of the preflight as one ordered block, and an extra, indented or annotated line appended to a valid one fails the whole answer', async () => {
+    const { preflightProblems } = await library();
+    const head = '✖ [2/4] Building Specs.A\nerror: target is out-of-date and needs to be rebuilt\n';
+    const header = 'Some required targets logged failures:\n';
+    const valid = head + header + '- Specs.A\nerror: build failed\n';
+    const judge = (text) => preflightProblems({ text, status: 3, leanRoot: '/p', declared: new Set(), owns: () => true });
+    assert.deepEqual(judge(valid), [], 'the valid summary alone');
+    assert.deepEqual(judge(valid + '\n\n'), [], 'blank lines after it');
+    assert.deepEqual(judge(head + header + '- Specs.A'), [], 'the answer of a Lake that prints nothing after the list');
+    assert.deepEqual(judge(head + header + '- Specs.A\n'), []);
+    for (const [name, text] of [
+      ['an indented bullet after the last one', head + header + '- Specs.A\n  - Dep\nerror: build failed\n'],
+      ['an annotated bullet after the last one', head + header + '- Specs.A\n- Foo (extra)\nerror: build failed\n'],
+      ['an extra bullet of a target that was not named', head + header + '- Specs.A\n- Dep\nerror: build failed\n'],
+      ['an indented bullet after the whole summary', valid + '  - Dep\n'],
+      ['an annotated bullet after the whole summary', valid + '- Foo (extra)\n'],
+      ['a bullet after the whole summary', valid + '- Dep\n'],
+      ['a line that is neither after the whole summary', valid + 'note: something else\n'],
+      ['a line between the bullets and the last line', head + header + '- Specs.A\nnote: something else\nerror: build failed\n'],
+      ['a line between the header and the first bullet', head + header + 'note: something else\n- Specs.A\nerror: build failed\n'],
+      ['a second header', head + header + '- Specs.A\nerror: build failed\n' + header + '- Specs.A\nerror: build failed\n'],
+      ['a second copy of the last line', head + header + '- Specs.A\nerror: build failed\nerror: build failed\n'],
+      ['the last line before the header', head + 'error: build failed\n' + header + '- Specs.A\n'],
+      ['a bullet before the header', head + '- Specs.A\n' + header + '- Specs.A\nerror: build failed\n'],
+      ['a bullet after a list that has no last line', head + header + '- Specs.A\n  - Dep\n'],
+      ['a progress line after the summary', valid + '✖ [3/4] Building Specs.B\nerror: target is out-of-date and needs to be rebuilt\n'],
+    ]) {
+      const problems = judge(text);
+      assert.ok(problems.length > 0, name + ': nothing in it is excused');
+    }
+  });
+
+  test('reads a warning that sits on a line that looks like progress or like an item of the list', () => {
+    const missing = '✖ [2/4] Building Specs.A\nerror: target is out-of-date and needs to be rebuilt\n';
+    const tail = 'Some required targets logged failures:\n- Specs.A\nerror: build failed\n';
+    for (const [name, line] of [
+      ['a bullet', '- warning: Proofs/P.lean:3:6: unused variable ' + BACKTICK + 'x' + BACKTICK],
+      ['a built line', '⚠ [3/4] Built Proofs.P warning: Proofs/P.lean:3:6: unused variable'],
+      ['a building line', '✖ [3/4] Building Specs.B warning: Specs/B.lean:1:1: something'],
+      ['an error on a bullet', '- error: Proofs/P.lean:3:6: something'],
+    ]) {
+      const result = specOnly(stage(), { preflight: missing + line + '\n' + tail });
+      assert.equal(result.status, 1, name + result.stderr);
+      assert.ok(problemKinds(result).includes('lean-unlocalised') || problemKinds(result).includes('lean-warning') || problemKinds(result).includes('preflight-failed'), name + JSON.stringify(result.json.problems));
+    }
+  });
+});
+
+describe('the build folder of a commit is judged before Lake runs', () => {
+  const planted = (fx, entry, target) => {
+    write(path.join(fx.base, 'link-text'), target);
+    const blob = git(fx.repo, 'hash-object', '-w', path.join(fx.base, 'link-text'));
+    git(fx.repo, 'update-index', '--add', '--cacheinfo', '120000,' + blob + ',' + entry);
+    git(fx.repo, 'commit', '-q', '-m', 'a link at ' + entry);
+    return git(fx.repo, 'rev-parse', 'HEAD');
+  };
+
+  test('a commit with no dependencies that holds a link at .lake, or one below it, is refused with nothing built and the place it leads to untouched', () => {
+    for (const entry of ['.lake', '.lake/build', '.lake/build/lib']) {
+      const fx = fixture({ noDeps: true });
+      const outside = path.join(fx.base, 'outside');
+      write(path.join(outside, 'keep.txt'), 'x');
+      const commit = planted(fx, entry, outside);
+      for (const mode of [[], ['--spec-only']]) {
+        const result = check(fx, { commit, noBase: mode.length > 0, args: mode });
+        assert.equal(result.status, 2, entry + mode + result.stderr);
+        assert.equal(result.json.code, 'build-folder-unsafe', entry + mode);
+        assert.match(result.json.message, /\.lake/);
+        assert.deepEqual(fs.readdirSync(outside), ['keep.txt'], 'nothing was made or removed through the link');
+        noBuild(fx);
+        assert.equal(fs.readdirSync(fx.work).length, 0);
+      }
+    }
+  });
+
+  test('a spec base whose clean tree holds such a link is refused too, and the folder the link leads to is left alone', () => {
+    const fx = fixture({ noDeps: true });
+    const outside = path.join(fx.base, 'outside');
+    write(path.join(outside, 'keep.txt'), 'x');
+    const linked = planted(fx, '.lake', outside);
+    git(fx.repo, 'rm', '-q', '--cached', '.lake');
+    git(fx.repo, 'commit', '-q', '-m', 'the link is gone');
+    const head = git(fx.repo, 'rev-parse', 'HEAD');
+    const result = check(fx, { commit: head, args: ['--spec-base', linked] });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.json.code, 'build-folder-unsafe');
+    assert.deepEqual(fs.readdirSync(outside), ['keep.txt']);
+    assert.equal(fs.readdirSync(fx.work).length, 0);
+  });
+});
+
+describe('a work folder that is reached through a link that leads nowhere yet', () => {
+  test('a dangling link to a place under the receipt folder, or a dangling receipt folder link, makes the work folder not apart, and nothing is made', () => {
+    for (const mode of [[], ['--spec-only']]) {
+      const fx = stage();
+      const dangling = path.join(fx.base, 'dangling');
+      fs.symlinkSync(path.join(fx.receipts, 'inner'), dangling);
+      const result = specOnly(fx, { workdir: path.join(dangling, 'work'), args: mode.length > 0 ? mode : [], noBase: mode.length > 0 });
+      assert.equal(result.status, 2, mode + result.stderr);
+      assert.equal(result.json.code, 'workdir-not-apart', mode + JSON.stringify(result.json));
+      assert.equal(fs.existsSync(fx.receipts), false, 'the receipt folder was not made');
+      noBuild(fx);
+
+      const fy = stage();
+      const there = path.join(fy.base, 'elsewhere', 'receipts');
+      const receiptLink = path.join(fy.base, 'receipts-link');
+      fs.symlinkSync(there, receiptLink);
+      const second = check(fy, { workdir: path.join(there, 'work'), noBase: true, args: ['--spec-only', '--receipt-dir', receiptLink] });
+      assert.equal(second.status, 2, second.stderr);
+      assert.equal(second.json.code, 'workdir-not-apart');
+      assert.equal(fs.existsSync(path.join(fy.base, 'elsewhere')), false, 'nothing was made through the link');
+    }
+  });
+
+  test('two spellings of one folder are the same folder on a volume that ignores case: an existing receipt folder is known by what it is, a missing one by its name without case', async (t) => {
+    const { caseInsensitiveAt } = await library();
+    const fx = stage();
+    if (!caseInsensitiveAt(fx.base)) return t.skip('this volume tells names that differ in case apart');
+    const existing = path.join(fx.base, 'Receipts');
+    fs.mkdirSync(existing);
+    const result = specOnly(fx, { args: ['--spec-only', '--receipt-dir', existing], workdir: path.join(fx.base, 'receipts', 'work') });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.json.code, 'workdir-not-apart');
+    assert.deepEqual(fs.readdirSync(existing), [], 'nothing was made in it');
+    const missing = specOnly(fx, { args: ['--spec-only', '--receipt-dir', path.join(fx.base, 'Later')], workdir: path.join(fx.base, 'LATER', 'work') });
+    assert.equal(missing.status, 2, missing.stderr);
+    assert.equal(missing.json.code, 'workdir-not-apart');
+    assert.equal(fs.existsSync(path.join(fx.base, 'LATER')), false, 'and nothing was made for a folder that is not there');
+    noBuild(fx);
+  });
+
+  test('caseInsensitiveAt tells whether a volume keeps names apart by what stands inside the directory, and assumes case is ignored when nothing inside can say', async () => {
+    const { caseInsensitiveAt } = await library();
+    const made = (name) => { const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name))); madeFolders.push(dir); return dir; };
+    const dir = made('fvs-bc-probe-');
+    fs.writeFileSync(path.join(dir, 'Marker.txt'), 'x');
+    fs.writeFileSync(path.join(dir, 'marker.txt'), 'y');
+    // Two entries stay two where case is kept apart, and become one where it is not.
+    assert.equal(caseInsensitiveAt(dir), fs.readdirSync(dir).length === 1);
+    // An empty folder, or one whose names have no letters to swap, has nothing to probe with: the answer is the safe one, and
+    // the folder is never probed by its own name in its parent (that name is on another volume at a mount point).
+    assert.equal(caseInsensitiveAt(made('fvs-bc-probe-empty-')), true);
+    const numbers = made('fvs-bc-probe-digits-');
+    fs.writeFileSync(path.join(numbers, '123'), 'x');
+    assert.equal(caseInsensitiveAt(numbers), true);
+    assert.equal(caseInsensitiveAt(path.join(dir, 'missing')), true, 'a folder that cannot be read');
+  });
+
+  test('insideFolder: a folder that exists is known by its device and file number, one that does not by its names, and case is folded only where the volume ignores it', async () => {
+    const { insideFolder, caseInsensitiveAt } = await library();
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-case-')));
+    madeFolders.push(base);
+    fs.mkdirSync(path.join(base, 'Kept', 'below'), { recursive: true });
+    // Missing folder, a work path that spells it differently: inside with a probe that says the volume ignores case, not with one that says it does not.
+    assert.equal(insideFolder(path.join(base, 'Missing', 'work'), path.join(base, 'missing'), { insensitive: () => true }), true);
+    assert.equal(insideFolder(path.join(base, 'Missing', 'work'), path.join(base, 'missing'), { insensitive: () => false }), false);
+    assert.equal(insideFolder(path.join(base, 'missing', 'work'), path.join(base, 'missing'), { insensitive: () => false }), true, 'the same spelling is inside either way');
+    assert.equal(insideFolder(path.join(base, 'Other', 'work'), path.join(base, 'missing'), { insensitive: () => true }), false, 'another name is another folder');
+    assert.equal(insideFolder(path.join(base, 'Missingness'), path.join(base, 'missing'), { insensitive: () => true }), false, 'a longer name is not below it');
+    // Existing folder: a work path under a hard-to-spot second name of it (a link followed already, so only identity tells).
+    assert.equal(insideFolder(path.join(base, 'Kept', 'below', 'work'), path.join(base, 'Kept')), true);
+    assert.equal(insideFolder(path.join(base, 'Kept'), path.join(base, 'Kept', 'below')), false, 'above is not inside');
+    assert.equal(insideFolder(path.join(base, 'Keptish'), path.join(base, 'Kept')), false);
+    write(path.join(base, 'Probed', 'Marker.txt'), 'x');
+    if (caseInsensitiveAt(base)) {
+      assert.equal(insideFolder(path.join(base, 'kept', 'BELOW', 'work'), path.join(base, 'Kept')), true, 'the same existing folder spelled in another case');
+      assert.equal(caseInsensitiveAt(path.join(base, 'Probed')), true);
+    } else {
+      assert.equal(insideFolder(path.join(base, 'kept', 'work'), path.join(base, 'Kept')), false);
+      assert.equal(caseInsensitiveAt(path.join(base, 'Probed')), false);
+    }
+  });
+
+  test('insideFolder: names that are canonically equivalent are one name, whether or not the volume ignores case', async () => {
+    const { insideFolder } = await library();
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-nfc-')));
+    madeFolders.push(base);
+    const [composed, decomposed] = ['Caf\u{e9}', 'Cafe\u{301}'];
+    assert.notEqual(composed, decomposed);
+    for (const insensitive of [() => true, () => false]) {
+      assert.equal(insideFolder(path.join(base, composed, 'work'), path.join(base, decomposed), { insensitive }), true, 'a missing folder spelled the other way');
+      assert.equal(insideFolder(path.join(base, decomposed), path.join(base, composed), { insensitive }), true);
+      assert.equal(insideFolder(path.join(base, 'Cafe', 'work'), path.join(base, composed), { insensitive }), false, 'an accent is part of the name');
+    }
+    assert.equal(insideFolder(path.join(base, 'cafe\u{301}', 'work'), path.join(base, composed), { insensitive: () => true }), true, 'and without case where the volume ignores it');
+    assert.equal(insideFolder(path.join(base, 'cafe\u{301}', 'work'), path.join(base, composed), { insensitive: () => false }), false);
+  });
+
+  test('the case probe looks only at a plain file inside the folder, and says yes whenever it cannot tell', async () => {
+    const { caseInsensitiveAt } = await library();
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-probe-')));
+    madeFolders.push(base);
+    fs.mkdirSync(path.join(base, 'Empty'));
+    assert.equal(caseInsensitiveAt(path.join(base, 'Empty')), true, 'an empty folder: nothing to try, and its own name is not looked up in its parent');
+    fs.mkdirSync(path.join(base, 'OnlyFolders', 'Child'), { recursive: true });
+    assert.equal(caseInsensitiveAt(path.join(base, 'OnlyFolders')), true, 'a folder inside it could be a mount point of another volume');
+    write(path.join(base, 'Digits', '123'), 'x');
+    assert.equal(caseInsensitiveAt(path.join(base, 'Digits')), true, 'a name with no letter cannot be swapped');
+    assert.equal(caseInsensitiveAt(path.join(base, 'Missing')), true, 'a folder that cannot be read');
+    fs.mkdirSync(path.join(base, 'Linked'));
+    fs.symlinkSync(path.join(base, 'Digits', '123'), path.join(base, 'Linked', 'Link'));
+    assert.equal(caseInsensitiveAt(path.join(base, 'Linked')), true, 'a link is not a plain file');
+  });
+
+  test('a missing receipt folder and a work folder that spell the same name two canonically equivalent ways are not apart', () => {
+    const fx = stage();
+    const result = specOnly(fx, { args: ['--spec-only', '--receipt-dir', path.join(fx.base, 'Cafe\u{301}')], workdir: path.join(fx.base, 'Caf\u{e9}', 'work') });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.json.code, 'workdir-not-apart');
+    assert.equal(fs.existsSync(path.join(fx.base, 'Caf\u{e9}')), false, 'nothing was made');
+    noBuild(fx);
+  });
+
+  test('links that lead round in a circle are refused rather than guessed at', () => {
+    const fx = stage();
+    fs.symlinkSync(path.join(fx.base, 'b'), path.join(fx.base, 'a'));
+    fs.symlinkSync(path.join(fx.base, 'a'), path.join(fx.base, 'b'));
+    const result = specOnly(fx, { workdir: path.join(fx.base, 'a', 'work') });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.json.code, 'path-links-circle');
+    noBuild(fx);
+  });
+});
+
+describe('a receipt that cannot be read is not the same as no receipt', () => {
+  const accepted = () => {
+    const fx = fixture();
+    assert.equal(check(fx).json.accepted, true);
+    return { fx, file: path.join(fx.receipts, fx.commit + '.json') };
+  };
+
+  test('a receipt that is not JSON, or is a folder, refuses a preliminary check and is left byte for byte', () => {
+    const { fx, file } = accepted();
+    write(file, '{ not json');
+    const kept = fs.readFileSync(file);
+    const result = check(fx, { args: ['--spec-base', fx.commit.slice(0, 12)] });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.json.code, 'receipt-unreadable');
+    assert.deepEqual(fs.readFileSync(file), kept);
+    assert.equal(fs.readdirSync(fx.work).length, 0);
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    assert.equal(check(fx, { args: ['--spec-base', fx.commit.slice(0, 12)] }).json.code, 'receipt-unreadable', 'a folder where the receipt goes');
+    assert.equal(fs.readdirSync(fx.work).length, 0);
+  });
+
+  test('a receipt that cannot be opened refuses a preliminary check and is left as it was', (t) => {
+    if (typeof process.getuid === 'function' && process.getuid() === 0) return t.skip('root can open any file');
+    const { fx, file } = accepted();
+    const kept = fs.readFileSync(file);
+    fs.chmodSync(file, 0o000);
+    t.after(() => { try { fs.chmodSync(file, 0o644); } catch { /* the folder is gone */ } });
+    const result = check(fx, { args: ['--spec-base', fx.commit.slice(0, 12)] });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.json.code, 'receipt-unreadable');
+    fs.chmodSync(file, 0o644);
+    assert.deepEqual(fs.readFileSync(file), kept);
+  });
+
+  test('a link in the place of the receipt (dangling or not), JSON with no boolean accepted, and a receipt folder below a file all refuse a preliminary check and change nothing', () => {
+    const preliminary = (fx, receiptDir) => check(fx, { args: ['--spec-base', fx.commit.slice(0, 12), ...(receiptDir ? ['--receipt-dir', receiptDir] : [])] });
+    const { fx, file } = accepted();
+    const kept = fs.readFileSync(file);
+    const moved = path.join(fx.base, 'moved.json');
+    fs.renameSync(file, moved);
+    fs.symlinkSync(path.join(fx.base, 'nowhere.json'), file);
+    assert.equal(preliminary(fx).json.code, 'receipt-unreadable', 'a dangling link');
+    assert.equal(fs.readlinkSync(file), path.join(fx.base, 'nowhere.json'), 'the link is as it was');
+    fs.rmSync(file);
+    fs.symlinkSync(moved, file);
+    assert.equal(preliminary(fx).json.code, 'receipt-unreadable', 'a link to a receipt that is there');
+    assert.deepEqual(fs.readFileSync(moved), kept);
+    fs.rmSync(file);
+    for (const text of ['{}\n', '{"accepted":"yes"}\n', '{"accepted":1}\n', 'null\n', '[]\n']) {
+      write(file, text);
+      assert.equal(preliminary(fx).json.code, 'receipt-unreadable', text);
+      assert.equal(fs.readFileSync(file, 'utf8'), text, 'byte for byte');
+    }
+    write(file, '{"accepted":false}\n');
+    assert.equal(preliminary(fx).status, 0, 'a receipt that says accepted: false is replaced');
+    // The receipt folder itself sits below a file: lstat says ENOTDIR, which is not "not there".
+    const plain = path.join(fx.base, 'plain-file');
+    write(plain, 'x');
+    const below = preliminary(fx, path.join(plain, 'receipts'));
+    assert.equal(below.status, 2, below.stderr);
+    assert.equal(below.json.code, 'receipt-unreadable');
+    assert.equal(fs.readFileSync(plain, 'utf8'), 'x');
+    assert.equal(fs.readdirSync(fx.work).length, 0);
+  });
+
+  test('only a receipt that is not there is no receipt: a preliminary check then runs', () => {
+    const fx = fixture();
+    const result = check(fx, { args: ['--spec-base', fx.commit.slice(0, 12)] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(Object.hasOwn(result.json, 'receipt') || result.json.accepted !== undefined, 'the check ran and gave a verdict');
+  });
+});
+
+describe('the full copy of the packages after a clone that failed', () => {
+  test('removes what the clone left at the destination before the room is checked, so that is not counted against the room', async () => {
+    const { copyPackages } = await library();
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-copy-')));
+    madeFolders.push(base);
+    const source = path.join(base, 'source');
+    write(path.join(source, 'dep', 'f.txt'), 'x');
+    const within = path.join(base, 'tree');
+    fs.mkdirSync(path.join(within, 'proj'), { recursive: true });
+    const work = path.join(base, 'work');
+    fs.mkdirSync(work);
+    const destination = path.join(within, 'proj', '.lake', 'packages');
+    const GIB = 1024 ** 3;
+    const calls = [];
+    // The clone fails after it has made part of the copy; the room that is free is small while that part is there.
+    const run = (file, args) => {
+      calls.push(args.join(' '));
+      fs.mkdirSync(args.at(-1), { recursive: true });
+      if (args.includes('--reflink=always')) { write(path.join(args.at(-1), 'partial', 'x'), 'x'); return { status: 1, stderr: 'cannot clone' }; }
+      return { status: 0, stderr: '' };
+    };
+    const statfs = () => ({ bsize: 4096, bavail: (fs.existsSync(path.join(destination, 'partial')) ? 5 * GIB : 25 * GIB) / 4096 });
+    assert.equal(copyPackages(source, destination, { within, work, copies: 2, platform: 'linux', shares: () => true, measure: () => 10 * GIB, statfs, run }), 'full');
+    assert.equal(calls.length, 2, 'the clone and then the copy');
+    assert.equal(fs.existsSync(path.join(destination, 'partial')), false);
+  });
+});
+
+describe('confirmStubs', () => {
+  const theorem = { name: 'foo', qualified: 'foo', line: 1, column: 16, line0: 0, col16: 16 };
+  const stage = () => ({ pairs: [{ recallRel: 'Specs/A.lean', recall: { raw: 'foo', line0: 2, col16: 7 }, theoremRel: 'Proofs/P.lean', theorem }], claims: [{ theorem, rel: 'Proofs/P.lean', line: 2 }],
+    stubs: new Map([['Proofs/P.lean:1:16', { name: 'foo', file: 'Proofs/P.lean', line: 1, column: 16 }]]), stubTheorems: new Map([['Proofs/P.lean:1:16', { theorem, rel: 'Proofs/P.lean' }]]) });
+  const ROOT = '/proj';
+  const sourceOf = (module) => `${ROOT}/${module.split('.').join('/')}.lean`;
+  const ileans = ({ definitionModule = 'Proofs.P', use = { m: 'Proofs.P', n: 'foo', line: 2, col: 7 }, extra = [] } = {}) => ({
+    modules: new Map([['Specs.A', { uses: [use] }], ['Proofs.P', { uses: [] }], ['Proofs.Q', { uses: [] }]]),
+    definitions: new Map([['foo', [{ module: definitionModule, m: definitionModule, line: 0, col: 16 }, ...extra]]]), unreadable: [] });
+
+  test('confirms the theorem when the recall resolves to the constant declared at its name in the module of its file', async () => {
+    const { confirmStubs } = await library();
+    const result = confirmStubs({ stage: stage(), ileans: ileans(), leanRoot: ROOT, sourceOf });
+    assert.deepEqual(result.problems, []);
+    assert.deepEqual([...result.stubs.keys()], ['Proofs/P.lean:1:16']);
+  });
+
+  test('does not confirm a constant of the same name and position that is declared in another module', async () => {
+    const { confirmStubs } = await library();
+    const result = confirmStubs({ stage: stage(), ileans: ileans({ definitionModule: 'Proofs.Q', use: { m: 'Proofs.Q', n: 'foo', line: 2, col: 7 } }), leanRoot: ROOT, sourceOf });
+    assert.deepEqual([...result.stubs.keys()], []);
+    assert.deepEqual(result.problems.map((problem) => problem.kind), ['recall-not-confirmed']);
+    // An ilean of the older shape names no module for a use: the declaration alone must be in the module of the theorem's file.
+    const older = confirmStubs({ stage: stage(), ileans: ileans({ definitionModule: 'Proofs.Q', use: { m: null, n: 'foo', line: 2, col: 7 } }), leanRoot: ROOT, sourceOf });
+    assert.deepEqual([...older.stubs.keys()], []);
+  });
+
+  test('does not confirm a constant declared twice, a use at another position, or a recall in a module with no ilean', async () => {
+    const { confirmStubs } = await library();
+    assert.deepEqual([...confirmStubs({ stage: stage(), ileans: ileans({ extra: [{ module: 'Proofs.P', m: 'Proofs.P', line: 5, col: 0 }] }), leanRoot: ROOT, sourceOf }).stubs.keys()], [], 'declared twice in the module');
+    assert.deepEqual([...confirmStubs({ stage: stage(), ileans: ileans({ extra: [{ module: 'Proofs.Q', m: 'Proofs.Q', line: 0, col: 16 }] }), leanRoot: ROOT, sourceOf }).stubs.keys()], ['Proofs/P.lean:1:16'], 'a constant of the same name in another module is another constant');
+    assert.deepEqual([...confirmStubs({ stage: stage(), ileans: ileans({ use: { m: 'Proofs.P', n: 'foo', line: 3, col: 7 } }), leanRoot: ROOT, sourceOf }).stubs.keys()], []);
+    // A use that names no module (an older ilean) says nothing about which module's constant it is: the name must be declared in only one module.
+    const unnamed = { m: null, n: 'foo', line: 2, col: 7 };
+    assert.deepEqual([...confirmStubs({ stage: stage(), ileans: ileans({ use: unnamed }), leanRoot: ROOT, sourceOf }).stubs.keys()], ['Proofs/P.lean:1:16'], 'declared in one module only');
+    assert.deepEqual([...confirmStubs({ stage: stage(), ileans: ileans({ use: unnamed, extra: [{ module: 'Proofs.Q', m: 'Proofs.Q', line: 0, col: 16 }] }), leanRoot: ROOT, sourceOf }).stubs.keys()], [], 'also declared in another module at the same position');
+    const missing = ileans();
+    missing.modules.delete('Specs.A');
+    const result = confirmStubs({ stage: stage(), ileans: missing, leanRoot: ROOT, sourceOf });
+    assert.deepEqual([...result.stubs.keys()], []);
+    assert.ok(result.problems.some((problem) => problem.kind === 'recall-unresolved'));
+  });
+
+  test('binds a file to the module Lake builds from it, not to the longest module that its path ends with, and fails closed when that cannot be told', async () => {
+    const { confirmStubs } = await library();
+    // x/sub/Foo.lean is the module Foo (source folder x/sub); y/sub/Foo.lean is the module sub.Foo (source folder y).
+    const th = { name: 'foo', qualified: 'foo', line: 1, column: 16, line0: 0, col16: 16 };
+    const shaped = (theoremRel) => ({ pairs: [{ recallRel: 'Specs/A.lean', recall: { raw: 'foo', line0: 2, col16: 7 }, theoremRel, theorem: th }], claims: [{ theorem: th, rel: theoremRel, line: 2 }],
+      stubs: new Map([[theoremRel + ':1:16', { name: 'foo', file: theoremRel, line: 1, column: 16 }]]), stubTheorems: new Map([[theoremRel + ':1:16', { theorem: th, rel: theoremRel }]]) });
+    const lean = (declaredIn) => ({ modules: new Map([['Specs.A', { uses: [{ m: declaredIn, n: 'foo', line: 2, col: 7 }] }], ['Foo', { uses: [] }], ['sub.Foo', { uses: [] }]]),
+      definitions: new Map([['foo', [{ module: declaredIn, m: declaredIn, line: 0, col: 16 }]]]), unreadable: [] });
+    const roots = (module) => ({ Foo: ROOT + '/x/sub/Foo.lean', 'sub.Foo': ROOT + '/y/sub/Foo.lean', 'Specs.A': ROOT + '/Specs/A.lean' })[module] ?? null;
+    // The theorem is in y/sub/Foo.lean, which is sub.Foo: confirmed.
+    assert.deepEqual([...confirmStubs({ stage: shaped('y/sub/Foo.lean'), ileans: lean('sub.Foo'), leanRoot: ROOT, sourceOf: roots }).stubs.keys()], ['y/sub/Foo.lean:1:16']);
+    // The theorem is in x/sub/Foo.lean, which is Foo, while the recall resolves to the constant of sub.Foo at the same place:
+    // the longest suffix of the path of x/sub/Foo.lean is sub.Foo, and binding to it would confirm the wrong file.
+    const wrong = confirmStubs({ stage: shaped('x/sub/Foo.lean'), ileans: lean('sub.Foo'), leanRoot: ROOT, sourceOf: roots });
+    assert.deepEqual([...wrong.stubs.keys()], []);
+    assert.deepEqual(wrong.problems.map((problem) => problem.kind), ['recall-not-confirmed']);
+    assert.deepEqual([...confirmStubs({ stage: shaped('x/sub/Foo.lean'), ileans: lean('Foo'), leanRoot: ROOT, sourceOf: roots }).stubs.keys()], ['x/sub/Foo.lean:1:16']);
+    // Ambiguous (two modules built from the file), missing (Lake gives no file, or another one) and no lookup at all: no stub.
+    const both = (module) => (module === 'Foo' || module === 'sub.Foo' ? ROOT + '/y/sub/Foo.lean' : roots(module));
+    assert.deepEqual([...confirmStubs({ stage: shaped('y/sub/Foo.lean'), ileans: lean('sub.Foo'), leanRoot: ROOT, sourceOf: both }).stubs.keys()], [], 'two modules from one file');
+    assert.deepEqual([...confirmStubs({ stage: shaped('y/sub/Foo.lean'), ileans: lean('sub.Foo'), leanRoot: ROOT, sourceOf: (module) => (module === 'sub.Foo' ? null : roots(module)) }).stubs.keys()], [], 'Lake gives no file');
+    assert.deepEqual([...confirmStubs({ stage: shaped('y/sub/Foo.lean'), ileans: lean('sub.Foo'), leanRoot: ROOT }).stubs.keys()], [], 'no lookup');
+    // One candidate is placed and matches this very file, the other cannot be placed: the answer is not the one that matched.
+    const half = (failing) => (module) => (module === failing ? null : roots(module));
+    assert.deepEqual([...confirmStubs({ stage: shaped('y/sub/Foo.lean'), ileans: lean('sub.Foo'), leanRoot: ROOT, sourceOf: half('Foo') }).stubs.keys()], [], 'the other candidate (Foo) cannot be placed');
+    assert.deepEqual([...confirmStubs({ stage: shaped('x/sub/Foo.lean'), ileans: lean('Foo'), leanRoot: ROOT, sourceOf: half('sub.Foo') }).stubs.keys()], [], 'the same from the other side');
+    assert.deepEqual([...confirmStubs({ stage: shaped('y/sub/Foo.lean'), ileans: lean('sub.Foo'), leanRoot: ROOT, sourceOf: half('Specs.A') }).stubs.keys()], [], 'the recall file cannot be placed');
+  });
+});
+
+describe('the folders that lead to where Lake writes are real folders', () => {
+  const tree = (files, links = {}) => {
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-chain-')));
+    madeFolders.push(base);
+    const clean = path.join(base, 'tree');
+    for (const [name, text] of Object.entries(files)) write(path.join(clean, name), text);
+    for (const [name, target] of Object.entries(links)) { fs.mkdirSync(path.dirname(path.join(clean, name)), { recursive: true }); fs.symlinkSync(target, path.join(clean, name)); }
+    return { base, clean };
+  };
+  const manifest = (...packages) => JSON.stringify({ version: '1.1.0', packages, name: 'p' });
+  const pathPackage = (name, dir) => ({ type: 'path', name, dir, inherited: false });
+  const refusal = (action) => { try { action(); } catch (error) { return error; } return null; };
+
+  test('the project folder and a path package are judged name by name, a link inside the copy as much as one that leaves it, and ".." after a link is not the folder above the link', async () => {
+    const { refuseUnsafeBuildFolders } = await library();
+    const plain = tree({ 'lakefile.toml': '', 'lake-manifest.json': manifest(pathPackage('pk', 'pkgs/pk')), 'pkgs/pk/lakefile.toml': '', 'pkgs/pk/lake-manifest.json': manifest() });
+    assert.equal(refusal(() => refuseUnsafeBuildFolders(plain.clean, plain.clean)), null, 'real folders pass');
+    const sub = tree({ 'real/lakefile.toml': '', 'real/lake-manifest.json': manifest() }, { formal: 'real' });
+    assert.equal(refusal(() => refuseUnsafeBuildFolders(sub.clean, path.join(sub.clean, 'formal')))?.code, 'build-folder-unsafe', 'the project folder is a link to a folder inside the copy');
+    const out = tree({ 'lakefile.toml': '', 'lake-manifest.json': manifest(pathPackage('pk', 'link/pk')), 'real/pk/lakefile.toml': '' }, { link: 'real' });
+    const error = refusal(() => refuseUnsafeBuildFolders(out.clean, out.clean));
+    assert.equal(error?.code, 'build-folder-unsafe');
+    assert.match(error.message, /link, among the folders that lead to the path package pk/);
+    const leaving = tree({ 'lakefile.toml': '', 'lake-manifest.json': manifest(pathPackage('pk', 'pkgs/pk')) }, { pkgs: path.join(os.tmpdir(), 'somewhere-else') });
+    assert.equal(refusal(() => refuseUnsafeBuildFolders(leaving.clean, leaving.clean))?.code, 'build-folder-unsafe', 'a link that leaves the copy');
+    const dotdot = tree({ 'lakefile.toml': '', 'lake-manifest.json': manifest(pathPackage('pk', 'link/../pk')), 'real/x': '', 'pk/lakefile.toml': '' }, { link: 'real' });
+    assert.equal(refusal(() => refuseUnsafeBuildFolders(dotdot.clean, dotdot.clean))?.code, 'build-folder-unsafe', 'read as pk by the text, and as real/../pk by the filesystem');
+    const nested = tree({ 'lakefile.toml': '', 'lake-manifest.json': manifest(pathPackage('a', 'a')), 'a/lakefile.toml': '', 'a/lake-manifest.json': manifest(pathPackage('b', 'sub/b')), 'real/b/lakefile.toml': '' }, { 'a/sub': '../real' });
+    assert.equal(refusal(() => refuseUnsafeBuildFolders(nested.clean, nested.clean))?.code, 'build-folder-unsafe', 'a path package of a path package');
+    const absent = tree({ 'lakefile.toml': '', 'lake-manifest.json': manifest(pathPackage('gone', 'not/there')) });
+    assert.equal(refusal(() => refuseUnsafeBuildFolders(absent.clean, absent.clean)), null, 'a folder that is not there is for the package check to refuse');
+  });
+
+  test('every path package that can be reached is visited however deep the chain, and one that stands outside the copy is refused', async () => {
+    const { refuseUnsafeBuildFolders } = await library();
+    const chain = (depth, last) => {
+      const files = { 'lakefile.toml': '', 'lake-manifest.json': manifest(pathPackage('n1', 'n1')) };
+      let folder = 'n1';
+      for (let level = 1; level < depth; level += 1) {
+        files[folder + '/lakefile.toml'] = '';
+        files[folder + '/lake-manifest.json'] = manifest(pathPackage('n' + (level + 1), 'n' + (level + 1)));
+        folder += '/n' + (level + 1);
+      }
+      files[folder + '/lakefile.toml'] = '';
+      files[folder + '/lake-manifest.json'] = manifest(...last.packages);
+      return { files, links: Object.fromEntries(Object.entries(last.links ?? {}).map(([name, target]) => [folder + '/' + name, target])) };
+    };
+    const plain = chain(12, { packages: [] });
+    const fine = tree(plain.files, plain.links);
+    assert.equal(refusal(() => refuseUnsafeBuildFolders(fine.clean, fine.clean)), null, 'a chain of twelve real folders');
+    const deep = chain(12, { packages: [pathPackage('x', 'bad/pk')], links: { bad: '../../../..' } });
+    const linked = tree(deep.files, deep.links);
+    assert.equal(refusal(() => refuseUnsafeBuildFolders(linked.clean, linked.clean))?.code, 'build-folder-unsafe', 'a link below the twelfth path package is found');
+    for (const [name, dir] of [['a folder that is there', '../../outside'], ['a folder that is not there', '../../nowhere/at/all'], ['an absolute path', null]]) {
+      const outside = tree({ 'lakefile.toml': '', 'lake-manifest.json': manifest(pathPackage('a', 'a')), 'a/lake-manifest.json': '', 'a/lakefile.toml': '' });
+      write(path.join(outside.base, 'outside', 'keep'), 'x');
+      const target = dir ?? path.join(outside.base, 'outside');
+      write(path.join(outside.clean, 'a', 'lake-manifest.json'), manifest(pathPackage('b', target)));
+      const error = refusal(() => refuseUnsafeBuildFolders(outside.clean, outside.clean));
+      assert.equal(error?.code, 'build-folder-unsafe', name);
+      assert.match(error.message, /outside the copy of the commit/);
+    }
+    // The project's own manifest keeps its own refusal from the package check.
+    const own = tree({ 'lakefile.toml': '', 'lake-manifest.json': manifest(pathPackage('a', '../../outside')) });
+    assert.equal(refusal(() => refuseUnsafeBuildFolders(own.clean, own.clean)), null);
+  });
+
+  const committedLink = (fx, entry, target) => {
+    write(path.join(fx.base, 'link-text'), target);
+    const blob = git(fx.repo, 'hash-object', '-w', path.join(fx.base, 'link-text'));
+    git(fx.repo, 'update-index', '--add', '--cacheinfo', '120000,' + blob + ',' + entry);
+  };
+
+  test('a commit whose path package sits below a link is refused before Lake runs, in the spec-only check, and the proof check does not accept it', () => {
+    const fx = fixture({ noDeps: true, manifestExtra: [pathPackage('pk', 'link/pk')], files: { 'real/pk/lakefile.toml': 'name = "pk"\n', 'real/pk/lake-manifest.json': manifest() } });
+    committedLink(fx, 'link', 'real');
+    git(fx.repo, 'commit', '-q', '-m', 'a link above a path package');
+    const commit = git(fx.repo, 'rev-parse', 'HEAD');
+    const spec = check(fx, { commit, noBase: true, args: ['--spec-only'] });
+    assert.equal(spec.status, 2, spec.stderr);
+    assert.equal(spec.json.code, 'build-folder-unsafe');
+    noBuild(fx);
+    const proof = check(fx, { commit });
+    assert.notEqual(proof.json.accepted, true);
+    noBuild(fx);
+    assert.equal(fs.readdirSync(fx.work).length, 0);
+  });
+
+  test('a spec base whose path package sits below a link, with a head that names the package another way, is failed on the text before anything is built', () => {
+    const fx = fixture({ noDeps: true, manifestExtra: [pathPackage('pk', 'link/pk')], files: { 'real/pk/lakefile.toml': 'name = "pk"\n', 'real/pk/lake-manifest.json': manifest() } });
+    committedLink(fx, 'link', 'real');
+    git(fx.repo, 'commit', '-q', '-m', 'a link above a path package');
+    const base = git(fx.repo, 'rev-parse', 'HEAD');
+    git(fx.repo, 'rm', '-q', '--cached', 'link');
+    write(path.join(fx.lean, 'lake-manifest.json'), JSON.stringify({ version: '1.1.0', packages: [pathPackage('pk', 'real/pk')] }));
+    git(fx.repo, 'add', 'lake-manifest.json');
+    git(fx.repo, 'commit', '-q', '-m', 'the path package is named by its real folder');
+    const head = git(fx.repo, 'rev-parse', 'HEAD');
+    const result = check(fx, { commit: head, args: ['--spec-base', base] });
+    // As it comes out: the manifest is a frozen file, so a head that names the path package another way is failed on the text
+    // of the commit, before the spec base is built. A head that names it the same way must hold the link too, and is refused
+    // on its own side first, and a head with the manifest unchanged but no link is failed as a changed path package. So the
+    // spec base copy of the check cannot be reached with a link that the head does not share; it is a second line, and it is
+    // the same function.
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.json.accepted, false);
+    assert.deepEqual(result.json.integrity.problems.map((problem) => problem.kind), ['frozen-file-changed']);
+    assert.equal(fs.existsSync(path.join(fx.stub, 'build-cwd')), false, 'nothing was built');
+    assert.equal(fs.existsSync(path.join(fx.stub, 'base-build-cwd')), false);
+  });
+
+  test('a project folder that is a link in the commit is refused before Lake runs, with no packages to copy', () => {
+    const fx = fixture({ noDeps: true, sub: 'formal' });
+    const files = git(fx.repo, 'ls-files', '-s', 'formal').split('\n').map((line) => /^(\d+) ([0-9a-f]+) \d\t(.*)$/.exec(line));
+    git(fx.repo, 'rm', '-r', '-q', '--cached', 'formal');
+    for (const [, mode, blob, name] of files) git(fx.repo, 'update-index', '--add', '--cacheinfo', mode + ',' + blob + ',real/' + name.slice('formal/'.length));
+    committedLink(fx, 'formal', 'real');
+    git(fx.repo, 'commit', '-q', '-m', 'the project folder is a link');
+    const commit = git(fx.repo, 'rev-parse', 'HEAD');
+    for (const mode of [[], ['--spec-only']]) {
+      const result = check(fx, { commit, root: path.join(fx.repo, 'formal'), noBase: mode.length > 0, args: mode });
+      assert.notEqual(result.json.accepted, true, mode + result.stderr);
+      if (mode.length > 0) assert.equal(result.json.code, 'build-folder-unsafe', result.stderr);
+      noBuild(fx);
+    }
+  });
+
 });
