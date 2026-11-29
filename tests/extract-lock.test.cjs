@@ -153,15 +153,24 @@ describe('the lock apart from the source state', () => {
     assert.deepEqual(checked.result.source.dirty, ['app/src/extra.rs']);
   });
 
-  it('does not count a committed Cargo.lock that was edited since', () => {
+  it('counts a committed Cargo.lock that was edited, staged or deleted since as a dirty input', () => {
     const ws = workspace();
     git(ws, 'init', '-q');
     git(ws, 'add', '-A');
     git(ws, 'commit', '-q', '-m', 'project');
-    fs.appendFileSync(path.join(ws.project, 'Cargo.lock'), '# edited after the commit\n');
-    const { done } = prepare(ws);
-    assert.deepEqual(done.result.manifest.source.dirty, []);
-    assert.equal(done.result.manifest.lock.sha256, done.result.manifest.final.files['Cargo.lock'].sha256, 'the edited lock is the one recorded');
+    const lock = path.join(ws.project, 'Cargo.lock');
+    const original = fs.readFileSync(lock);
+    fs.appendFileSync(lock, '# edited after the commit\n');
+    const edited = prepare(ws).done;
+    assert.deepEqual(edited.result.manifest.source.dirty, ['Cargo.lock']);
+    assert.equal(edited.result.manifest.lock.sha256, edited.result.manifest.final.files['Cargo.lock'].sha256, 'the edited lock is the one recorded');
+    git(ws, 'add', 'Cargo.lock');
+    assert.deepEqual(prepare(ws).done.result.manifest.source.dirty, ['Cargo.lock'], 'staged');
+    fs.writeFileSync(lock, original);
+    git(ws, 'add', 'Cargo.lock');
+    assert.deepEqual(prepare(ws).done.result.manifest.source.dirty, [], 'back to the committed bytes');
+    fs.rmSync(lock);
+    assert.equal(prepare(ws).done.result.code, 'invalid-input', 'a deleted lock is a missing input');
   });
 
   it('verify-restore accepts the project\'s lock as recorded, and refuses a read lock that changed since prepare', () => {

@@ -5,7 +5,7 @@
 // file keeps every key and rule it already had. Each probe must also be matched by the rule written for its
 // own step, or the check would prove nothing about the run.
 
-const { describe, it, before, beforeEach, after } = require('node:test');
+const { describe, it, before, beforeEach, afterEach, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -48,6 +48,13 @@ beforeEach(() => {
   const git = (...args) => assert.equal(spawnSync('git', ['-C', project, ...args], { encoding: 'utf8', env: withGitHome() }).status, 0, args.join(' '));
   git('init', '-q');
   git('remote', 'add', 'origin', `git@github.com:${REPO}.git`);
+});
+// Every folder a test creates beside the project is registered here and removed after the test.
+const siblingFolders = [];
+const track = (folder) => { siblingFolders.push(folder); return folder; };
+afterEach(() => {
+  fs.rmSync(project, { recursive: true, force: true });
+  for (const folder of siblingFolders.splice(0)) fs.rmSync(folder, { recursive: true, force: true });
 });
 
 const base = (...extra) => ['--project-root', project, '--repo', REPO, ...extra];
@@ -517,13 +524,13 @@ describe('the helper\'s own git calls', () => {
   const gitIn = (dir, ...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: withGitHome({ ...process.env, ...identity }) });
   const linked = () => {
     assert.equal(gitIn(project, 'commit', '--allow-empty', '-q', '-m', 'one').status, 0);
-    const worktree = path.join(path.dirname(project), `${path.basename(project)}-linked`);
+    const worktree = track(path.join(path.dirname(project), `${path.basename(project)}-linked`));
     assert.equal(gitIn(project, 'worktree', 'add', '-q', '-b', 'linked', worktree).status, 0);
     return fs.realpathSync(worktree);
   };
   const local = (root, env) => run('write-allowlist', ['--project-root', root, '--repo', REPO, '--runtime', 'claude', '--steps', 'author-edit', '--target', 'local'], env);
   const otherRepository = () => {
-    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-perm-other-'));
+    const other = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-perm-other-')));
     assert.equal(gitIn(other, 'init', '-q').status, 0);
     return other;
   };
@@ -879,7 +886,7 @@ describe('the recorded destination', () => {
   it('is written from a linked worktree into the shared git directory the main checkout uses', () => {
     const git = (...args) => assert.equal(spawnSync('git', ['-C', project, '-c', 'user.email=a@b', '-c', 'user.name=n', ...args], { encoding: 'utf8' }).status, 0, args.join(' '));
     git('commit', '-q', '--allow-empty', '-m', 'init');
-    const linked = path.join(os.tmpdir(), `fvs-perm-dest-linked-${process.pid}-${Date.now()}`);
+    const linked = track(path.join(os.tmpdir(), `fvs-perm-dest-linked-${process.pid}-${Date.now()}`));
     git('worktree', 'add', '-q', linked, '-b', 'linked');
     const args = ['--project-root', linked, '--repo', REPO];
     const preview = run('write-destination', args).json;
@@ -1083,7 +1090,7 @@ describe('write-allowlist for Claude Code: files and targets', () => {
   });
 
   it('writes through a linked .claude folder and says where the file really is', () => {
-    const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-perm-shared-'));
+    const shared = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-perm-shared-')));
     fs.symlinkSync(shared, path.join(project, '.claude'));
     const linkedPreview = allow('author-edit').json;
     assert.equal(linkedPreview.viaLink, true);
@@ -1100,7 +1107,7 @@ describe('write-allowlist for Claude Code: files and targets', () => {
   it('refuses the local file from a linked worktree, where Claude Code would not read it', () => {
     const git = (...args) => assert.equal(spawnSync('git', ['-C', project, '-c', 'user.email=a@b', '-c', 'user.name=n', ...args], { encoding: 'utf8' }).status, 0, args.join(' '));
     git('commit', '-q', '--allow-empty', '-m', 'init');
-    const linked = path.join(os.tmpdir(), `fvs-perm-linked-${process.pid}-${Date.now()}`);
+    const linked = track(path.join(os.tmpdir(), `fvs-perm-linked-${process.pid}-${Date.now()}`));
     git('worktree', 'add', '-q', linked, '-b', 'linked');
     const args = ['--project-root', linked, '--repo', REPO, '--runtime', 'claude', '--steps', 'author-edit', '--target', 'local'];
     const refused = run('write-allowlist', args);
@@ -1291,7 +1298,7 @@ describe('write-allowlist for Codex', () => {
   // A stand-in for the codex CLI, so a missing, rejecting or disagreeing evaluator can be exercised on any machine.
   const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
   function withCodex(script) {
-    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-perm-bin-'));
+    const bin = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-perm-bin-')));
     fs.symlinkSync(realGit, path.join(bin, 'git'));
     if (script) fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
     return { PATH: bin };
@@ -1465,7 +1472,7 @@ describe('push allow rules that are already in the settings', () => {
 
 describe('what a confirmation is bound to', () => {
   const sha = (name = 'settings.json') => require('node:crypto').createHash('sha256').update(fs.readFileSync(settingsFile(name))).digest('hex');
-  const folder = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const folder = (prefix) => track(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   const SAME = { model: 'same-bytes-in-both-folders' };
   const put = (dir, value) => fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(value, null, 2) + '\n');
   const retarget = (link, dir) => { fs.rmSync(link, { force: true }); fs.symlinkSync(dir, link); };
@@ -1901,5 +1908,99 @@ describe('the permissions page', () => {
   it('every probe command in the page is one the plan prints', () => {
     const commands = catalog().steps.flatMap((s) => (s.probes ?? []).filter((p) => p.command).map((p) => p.command));
     for (const command of commands) assert.ok(page().includes(command), command);
+  });
+});
+
+describe('a push destination the owner skipped', () => {
+  const answer = (extra = {}, results = { 'author-edit': 'quiet', 'git-push': 'unknown' }) => {
+    const file = path.join(project, `answer-${Math.random().toString(36).slice(2)}.json`);
+    fs.writeFileSync(file, JSON.stringify({ runtime: 'claude', kind: 'check', results, ...extra }));
+    return run('record', base('--input', file));
+  };
+  const onDisk = () => JSON.parse(fs.readFileSync(path.join(project, '.formalising', 'auto-fv', 'permissions.json'), 'utf8'));
+  const pushStep = (result) => result.json.steps.find((step) => step.id === 'git-push');
+
+  it('is not nagged about before the owner decides: the plan says a destination is optional and how to skip it', () => {
+    const planned = run('plan', base()).json;
+    assert.equal(planned.pushDestination.status, 'missing');
+    assert.equal(planned.pushDestination.required, false);
+    assert.match(planned.pushDestination.note, /needed only when this machine pushes branches; the push command refuses to push without it/);
+    assert.match(planned.pushDestination.note, /"pushDestination": "skipped"/);
+    assert.ok(Array.isArray(pushStep({ json: planned }).probes), 'the push step is still probed until the owner skips it');
+  });
+
+  it('is kept with the record and stops the push probe and the destination note being asked again', () => {
+    const done = answer({ pushDestination: 'skipped' });
+    assert.equal(done.json.code, 'recorded');
+    assert.match(done.json.summary, /push destination skipped by the owner \(local branch handoff\)/);
+    assert.equal(onDisk().pushDestination, 'skipped');
+
+    const planned = run('plan', base());
+    assert.match(planned.json.pushDestination.note, /^The owner skipped recording a push destination/);
+    assert.equal(planned.json.pushDestination.required, false);
+    assert.equal(pushStep(planned).probes, null);
+    assert.match(pushStep(planned).skipped, /not probed: the owner skipped the push destination/);
+    const again = run('recheck', base('--steps', 'git-push'));
+    assert.equal(pushStep(again).probes, null);
+    assert.match(pushStep(again).skipped, /the owner skipped the push destination/);
+    // The other steps are probed as before.
+    assert.ok(planned.json.steps.filter((step) => step.id !== 'git-push' && !step.skipped).every((step) => Array.isArray(step.probes)));
+  });
+
+  it('stays across later answers that say nothing about it, and "wanted" takes it back', () => {
+    answer({ pushDestination: 'skipped' });
+    answer({ kind: 'recheck' });
+    assert.equal(onDisk().pushDestination, 'skipped');
+    answer({ kind: 'recheck', pushDestination: 'wanted' });
+    assert.equal('pushDestination' in onDisk(), false);
+    assert.ok(Array.isArray(pushStep(run('plan', base())).probes));
+    assert.doesNotMatch(run('plan', base()).json.record.summary ?? '', /skipped by the owner \(local/);
+  });
+
+  it('refuses any other value', () => {
+    const bad = answer({ pushDestination: 'maybe' });
+    assert.equal(bad.status, 1);
+    assert.equal(bad.json.code, 'invalid-input');
+    assert.match(bad.json.message, /pushDestination must be skipped .* or wanted when given/);
+    assert.equal(fs.existsSync(path.join(project, '.formalising', 'auto-fv', 'permissions.json')), false, 'nothing is recorded');
+  });
+
+  it('writes no push rule, says why, and still writes the rules of the other steps', () => {
+    answer({ pushDestination: 'skipped' });
+    const refused = allow('git-push');
+    assert.equal(refused.status, 1);
+    assert.equal(refused.json.code, 'destination-skipped');
+    assert.match(refused.json.message, /the owner skipped recording one .* Leave git-push out of --steps; .* run write-destination first and record "pushDestination": "wanted"\. Nothing was written/);
+    assert.equal(fs.existsSync(settingsFile()), false);
+    assert.equal(allow('author-edit').json.code, 'confirmation-required');
+    assert.equal(confirmed('author-edit').json.code, 'written');
+  });
+
+  it('without the skip a missing destination is refused as before', () => {
+    answer({});
+    const refused = allow('git-push');
+    assert.equal(refused.json.code, 'destination-not-recorded');
+    assert.match(refused.json.message, /Run write-destination first/);
+  });
+
+  it('is ignored once a destination is recorded: the push rule is offered again and the push step is probed', { skip: pushSkip }, () => {
+    answer({ pushDestination: 'skipped' });
+    recordDestination();
+    const planned = run('plan', base());
+    assert.equal(planned.json.pushDestination.status, 'matches');
+    assert.equal('note' in planned.json.pushDestination, false);
+    assert.ok(Array.isArray(pushStep(planned).probes));
+    assert.equal(allow('git-push').json.code, 'confirmation-required');
+  });
+
+  it('never makes the push command push without a recorded destination', () => {
+    const git = (...args) => spawnSync('git', ['-C', project, '-c', 'user.email=a@b.invalid', '-c', 'user.name=t', ...args], { encoding: 'utf8', env: withGitHome() });
+    assert.equal(git('commit', '-q', '--allow-empty', '-m', 'init').status, 0);
+    assert.equal(git('branch', 'fvs/work').status, 0);
+    answer({ pushDestination: 'skipped' });
+    const pushed = spawnSync(process.execPath, [PUSH_SCRIPT, '--branch', 'fvs/work'], { cwd: project, encoding: 'utf8', env: withGitHome() });
+    assert.equal(pushed.status, 1, pushed.stdout + pushed.stderr);
+    assert.equal(JSON.parse(pushed.stdout).code, 'no-destination-recorded');
+    assert.match(pushed.stderr, /no push destination is recorded for this repository/);
   });
 });

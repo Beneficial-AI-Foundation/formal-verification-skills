@@ -4,7 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { specStatus, buildCheckReceipt } from './fvs-auto.mjs';
+import { specStatus, buildCheckReceipt, unverifiedRetiredRecords } from './fvs-auto.mjs';
 
 export class BundleError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -152,8 +152,13 @@ function projectRootOf(raw) {
   } catch { /* falls through to the refusal */ }
   return fail('trust-usage', 'the project root is not an existing directory: ' + raw);
 }
-function loadExternals(autoDir) {
-  return readRecord(path.join(autoDir, 'externals.json'), 'externals.json', externalsProblem)?.records ?? null;
+// A retired record stands as retired only while the current extraction shows its symbol gone, exactly as read-state judges it; one
+// it cannot show gone stands as open, with the reason in retirementUnverified, so that no count or list hides it.
+function loadExternals(root, autoDir) {
+  const records = readRecord(path.join(autoDir, 'externals.json'), 'externals.json', externalsProblem)?.records ?? null;
+  if (records === null) return null;
+  const unverified = unverifiedRetiredRecords(root, records);
+  return records.map(r => (r.status === 'retired' && unverified.has(r.id) ? { ...r, status: 'open', retirementUnverified: unverified.get(r.id) } : r));
 }
 function loadSpecStatus(root) {
   try { return specStatus({ projectRoot: root }); }
@@ -213,7 +218,7 @@ export function trustSection({ projectRoot, commit: sha, notes = null, full = fa
   const statements = receipt.specFiles.flatMap(f => f.statements.map(s => ({ file: f.path, name: s.name, built: s.status === 'built' && s.axioms !== null,
     axioms: s.axioms ?? [], flags: strings(s.flags) ? s.flags : [] })));
   const beyondLean = list => list.filter(a => !LEAN_STANDARD.includes(a));
-  const records = loadExternals(autoDir);
+  const records = loadExternals(root, autoDir);
   if (records === null && statements.some(s => s.built && beyondLean(s.axioms).length)) fail('trust-externals-missing', 'externals.json is absent but statements rest on axioms beyond Lean\'s three; run /fvs:auto-extract');
   const registry = (records ?? []).map(r => ({ record: r, layer: layerOf(r), rankOf: matcher(symbolPatterns(r.model.symbol)) }));
   const status = loadSpecStatus(root);
@@ -256,6 +261,7 @@ export function trustSection({ projectRoot, commit: sha, notes = null, full = fa
   const tally = state => registry.filter(x => x.record.status === state).length;
   const recordRows = registry.map(x => ({ id: x.record.id, kind: x.record.kind, layer: x.layer, status: x.record.status,
     decision: x.record.decision ? { by: x.record.decision.by, at: x.record.decision.at } : null,
+    retirementUnverified: x.record.retirementUnverified ?? null,
     statements: byRecord.get(x.record.id).statements.size, axioms: byRecord.get(x.record.id).axioms.size }));
   const specs = readSpecs(autoDir);
   const proofs = (specs?.prs ?? []).filter(pr => pr?.kind === 'proof');
@@ -281,7 +287,8 @@ export function trustSection({ projectRoot, commit: sha, notes = null, full = fa
     recordedProofPr: recordedHead === null ? null : { head: recordedHead.head ?? null, url: recordedHead.url ?? null, branch: recordedHead.branch ?? null },
     mergedProofPr: merged === null ? null : { mergeCommit: merged.mergeCommit ?? null },
     receiptFlags: strings(receipt.flags) ? receipt.flags : [],
-    checks: { records: { total: registry.length, accepted: tally('assumption-accepted'), open: tally('open'), blocked: tally('blocked'), retired: tally('retired') },
+    checks: { unverifiedRetired: recordRows.filter(r => r.retirementUnverified !== null).map(r => ({ id: r.id, why: r.retirementUnverified })),
+      records: { total: registry.length, accepted: tally('assumption-accepted'), open: tally('open'), blocked: tally('blocked'), retired: tally('retired') },
       axioms: { distinct: distinct.size, leanStandard: LEAN_STANDARD.filter(a => distinct.has(a)).length, namedByRecords: distinct.size - LEAN_STANDARD.filter(a => distinct.has(a)).length - unnamedAxioms.size, namedByNoRecord: unnamedAxioms.size },
       statements: { total: statements.length, built: statements.filter(s => s.built).length, notBuilt: statements.filter(s => !s.built).map(s => s.name) },
       openRecordsInAxiomLists: recordRows.filter(r => (r.status === 'open' || r.status === 'blocked') && r.statements > 0).map(r => r.id),
@@ -295,7 +302,8 @@ export function trustSection({ projectRoot, commit: sha, notes = null, full = fa
   return withFull({ ...model, markdown }, fullText);
 }
 
-const statusLabel = r => (r.status === 'retired' && r.statements > 0 ? 'retired, still in an axiom list: UNRESOLVED' : BOUNDARY_STATES[r.status]);
+const statusLabel = r => (r.retirementUnverified ? 'open: retired, but the retirement is not verified' : r.status === 'retired' && r.statements > 0 ? 'retired, still in an axiom list: UNRESOLVED' : BOUNDARY_STATES[r.status]);
+const unverifiedNote = list => 'Retired records counted as open, because the current extraction does not show them gone: ' + list.map(x => code(x.id) + ' (' + defang(x.why, false) + ')').join('; ') + '.';
 const decisionText = r => (r.decision ? [r.decision.by, r.decision.at].filter(text).join(', ') || 'recorded, no detail' : 'none yet');
 const STATUS_RANK = { open: 0, blocked: 1, retired: 2, 'assumption-accepted': 3 };
 
@@ -317,6 +325,7 @@ export function renderTrust(m, { full = false, cap = Infinity, listAccepted = tr
     'Published head: not read. This text never calls GitHub; compare it with the pull request itself.', '',
     `${c.statements.built} of ${c.statements.total} statements were built by the check.${c.statements.notBuilt.length ? ' Not built: ' + list(c.statements.notBuilt) + '.' : ''}`,
     `externals.json holds ${c.records.total} records: ${c.records.accepted} accepted assumptions, ${c.records.open} open, ${c.records.blocked} blocked${c.records.retired ? ', ' + c.records.retired + ' retired' : ''}.`,
+    ...((c.unverifiedRetired ?? []).length ? [unverifiedNote(c.unverifiedRetired)] : []),
     `The statements' axiom lists hold ${c.axioms.distinct} distinct axioms: ${c.axioms.leanStandard} from Lean's standard three, ${c.axioms.namedByRecords} named by an externals record and ${c.axioms.namedByNoRecord} named by no record.`,
     'Every statement also rests on the Aeneas and Charon translation and the Lean backend, which are trusted and not checked here.', '');
   if (m.receiptFlags.length) out.push(`Flags the build check raised: ${defangEach(m.receiptFlags).join('; ')}.`, '');
@@ -411,21 +420,22 @@ const NO_CLAIMS_STATED = 'NOT STATED. Name the exact claims that need it, or say
 
 export function rulingList({ projectRoot, notes = null, full = false, fullOut = null, lenient = false }) {
   const root = projectRootOf(projectRoot), autoDir = path.join(root, AUTO_DIR);
-  const records = loadExternals(autoDir);
+  const records = loadExternals(root, autoDir);
   if (records === null) fail('trust-externals-missing', 'externals.json is absent; run /fvs:auto-extract before listing the claims that need a ruling');
   const checked = readNotes(notes, loadSpecStatus(root).specFiles.map(f => f.specFile), records);
   const open = records.filter(r => r.status === 'open').map(r => ({ id: r.id, layer: layerOf(r), source: r.source.symbol,
-    claimedBehaviour: r.claimedBehaviour ?? null, reason: r.reason ?? null, claims: checked.claims[r.id] ?? null }));
+    claimedBehaviour: r.claimedBehaviour ?? null, reason: r.reason ?? null, claims: checked.claims[r.id] ?? null, retirementUnverified: r.retirementUnverified ?? null }));
+  const unverified = open.filter(r => r.retirementUnverified !== null).map(r => ({ id: r.id, why: r.retirementUnverified }));
   const count = state => records.filter(r => r.status === state).length;
   const decided = { accepted: count('assumption-accepted'), blocked: count('blocked'), retired: count('retired') };
   const blocked = records.filter(r => r.status === 'blocked').map(r => r.id);
   const unlisted = Object.keys(checked.claims).filter(id => !open.some(r => r.id === id));
-  const model = { open, decided, blocked, unlisted };
+  const model = { open, decided, blocked, unlisted, unverified };
   const fullText = finish(renderRulings(model, { full: true }));
   const markdown = bounded({ what: 'ruling list', full, fullOut, lenient, fullText, render: tier => renderRulings(model, tier), incomplete: () => incompleteRulings(model),
     tiers: [{ cap: 300 }, { cap: 160 }, { cap: 80 }, { cap: 40 }] });
   return withFull({ schema: 'fvs/auto-pr-rulings', schemaVersion: 1, authority: 'text for a pull request body; no proof, acceptance or dispatch authority',
-    open, decided, blocked, unlistedClaims: unlisted, markdown }, fullText);
+    open, decided, blocked, unlistedClaims: unlisted, unverifiedRetired: unverified, markdown }, fullText);
 }
 
 // Each claim is neutralised by itself: a stray backtick in one claim must not change what counts as code in the next.
@@ -460,6 +470,7 @@ function renderRulings(m, { full = false, cap = Infinity } = {}) {
     if (clipped) out.push(`${clipped} texts in this table are shortened; run the command again with --full to print them in full, or with --full-out FILE to write them to a file.`, '');
   }
   if (m.unlisted.length) out.push(`The notes name claims for records that already hold a decision, so they are not listed: ${m.unlisted.map(code).join(', ')}.`, '');
+  if ((m.unverified ?? []).length) out.push(unverifiedNote(m.unverified), '');
   if (m.blocked.length) out.push(`Blocked records, on which the run stops until you decide: ${m.blocked.map(code).join(', ')}.`, '');
   out.push(`${m.decided.accepted} records already hold an accepted assumption and ${m.decided.blocked} are blocked${m.decided.retired ? ', and ' + m.decided.retired + ' are retired' : ''}; they are not asked again. This list is only as complete as the records: a function the extraction left without a model that no record names is not here, so the reviewers confirm before this pull request opens that each such function has a record.`);
   return out.join('\n');

@@ -114,15 +114,36 @@ describe('read-state with the owner\'s crate decisions', () => {
     assert.deepEqual(pending().pendingDecisions, ['roadmap']);
     assert.deepEqual(pending().warnings.filter((warning) => /agreement names/.test(warning)), []);
   });
+
+  it('several undecided non-target crates make one grouped notice, and one left undecided is a line of its own', () => {
+    const declared = { nonTargets: [
+      { crate: 'libcrux_traits', dir: 'crates/traits', sources: [] },
+      { crate: 'libcrux_macros', dir: 'crates/macros', sources: [] },
+      { crate: 'libcrux_secrets', dir: 'crates/secrets', sources: [] },
+    ] };
+    const root = extracted((directory) => [unit(directory, 'libcrux_hmac', [fn('libcrux_hmac::hmac::hmac', 'src/hmac.rs', 10)], declared)]);
+    const pending = () => cli('read-state', '--project-root', root, '--brief').json.pendingDecisions;
+    const grouped = pending().filter((line) => /wait for the owner's decision/.test(line));
+    assert.equal(grouped.length, 1, pending().join('; '));
+    assert.match(grouped[0], /^3 crates wait for the owner's decision in the agreement \(non-target: libcrux_[a-z]+, libcrux_[a-z]+, libcrux_[a-z]+\)$/);
+    assert.equal(pending().some((line) => /^non-target crate /.test(line)), false, 'no line per crate');
+
+    const decide = (names) => record(root, agreementFor(root, { targets: { crates: ['libcrux_hmac'], nonTargets: names.map((crate) => ({ crate, decision: 'Not verified; assumed.' })) } }));
+    decide(['libcrux_traits', 'libcrux_macros']);
+    // One crate still undecided: back to its own line.
+    assert.deepEqual(pending().filter((line) => line !== 'roadmap'), ['non-target crate libcrux_secrets: the owner has not recorded a decision in the agreement']);
+  });
 });
 
 describe('spec rounds with the owner\'s crate decisions', () => {
   const HMAC_SPEC = 'formal/specs/Specs/Hmac.lean';
   const SHA2_SPEC = 'formal/specs/Specs/Sha2.lean';
-  function withSpecs(root) {
+  // The spec file of the second crate is left out when the owner does not verify that crate: a file that states a recall
+  // and has no review would hold the PR.
+  function withSpecs(root, { sha2 = true } = {}) {
     fs.mkdirSync(path.join(root, 'formal/specs/Specs'), { recursive: true });
     fs.writeFileSync(path.join(root, HMAC_SPEC), 'recall hmac_spec\n');
-    fs.writeFileSync(path.join(root, SHA2_SPEC), 'recall sha2_spec\n');
+    if (sha2) fs.writeFileSync(path.join(root, SHA2_SPEC), 'recall sha2_spec\n');
     fs.writeFileSync(path.join(root, 'review.md'), 'pass\n');
     git(root, 'add', '-A');
     git(root, 'commit', '-q', '-m', 'specs');
@@ -132,7 +153,7 @@ describe('spec rounds with the owner\'s crate decisions', () => {
   const status = (root) => cli('spec-status', '--project-root', root).json;
 
   it('refuses an item of a crate the owner dropped, and needs no spec files for it', () => {
-    const root = withSpecs(extracted(hmacAndSha2));
+    const root = withSpecs(extracted(hmacAndSha2), { sha2: false });
     record(root, agreementFor(root, { targets: TARGETS }));
     const refused = spec(root, SHA2_SPEC, 'libcrux_sha2::hacl::hash_256');
     assert.equal(refused.json.code, 'invalid-input');
@@ -141,6 +162,20 @@ describe('spec rounds with the owner\'s crate decisions', () => {
     const view = status(root);
     assert.deepEqual(view.crates.units.map((entry) => [entry.crate, entry.ready]), [['libcrux_hmac', true]]);
     assert.equal(view.readyForPr, true, 'the dropped crate is not a crate to cover');
+  });
+
+  it('holds the PR while a spec file of a crate the owner dropped still states a recall nobody reviewed, until it is deleted', () => {
+    const root = withSpecs(extracted(hmacAndSha2));
+    record(root, agreementFor(root, { targets: TARGETS }));
+    assert.equal(spec(root, HMAC_SPEC, 'libcrux_hmac::hmac::hmac').status, 0);
+    // record-spec refuses its items, so it can never get a review row; the file itself is what is left.
+    assert.equal(spec(root, SHA2_SPEC, 'libcrux_sha2::hacl::hash_256').json.code, 'invalid-input');
+    const held = status(root);
+    assert.equal(held.readyForPr, false);
+    assert.deepEqual(held.unrecorded, [SHA2_SPEC]);
+    git(root, 'rm', '-q', SHA2_SPEC);
+    git(root, 'commit', '-q', '-m', 'drop the spec file of the crate that is not verified');
+    assert.equal(status(root).readyForPr, true);
   });
 
   it('refuses an item of a target the extraction lacks, naming the crate, and the PR is not ready', () => {
@@ -159,7 +194,7 @@ describe('spec rounds with the owner\'s crate decisions', () => {
 
   it('refuses an item of a non-target crate the extraction declares, with one crate extracted', () => {
     const declared = { nonTargets: [{ crate: 'libcrux_traits', dir: 'crates/traits', sources: [] }] };
-    const root = withSpecs(extracted((directory) => [unit(directory, 'libcrux_hmac', [], declared)]));
+    const root = withSpecs(extracted((directory) => [unit(directory, 'libcrux_hmac', [], declared)]), { sha2: false });
     assert.equal(spec(root, HMAC_SPEC, 'libcrux_traits::Digest::hash').json.code, 'invalid-input');
     assert.equal(spec(root, HMAC_SPEC, 'libcrux_hmac::hmac::hmac').status, 0);
     assert.equal(status(root).readyForPr, true);

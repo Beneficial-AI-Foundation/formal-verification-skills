@@ -376,3 +376,55 @@ describe('probe helper selection: absolute path overrides', () => {
     }
   });
 });
+
+describe('Linux confinement on a host it does not support', () => {
+  let planLinuxSandbox, readOnlyRun;
+  before(async () => {
+    ({ planLinuxSandbox } = await import('../scripts/fvs-probe-linux.mjs'));
+    ({ readOnlyRun } = await import('../scripts/fvs-probe-inventory.mjs'));
+  });
+
+  // The planner and the runner read process.platform and process.arch, so a host is simulated by replacing them.
+  function onHost(platform, arch, fn) {
+    const saved = { platform: Object.getOwnPropertyDescriptor(process, 'platform'), arch: Object.getOwnPropertyDescriptor(process, 'arch') };
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    Object.defineProperty(process, 'arch', { value: arch, configurable: true });
+    try {
+      return fn();
+    } finally {
+      Object.defineProperty(process, 'platform', saved.platform);
+      Object.defineProperty(process, 'arch', saved.arch);
+    }
+  }
+  const refusal = (platform, arch) => onHost(platform, arch, () => {
+    try {
+      planLinuxSandbox({ command: '/bin/true', commandArgs: [], cwd: os.tmpdir(), sourceEnv: { HOME: os.homedir(), PATH: '/usr/bin:/bin' } });
+    } catch (error) {
+      return error.message;
+    }
+    return null;
+  });
+
+  it('points to WSL2 on Windows only', () => {
+    assert.match(refusal('win32', 'x64'), /^Linux confinement requires Linux x64; use the Linux toolchain inside WSL2$/);
+    for (const [platform, arch] of [['linux', 'arm64'], ['darwin', 'arm64'], ['freebsd', 'x64']]) {
+      const message = refusal(platform, arch);
+      assert.equal(message, `Linux confinement requires Linux x64; this host is ${platform} ${arch}, so no confined run is attempted`);
+      assert.doesNotMatch(message, /WSL/);
+    }
+  });
+
+  it('stays honest on native Linux arm64: the read-only runner never runs the command and says confinement is unavailable', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-linux-arm64-'));
+    try {
+      const marker = path.join(directory, 'ran');
+      const result = onHost('linux', 'arm64', () => readOnlyRun('/bin/sh', ['-c', `touch ${marker}`], directory, { projectRoot: directory }));
+      assert.equal(result.ok, false);
+      assert.match(result.confinementError, /^Linux confinement unavailable: Linux confinement requires Linux x64; this host is linux arm64/);
+      assert.doesNotMatch(result.confinementError, /WSL/);
+      assert.equal(fs.existsSync(marker), false, 'the command is not run without confinement');
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});

@@ -239,6 +239,7 @@ function summaryLine(record, stepIds) {
     parts.push(`latest answer per step, ${seen.join('; ')}`);
     parts.push(prompted.length ? `waiting for your approval when the run reaches: ${prompted.join(', ')}` : 'no step prompted in the latest answers');
   }
+  if (record.pushDestination === 'skipped') parts.push('push destination skipped by the owner (local branch handoff)');
   if (record.allowlist) parts.push(`allowlist written to ${record.allowlist.file} (${record.allowlist.allow.length} allow)`);
   if (record.runtime === 'codex' && record.allowlist?.writtenAt > (last?.at ?? '')) parts.push('Codex loads rules at startup: run the recheck command in a new session before treating any step as fixed or unfixed');
   return parts.join('; ');
@@ -283,8 +284,12 @@ const changedNote = (state) => (state.changedVariables?.length ? ` The git varia
 
 // The push rule names a command that pushes to the recorded destination, so it is written only once that record
 // exists and is still what init would record now.
-function requireDestination(destination) {
+function requireDestination(destination, skipped = false) {
   const state = destinationState(destination);
+  // The owner chose a credential-free local handoff and recorded that: no push rule is wanted, so none is written.
+  if (state.status === 'missing' && skipped) {
+    refuse('destination-skipped', `a push rule names the push command, which pushes to a recorded destination, and the owner skipped recording one (a local branch handoff, where this machine does not push). No push rule is written. Leave git-push out of --steps; to push from this machine after all, run write-destination first and record "pushDestination": "wanted". Nothing was written.`, { destination: shownState(state) });
+  }
   if (state.status !== 'matches') {
     refuse('destination-not-recorded', `the push command pushes to the recorded destination, and ${state.file} ${state.status === 'missing' ? 'is missing' : `does not hold what init would record now${state.changedVariables?.length ? ` (the git variables to trust differ: ${state.changedVariables.join(', ')})` : ''}`}. Run write-destination first: it shows what it records${state.replaceable ? ' (here, a replace of the trusted git variables)' : ''} and waits for the user's yes. Nothing was written.`, { destination: shownState(state) });
   }
@@ -308,7 +313,8 @@ export function lakeProbeBlocker(root) {
   return missing.length ? `Lake would download ${missing.join(', ')}, which is not in ${dir}` : null;
 }
 
-export function probeEntry(step, lakeBlocker) {
+export function probeEntry(step, lakeBlocker, pushSkipped = false) {
+  if (step.id === 'git-push' && pushSkipped) return { id: step.id, why: step.why, probes: null, skipped: 'not probed: the owner skipped the push destination (a local branch handoff), so this machine does not push; record it as unknown' };
   const blocker = step.id === 'lake-build' ? lakeBlocker : step.blocked;
   return blocker
     ? { id: step.id, why: step.why, probes: null, skipped: `not probed: ${blocker}; record it as unknown` }
@@ -322,6 +328,7 @@ function plan(flags) {
   const stepIds = catalog.steps.map((step) => step.id);
   const legacy = legacyPushRules(root);
   const state = destinationState(destination);
+  const skipped = record?.pushDestination === 'skipped' && state.status === 'missing';
   return {
     code: 'ok',
     record: record
@@ -330,8 +337,11 @@ function plan(flags) {
     repo: catalog.repo, remote: catalog.remote, branchPrefixes: catalog.prefixes,
     pushCommand: catalog.pushCommand.example,
     pushContract: CONTRACT,
-    pushDestination: { file: state.file, status: state.status, wouldRecord: destination.record, ...(state.changedVariables?.length ? { changedVariables: state.changedVariables, replaceable: state.replaceable } : {}) },
-    steps: catalog.steps.map((step) => probeEntry(step, lakeBlocker)),
+    pushDestination: { file: state.file, status: state.status, wouldRecord: destination.record, ...(state.changedVariables?.length ? { changedVariables: state.changedVariables, replaceable: state.replaceable } : {}),
+      ...(state.status === 'missing' ? { required: false, note: skipped
+        ? 'The owner skipped recording a push destination (a local branch handoff). Nothing is asked about it again: no push rule is written and no push is probed. The push command still refuses to push without a record.'
+        : 'No destination is recorded. It is needed only when this machine pushes branches; the push command refuses to push without it. For a local branch handoff, where this machine does not push, skip it and record "pushDestination": "skipped" with the answers.' } : {}) },
+    steps: catalog.steps.map((step) => probeEntry(step, lakeBlocker, skipped)),
     message: record
       ? 'A record exists: do not run the check again; show the summary. To check again on the owner\'s request (after rules were written, or in a new Codex session), run the recheck command.'
       : 'Run each probe as its own plain call, then ask the user which steps prompted. A skipped step is recorded as unknown.',
@@ -342,7 +352,7 @@ function plan(flags) {
 // The explicit way to check again once a record exists: after rules were written, or in a new Codex session, because
 // Codex reads its rules only when a session starts. By default it repeats the steps whose latest answer was "prompted".
 function recheck(flags) {
-  const { root, catalog } = context(flags);
+  const { root, catalog, destination } = context(flags);
   const record = readRecord(root);
   if (!record) refuse('no-record', 'there is no earlier check to repeat: run plan and the check first');
   const lakeBlocker = lakeProbeBlocker(root);
@@ -351,7 +361,8 @@ function recheck(flags) {
   const asked = flags.steps ? flags.steps.split(',').filter(Boolean) : null;
   for (const id of asked ?? []) if (!known.includes(id)) refuse('unknown-step', `unknown step ${JSON.stringify(id)}; steps: ${known.join(', ')}`);
   const chosen = asked ?? known.filter((id) => latest[id] === 'prompted');
-  const steps = catalog.steps.filter((step) => chosen.includes(step.id)).map((step) => probeEntry(step, lakeBlocker));
+  const pushSkipped = record.pushDestination === 'skipped' && destinationState(destination).status === 'missing';
+  const steps = catalog.steps.filter((step) => chosen.includes(step.id)).map((step) => probeEntry(step, lakeBlocker, pushSkipped));
   return {
     code: 'ok', mode: 'recheck', summary: summaryLine(record, known), repo: catalog.repo, remote: catalog.remote, steps,
     message: steps.length === 0
@@ -370,6 +381,7 @@ function record(flags) {
   const errors = [];
   if (!['claude', 'codex'].includes(input.runtime)) errors.push('runtime must be claude or codex');
   if (!['check', 'recheck'].includes(input.kind)) errors.push('kind must be check or recheck');
+  if (input.pushDestination !== undefined && !['skipped', 'wanted'].includes(input.pushDestination)) errors.push('pushDestination must be skipped (a local branch handoff, no push destination) or wanted when given');
   if (!plain(input.results) || Object.keys(input.results).length === 0) errors.push('results must map step ids to prompted, quiet or unknown');
   else for (const [id, value] of Object.entries(input.results)) {
     if (!ids.has(id)) errors.push(`${id} is not a probed step`);
@@ -381,6 +393,8 @@ function record(flags) {
     schema: 'fvs/auto-permissions', schemaVersion: 1, runtime: input.runtime, repo: catalog.repo, remote: catalog.remote, branchPrefixes: catalog.prefixes,
     rounds: [...(previous?.rounds ?? []), { at: new Date().toISOString(), kind: input.kind, results: input.results }],
     ...(previous?.allowlist ? { allowlist: previous.allowlist } : {}),
+    // The owner's choice of a local branch handoff stays until they say a push destination is wanted.
+    ...((input.pushDestination ?? previous?.pushDestination) === 'skipped' ? { pushDestination: 'skipped' } : {}),
   };
   fs.mkdirSync(path.join(root, path.dirname(RECORD_FILE)), { recursive: true });
   writeAtomic(path.join(root, RECORD_FILE), JSON.stringify(next, null, 2) + '\n');
@@ -590,7 +604,7 @@ function writeAllowlist(flags) {
   const { picked, allow } = selectedRules(catalog, (flags.steps ?? '').split(',').filter(Boolean));
   for (const text of allow) { const problem = ruleProblem('allow', text); if (problem) refuse('forbidden-rule', `${text}: ${problem}`); }
   const pushRule = picked.some((step) => step.id === 'git-push' && step[runtime].length > 0);
-  const recorded = pushRule ? requireDestination(destination) : null;
+  const recorded = pushRule ? requireDestination(destination, readRecord(root)?.pushDestination === 'skipped') : null;
   return runtime === 'claude' ? writeClaude(flags, root, catalog, picked, allow, recorded, destination.where) : writeCodex(flags, root, catalog, picked, recorded, destination.where);
 }
 
@@ -727,7 +741,9 @@ const USAGE = `Usage: node fvs-auto-permissions.mjs <plan|recheck|record|write-d
 plan                     list the probes: one instance of each run step, chosen to post and push nothing
 recheck [--steps ID,ID]  the entry point for checking again once a record exists: the probes of the steps that last
                          prompted, to run and record with kind "recheck"
-record --input FILE      keep the user's answer: {"runtime":"claude|codex","kind":"check|recheck","results":{"<step>":"prompted|quiet|unknown"}}
+record --input FILE      keep the user's answer: {"runtime":"claude|codex","kind":"check|recheck","results":{"<step>":"prompted|quiet|unknown"}};
+                         add "pushDestination":"skipped" when the owner chose a local branch handoff (this machine does not push,
+                         so no destination is recorded and none is asked for again), or "wanted" to undo that
 write-destination       [--confirm DIGEST] records where the push command pushes (the remote's URL, the repository and the
                          branch namespaces) in the repository's git directory; without a matching --confirm it writes nothing
 write-allowlist          --runtime claude|codex --steps ID,ID [--target shared|local] [--confirm DIGEST]

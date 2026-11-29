@@ -14,6 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { recordScope } = require('./helpers/fake-extraction-tools.cjs');
+const { fakeMultiTools, engine: multiEngine, RELEASE } = require('./helpers/fake-multicrate-tools.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'fvs-auto.mjs');
@@ -642,15 +643,28 @@ describe('auto-extract extraction record', () => {
     assert.match(dirtyReasons, /uncommitted changes: src\/lib\.rs/);
     assert.doesNotMatch(dirtyReasons, /git working tree of this project/);
 
-    // A crate at another commit than the recorded revision fails the record.
+    // A crate at another commit than the recorded revision, with other Rust inputs, fails the record.
     const moved = layout();
     const first = git(moved.repo, 'rev-parse', 'HEAD');
     init(moved.lean, { ...CHOICES, source: { revision: first, configuration: 'default features' } });
-    git(moved.repo, 'commit', '-q', '--allow-empty', '-m', 'later');
+    fs.appendFileSync(path.join(moved.repo, 'src', 'lib.rs'), '\n// committed later\n');
+    git(moved.repo, 'commit', '-qam', 'later');
     assert.equal(record(moved.lean, prepared(moved.repo, []).out, 0).code, 'extraction-failed');
     const movedReasons = recordedExtraction(moved.lean).reasons.join('\n');
     assert.match(movedReasons, new RegExp(`but the recorded revision ${first} is ${first}`));
+    assert.match(movedReasons, /the extraction inputs differ from it in src\/lib\.rs/);
     assert.doesNotMatch(movedReasons, /git working tree of this project/);
+
+    // A later commit that leaves the Rust inputs alone is the same build: it records, with both commits kept.
+    const same = layout();
+    const selected = git(same.repo, 'rev-parse', 'HEAD');
+    init(same.lean, { ...CHOICES, source: { revision: selected, configuration: 'default features' } });
+    git(same.repo, 'commit', '-q', '--allow-empty', '-m', 'later');
+    assert.equal(record(same.lean, prepared(same.repo, []).out, 0).code, 'recorded');
+    const kept = recordedExtraction(same.lean).inputs;
+    assert.equal(kept.selectedCommit, selected);
+    assert.equal(kept.sourceCommit, git(same.repo, 'rev-parse', 'HEAD'));
+    assert.equal(kept.inputTreeCheck, 'equal-input-trees');
   });
 
   it('a crate in another repository than the Lean project is still refused for its location', () => {
@@ -827,14 +841,237 @@ describe('auto-extract extraction record', () => {
     assert.match(JSON.parse(fs.readFileSync(stateFile(other), 'utf8')).extraction.reasons.join('\n'), /verify-restore/);
   });
 
-  it('an extraction of another revision than the recorded one fails the record', () => {
+  it('an extraction of another revision than the recorded one fails the record when its Rust inputs differ', () => {
     const root = project();
     const first = git(root, 'rev-parse', 'HEAD');
     init(root, { ...CHOICES, source: { revision: first, configuration: 'default features' } });
+    fs.appendFileSync(path.join(root, 'src', 'lib.rs'), '\n// another revision\n');
+    git(root, 'commit', '-qam', 'edit the crate');
     const { out } = prepared(root);
     const result = record(root, out, 0);
     assert.equal(result.code, 'extraction-failed');
-    assert.match(JSON.parse(fs.readFileSync(stateFile(root), 'utf8')).extraction.reasons.join('\n'), /revision/);
+    assert.match(JSON.parse(fs.readFileSync(stateFile(root), 'utf8')).extraction.reasons.join('\n'), /revision.*src\/lib\.rs/);
+  });
+
+  // The inputs of the copy against the revision the owner selected: only a change to a Rust or Cargo file of the
+  // build refuses; translation patches (and a generated lock) are the extraction's own additions.
+  describe('input trees of a commit made after the selected revision', () => {
+    const afterSelected = (change) => {
+      const root = project();
+      const first = git(root, 'rev-parse', 'HEAD');
+      init(root, { ...CHOICES, source: { revision: first, configuration: 'default features' } });
+      change(root);
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', 'after the selected revision', '--allow-empty');
+      const result = record(root, prepared(root, []).out, 0);
+      return { root, first, result, reasons: () => recordedExtraction(root).reasons.join('\n') };
+    };
+
+    it('records after translation patches and Lean files are committed, keeping both commits', () => {
+      const { root, first, result } = afterSelected((dir) => {
+        fs.mkdirSync(path.join(dir, 'translation-patches'), { recursive: true });
+        fs.copyFileSync(path.join(PATCHES, 'lib-double.patch'), path.join(dir, 'translation-patches', 'lib-double.patch'));
+        fs.writeFileSync(path.join(dir, 'translation-patches', 'series'), 'lib-double.patch\n');
+        fs.writeFileSync(path.join(dir, 'Generated.lean'), '-- output\n');
+      });
+      assert.equal(result.code, 'recorded', JSON.stringify(result));
+      const { inputs } = recordedExtraction(root);
+      assert.equal(inputs.selectedCommit, first);
+      assert.equal(inputs.sourceCommit, git(root, 'rev-parse', 'HEAD'));
+      assert.notEqual(inputs.sourceCommit, first);
+    });
+
+    it('refuses an added, a deleted and an edited Rust or Cargo input, naming the file', () => {
+      const cases = {
+        added: (dir) => fs.writeFileSync(path.join(dir, 'src', 'extra.rs'), 'pub fn extra() {}\n'),
+        edited: (dir) => fs.appendFileSync(path.join(dir, 'src', 'lib.rs'), '\n// edit\n'),
+        deleted: (dir) => fs.rmSync(path.join(dir, 'src', 'limits.rs')),
+        manifest: (dir) => fs.appendFileSync(path.join(dir, 'Cargo.toml'), '\n# edit\n'),
+        lock: (dir) => fs.writeFileSync(path.join(dir, 'Cargo.lock'), 'version = 4\n'),
+        toolchain: (dir) => fs.writeFileSync(path.join(dir, 'rust-toolchain.toml'), '[toolchain]\nchannel = "stable"\n'),
+        cargoConfig: (dir) => { fs.mkdirSync(path.join(dir, '.cargo')); fs.writeFileSync(path.join(dir, '.cargo', 'config.toml'), '[build]\n'); },
+        buildScript: (dir) => fs.writeFileSync(path.join(dir, 'build.rs'), 'fn main() {}\n'),
+      };
+      for (const [name, change] of Object.entries(cases)) {
+        const { result, reasons } = afterSelected(change);
+        assert.equal(result.code, 'extraction-failed', name);
+        assert.match(reasons(), /but the recorded revision .* is .*, and the extraction inputs differ from it in /, name);
+      }
+    });
+
+    describe('Cargo.lock', () => {
+      // The project with no lock committed at the selected revision.
+      const withoutLock = () => {
+        const root = project();
+        fs.rmSync(path.join(root, 'Cargo.lock'));
+        git(root, 'add', '-A');
+        git(root, 'commit', '-qm', 'no lock');
+        const first = git(root, 'rev-parse', 'HEAD');
+        init(root, { ...CHOICES, source: { revision: first, configuration: 'default features' } });
+        return { root, first };
+      };
+
+      // A lock that already sat untracked in the working tree is in neither commit, so equal input trees say nothing about it.
+      it('refuses a later commit when the copy read an untracked lock that was already there', () => {
+        const { root } = withoutLock();
+        git(root, 'commit', '-qm', 'a later commit', '--allow-empty');
+        fs.writeFileSync(path.join(root, 'Cargo.lock'), 'version = 3\n');
+        const result = record(root, prepared(root, []).out, 0);
+        assert.equal(result.code, 'extraction-failed', JSON.stringify(result));
+        assert.match(recordedExtraction(root).reasons.join('\n'), /tracks no Cargo\.lock, and the copy's lock was not generated by the extraction \(its origin is read\)/);
+        assert.equal(recordedExtraction(root).inputs.inputTreeCheck, 'equal-input-trees', 'the trees themselves are equal; the lock is what is refused');
+      });
+
+      it('accepts a later commit when the project has no lock, and keeps the dirty check', () => {
+        const { root, first } = withoutLock();
+        git(root, 'commit', '-qm', 'a later commit', '--allow-empty');
+        const result = record(root, prepared(root, []).out, 0);
+        assert.equal(result.code, 'recorded', JSON.stringify(result));
+        const { inputs } = recordedExtraction(root);
+        assert.equal(inputs.inputTreeCheck, 'equal-input-trees');
+        assert.equal(inputs.selectedCommit, first);
+        assert.notEqual(inputs.sourceCommit, first);
+        // An uncommitted input still refuses, whatever the trees say.
+        fs.appendFileSync(path.join(root, 'src', 'lib.rs'), '\n// not committed\n');
+        assert.equal(record(root, prepared(root, []).out, 0).code, 'extraction-failed');
+        assert.match(recordedExtraction(root).reasons.join('\n'), /uncommitted changes: src\/lib\.rs/);
+      });
+
+      it('accepts a later commit when the extraction generated the lock itself', () => {
+        const { root, first } = withoutLock();
+        git(root, 'commit', '-qm', 'a later commit', '--allow-empty');
+        const out = path.join(temporaryDirectory('fvs-auto-out-'), 'copy');
+        const scratch = temporaryDirectory('fvs-auto-tools-');
+        const tools = fakeMultiTools(root, scratch);
+        const done = multiEngine(tools, ['prepare', '--project-root', root, '--out', out, '--lock', 'update', '--release', RELEASE]);
+        assert.equal(done.status, 0, done.stdout);
+        assert.equal(done.result.manifest.lock.origin, 'generated');
+        assert.equal(fs.existsSync(path.join(root, 'Cargo.lock')), false, 'the checkout is not touched');
+        recordScope(out);
+        const result = record(root, out, 0);
+        assert.equal(result.code, 'recorded', JSON.stringify(result));
+        assert.equal(recordedExtraction(root).inputs.inputTreeCheck, 'equal-input-trees');
+        assert.equal(recordedExtraction(root).inputs.selectedCommit, first);
+      });
+
+      it('refuses a locally edited tracked lock after a later empty commit', () => {
+        const root = project();
+        const first = git(root, 'rev-parse', 'HEAD');
+        init(root, { ...CHOICES, source: { revision: first, configuration: 'default features' } });
+        git(root, 'commit', '-qm', 'a later commit', '--allow-empty');
+        assert.equal(record(root, prepared(root, []).out, 0).code, 'recorded', 'the unedited lock is fine');
+        fs.writeFileSync(path.join(root, 'Cargo.lock'), 'version = 3\n# other pins\n');
+        const result = record(root, prepared(root, []).out, 0);
+        assert.equal(result.code, 'extraction-failed', JSON.stringify(result));
+        assert.match(recordedExtraction(root).reasons.join('\n'), /uncommitted changes: Cargo\.lock/);
+      });
+
+      it('refuses a lock the copy did not start from when the selected revision tracks one', () => {
+        const root = project();
+        const first = git(root, 'rev-parse', 'HEAD');
+        init(root, { ...CHOICES, source: { revision: first, configuration: 'default features' } });
+        // Inputs without the lock: the copy holds none, so its pins are not the tracked ones.
+        fs.mkdirSync(path.join(root, '.formalising'), { recursive: true });
+        fs.writeFileSync(path.join(root, '.formalising', 'fvs-config.json'), JSON.stringify({ extraction: { inputs: ['Cargo.toml', 'src'] } }));
+        const result = record(root, prepared(root, []).out, 0);
+        assert.equal(result.code, 'extraction-failed', JSON.stringify(result));
+        assert.match(recordedExtraction(root).reasons.join('\n'), /the Cargo\.lock the copy started from \(none\) is not the one revision .* tracks/);
+      });
+
+      it('counts a lock committed after the selected revision, whatever it holds', () => {
+        const { root } = withoutLock();
+        fs.writeFileSync(path.join(root, 'Cargo.lock'), 'version = 3\n');
+        git(root, 'add', '-A');
+        git(root, 'commit', '-qm', 'a committed lock');
+        const result = record(root, prepared(root, []).out, 0);
+        assert.equal(result.code, 'extraction-failed', JSON.stringify(result));
+        assert.match(recordedExtraction(root).reasons.join('\n'), /the extraction inputs differ from it in .*Cargo\.lock/);
+      });
+
+      it('counts the deletion of a lock that the selected revision tracks', () => {
+        const root = project();
+        const first = git(root, 'rev-parse', 'HEAD');
+        init(root, { ...CHOICES, source: { revision: first, configuration: 'default features' } });
+        fs.rmSync(path.join(root, 'Cargo.lock'));
+        git(root, 'add', '-A');
+        git(root, 'commit', '-qm', 'delete the lock');
+        const result = record(root, prepared(root, []).out, 0);
+        assert.equal(result.code, 'extraction-failed', JSON.stringify(result));
+        assert.match(recordedExtraction(root).reasons.join('\n'), /the extraction inputs differ from it in .*Cargo\.lock/);
+      });
+    });
+
+    it('counts the build files of every workspace member, also outside narrow extraction inputs', () => {
+      const repository = temporaryDirectory('fvs-auto-workspace-');
+      const write = (file, text = '') => {
+        fs.mkdirSync(path.dirname(path.join(repository, file)), { recursive: true });
+        fs.writeFileSync(path.join(repository, file), text);
+      };
+      write('Cargo.toml', '[workspace]\nmembers = ["member", "other"]\n');
+      write('Cargo.lock', 'version = 3\n');
+      write('member/Cargo.toml', '[package]\nname = "member"\n');
+      write('member/src/lib.rs', 'pub fn f() {}\n');
+      write('other/Cargo.toml', '[package]\nname = "other"\n');
+      write('other/src/lib.rs', 'pub fn g() {}\n');
+      git(repository, 'init', '-q');
+      git(repository, 'add', '-A');
+      git(repository, 'commit', '-qm', 'workspace');
+      const selected = git(repository, 'rev-parse', 'HEAD');
+      const crate = path.join(repository, 'member');
+      const compare = (change) => {
+        git(repository, 'reset', '-q', '--hard', selected);
+        change();
+        git(repository, 'add', '-A');
+        git(repository, 'commit', '-qm', 'change', '--allow-empty');
+        return auto.inputTreeDifferences(crate, selected, git(repository, 'rev-parse', 'HEAD'), ['src']);
+      };
+      const differs = {
+        'a sibling member manifest': [() => write('other/Cargo.toml', '[package]\nname = "other"\nversion = "1"\n'), 'other/Cargo.toml'],
+        'a sibling member build script': [() => write('other/build.rs', 'fn main() {}\n'), 'other/build.rs'],
+        'the build script of the crate, outside its inputs': [() => write('member/build.rs', 'fn main() {}\n'), 'member/build.rs'],
+        'the workspace manifest': [() => write('Cargo.toml', '[workspace]\nmembers = ["member"]\n'), 'Cargo.toml'],
+        'the workspace lock': [() => write('Cargo.lock', 'version = 4\n'), 'Cargo.lock'],
+        'a toolchain pin of a sibling': [() => write('other/rust-toolchain.toml', '[toolchain]\nchannel = "stable"\n'), 'other/rust-toolchain.toml'],
+        'a cargo config of the workspace': [() => write('.cargo/config.toml', '[build]\n'), '.cargo/config.toml'],
+        'a manifest of a sibling kept under a translation-patches folder': [() => write('other/translation-patches/Cargo.toml', '[package]\n'), 'other/translation-patches/Cargo.toml'],
+      };
+      for (const [label, [change, file]] of Object.entries(differs)) {
+        const result = compare(change);
+        assert.equal(result?.same, false, label);
+        assert.ok(result.differing.includes(file), `${label}: ${JSON.stringify(result)}`);
+      }
+      const same = {
+        'a source file of a sibling outside the inputs': () => write('other/src/lib.rs', 'pub fn g2() {}\n'),
+        'translation patches of the crate': () => write('member/translation-patches/series', 'a.patch\n'),
+        'Lean output': () => write('Generated.lean', '-- output\n'),
+        'nothing': () => {},
+      };
+      for (const [label, change] of Object.entries(same)) assert.deepEqual(compare(change), { same: true, differing: [] }, label);
+    });
+
+    it('gives no answer when git cannot compare, so the exact-commit rule stays', () => {
+      const root = project();
+      const first = git(root, 'rev-parse', 'HEAD');
+      assert.deepEqual(auto.inputTreeDifferences(root, first, first, ['src']), { same: true, differing: [] });
+      assert.equal(auto.inputTreeDifferences(root, first, 'f'.repeat(40), ['src']), null, 'a commit this repository does not hold');
+      for (const bad of [undefined, [], [''], [3]]) assert.equal(auto.inputTreeDifferences(root, first, first, bad), null, JSON.stringify(bad));
+      const outside = temporaryDirectory('fvs-auto-nogit-');
+      assert.equal(auto.inputTreeDifferences(outside, first, first, ['src']), null, 'a folder outside any repository');
+    });
+
+    it('compares the inputs of a crate that sits in a folder of the repository, beside the Lean project', () => {
+      const { repo, lean } = layout();
+      const first = git(repo, 'rev-parse', 'HEAD');
+      init(lean, { ...CHOICES, source: { revision: first, configuration: 'default features' } });
+      fs.writeFileSync(path.join(lean, 'Generated.lean'), '-- output\n');
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-qm', 'lean output');
+      assert.equal(record(lean, prepared(repo, []).out, 0).code, 'recorded', 'the Lean project is a folder of the crate repository');
+      fs.appendFileSync(path.join(repo, 'src', 'lib.rs'), '\n// edit\n');
+      git(repo, 'commit', '-qam', 'edit the crate');
+      assert.equal(record(lean, prepared(repo, []).out, 0).code, 'extraction-failed');
+      assert.match(recordedExtraction(lean).reasons.join('\n'), /inputs differ from it in src\/lib\.rs/);
+    });
   });
 
   it('a later failure replaces an earlier success, and the next action asks for extraction again', () => {
@@ -1949,5 +2186,998 @@ describe('spec phase: record-spec and spec-status', () => {
     view = auto.readState({ projectRoot: root });
     assert.equal(view.phase, 'proofs', 'a later spec merge needs its own proof PR');
     assert.match(view.nextAction, /^The spec PR merge is recorded at/);
+  });
+});
+
+describe('retired boundaries', () => {
+  const { fakeTools, engine, writeSpec } = require('./helpers/fake-extraction-tools.cjs');
+  const named = (names) => names.map((name, def_id) => ({ def_id, rust_name: name, lean_name: name.replace(/::/g, '.'), lean_file: 'Demo.lean', is_local: true }));
+  const decision = { by: 'owner', at: '2026-11-20T10:00:00Z', evidence: 'the function was removed upstream' };
+
+  // A project whose recorded extraction translated exactly these Rust names.
+  function extractedNames(names) {
+    const root = project();
+    init(root);
+    const scratch = temporaryDirectory('fvs-auto-tools-');
+    const tools = fakeTools(root, scratch, { translationFunctions: named(names) });
+    const extract = () => {
+      const { out, status } = prepared(root, []);
+      assert.equal(status, 0);
+      const attempt = engine(tools, ['attempt', '--out', out, '--spec', writeSpec(path.join(scratch, 'spec.json'))]);
+      assert.equal(attempt.status, 0, attempt.stdout);
+      for (const step of ['charon', 'aeneas', 'publish']) assert.equal(engine(tools, ['run', '--out', out, '--step', step]).status, 0, step);
+      return record(root, out, 0);
+    };
+    assert.equal(extract().code, 'recorded');
+    return { root, tools, extract };
+  }
+  const gone = (extra = {}) => boundary({ id: 'ext-gone', source: { symbol: 'demo::gone::helper', commit: 'a'.repeat(40) }, ...extra });
+  const retire = (record, extra = {}) => ({ ...record, status: 'retired', decision, evidence: [...record.evidence, 'removed upstream in the later release'], ...extra });
+  const file = (root) => JSON.parse(fs.readFileSync(externalsFile(root), 'utf8')).records;
+
+  it('retires a boundary whose symbol is absent from the extraction, keeping its history and leaving the open count', () => {
+    const { root } = extractedNames(['demo::kept::f']);
+    assert.equal(externals(root, [gone(), boundary()]).code, 'recorded');
+    const result = externals(root, [retire(gone()), boundary()]);
+    assert.equal(result.code, 'recorded', JSON.stringify(result));
+    const [retired] = file(root);
+    assert.equal(retired.status, 'retired');
+    assert.deepEqual(retired.evidence.slice(0, 2), ['equivalence-gate/sha3.md', 'removed upstream in the later release']);
+    assert.equal(retired.evidence.length, 3);
+    assert.match(retired.evidence[2], /^decision replaced .*: it was open, with no decision recorded$/);
+    assert.deepEqual(retired.decision, decision);
+    const counts = auto.readState({ projectRoot: root }).externals;
+    assert.deepEqual([counts.total, counts.open, counts.retired], [2, 1, 1], 'a retired record is not open');
+    // The record is never deleted, and an unchanged retired record resubmitted stays valid.
+    assert.equal(externals(root, [boundary()]).code, 'record-loss');
+    assert.equal(externals(root, [{ ...retired, evidence: retired.evidence.slice(0, 2) }, boundary()]).code, 'retirement-refused', 'the archive line is history too');
+    assert.equal(externals(root, [retired, boundary()]).code, 'recorded');
+  });
+
+  it('refuses to retire a boundary whose symbol is still in the extraction, a module above one, or a brace group over one', () => {
+    const { root } = extractedNames(['demo::kept::f', 'demo::util::inner::g']);
+    const present = [
+      ['the symbol itself', 'demo::kept::f'],
+      ['a module above an extracted name', 'demo::util'],
+      ['a brace group of the module', 'demo::kept::{f, h}'],
+      ['text that begins with the name', 'demo::kept::f (the inlined wrapper)'],
+      ['an impl-style brace in the middle', 'demo::kept::{impl Debug for Kept}::fmt'],
+      ['a type brace in the middle', 'demo::kept::{u32}::wrapping_div'],
+    ];
+    for (const [label, symbol] of present) {
+      const open = gone({ id: 'ext-present', source: { symbol, commit: 'a'.repeat(40) } });
+      assert.equal(externals(root, [open]).code, 'recorded', label);
+      const refused = externals(root, [retire(open)]);
+      assert.equal(refused.code, 'retirement-refused', label);
+      assert.match(refused.message, /still in the recorded extraction/, label);
+      assert.equal(file(root)[0].status, 'open', 'a refusal changes nothing');
+    }
+  });
+
+  it('refuses a retirement that swaps the symbol, drops evidence, adds none, names no path, or is unrecorded', () => {
+    const { root } = extractedNames(['demo::kept::f']);
+    const open = gone();
+    const plain = gone({ id: 'ext-plain', source: { symbol: 'memcpy', commit: 'a'.repeat(40) } });
+    assert.equal(externals(root, [open, plain]).code, 'recorded');
+    const before = fs.readFileSync(externalsFile(root));
+    for (const [label, records, pattern] of [
+      ['a made-up symbol', [retire(open, { source: { symbol: 'demo::made_up', commit: 'a'.repeat(40) } }), plain], /cannot change its source or model/],
+      ['another model', [retire(open, { model: { symbol: 'x.y', sha256: 'c'.repeat(64) } }), plain], /cannot change its source or model/],
+      ['dropped evidence', [retire(open, { evidence: ['only the new line'] }), plain], /earlier evidence is history/],
+      ['no new evidence', [retire(open, { evidence: open.evidence }), plain], /needs new evidence/],
+      ['no Rust path to look for', [open, retire(plain)], /names no Rust path/],
+      ['a record that is not recorded yet', [open, plain, retire(gone({ id: 'ext-new' }))], /only a boundary that is already recorded can be retired/],
+    ]) {
+      const refused = externals(root, records);
+      assert.equal(refused.code, 'retirement-refused', label);
+      assert.match(refused.message, pattern, label);
+      assert.deepEqual(fs.readFileSync(externalsFile(root)), before, label);
+    }
+  });
+
+  it('retires a brace-style symbol only when nothing under the path before the brace is extracted', () => {
+    const { root } = extractedNames(['demo::kept::f']);
+    for (const symbol of ['demo::gone::{u32}::wrapping_div', 'demo::gone::{impl Debug for Gone}::fmt', 'demo::gone::{a, b}']) {
+      const open = gone({ id: 'ext-brace', source: { symbol, commit: 'a'.repeat(40) } });
+      assert.equal(externals(root, [open]).code, 'recorded', symbol);
+      assert.equal(externals(root, [retire(open)]).code, 'recorded', symbol);
+      assert.equal(file(root)[0].status, 'retired', symbol);
+      fs.rmSync(externalsFile(root));
+    }
+  });
+
+  it('warns, and keeps the record as it is, when retired boundaries cannot be checked against a new extraction', () => {
+    const { root, extract } = extractedNames(['demo::kept::f']);
+    assert.equal(externals(root, [gone()]).code, 'recorded');
+    assert.equal(externals(root, [retire(gone())]).code, 'recorded');
+    fs.writeFileSync(externalsFile(root), '{ not json');
+    const again = extract();
+    assert.equal(again.code, 'recorded', JSON.stringify(again));
+    assert.equal('reopened' in again, false);
+    assert.equal(again.warnings.length, 1);
+    assert.match(again.warnings[0], /^the externals record could not be read \(.*\), so retired boundaries were not checked against this extraction$/);
+    assert.match(again.message, /Warning: the externals record could not be read/);
+    assert.equal(fs.readFileSync(externalsFile(root), 'utf8'), '{ not json', 'nothing is rewritten');
+  });
+
+  it('normalises a leading :: and refuses every spelling it does not read, instead of taking it for absent', () => {
+    const { root } = extractedNames(['demo::f', 'demo::kept::f']);
+    const attempt = (symbol) => {
+      const open = gone({ id: 'ext-spelling', source: { symbol, commit: 'a'.repeat(40) } });
+      fs.rmSync(externalsFile(root), { force: true });
+      assert.equal(externals(root, [open]).code, 'recorded', symbol);
+      return externals(root, [retire(open)]);
+    };
+    // The absolute spelling is the same path: demo::f is extracted, so the boundary is not gone.
+    const present = attempt('::demo::f');
+    assert.equal(present.code, 'retirement-refused');
+    assert.match(present.message, /still in the recorded extraction/);
+    assert.equal(file(root)[0].status, 'open');
+    // A path that is absent is retired in either spelling.
+    for (const symbol of ['::demo::gone::helper', 'demo::gone::helper']) assert.equal(attempt(symbol).code, 'recorded', symbol);
+    for (const symbol of ['crate::demo::f', 'self::f', 'super::demo::f', 'demo::Foo<T>::f', 'demo::f:', 'demo::{f', 'demo::f}', 'demo:::f', '<demo::T as Tr>::f', 'demo::1f']) {
+      const refused = attempt(symbol);
+      assert.equal(refused.code, 'retirement-refused', symbol);
+      assert.match(refused.message, /in a form that is not read|unbalanced brace|names no Rust path/, symbol);
+      assert.match(refused.message, /cannot be established/, symbol);
+      assert.equal(file(root)[0].status, 'open', `${symbol}: a refusal changes nothing`);
+    }
+  });
+
+  it('reads a leading :: of an extracted name like the one of the record', () => {
+    const { root } = extractedNames(['::demo::f', 'demo::kept::f']);
+    for (const symbol of ['demo::f', '::demo::f', 'demo::f (the wrapper)', 'demo::{f, g}']) {
+      const open = gone({ id: 'ext-absolute', source: { symbol, commit: 'a'.repeat(40) } });
+      fs.rmSync(externalsFile(root), { force: true });
+      assert.equal(externals(root, [open]).code, 'recorded', symbol);
+      const refused = externals(root, [retire(open)]);
+      assert.equal(refused.code, 'retirement-refused', symbol);
+      assert.match(refused.message, /still in the recorded extraction/, symbol);
+      assert.equal(file(root)[0].status, 'open', symbol);
+    }
+    const open = gone();
+    fs.rmSync(externalsFile(root), { force: true });
+    assert.equal(externals(root, [open]).code, 'recorded');
+    assert.equal(externals(root, [retire(open)]).code, 'recorded', 'a path no extracted name spells is gone');
+  });
+
+  it('does not read absence from an inventory with an entry that names no Rust item', () => {
+    const { root, tools, extract } = extractedNames(['demo::kept::f']);
+    assert.equal(externals(root, [gone()]).code, 'recorded');
+    assert.equal(externals(root, [retire(gone())]).code, 'recorded', 'the whole inventory verifies it gone');
+    // An entry with a lean_file but no rust_name could be the very item the record names.
+    for (const [label, entry] of [
+      ['no rust_name', { def_id: 90, lean_name: 'demo.hidden', lean_file: 'Demo.lean' }],
+      ['an empty rust_name', { def_id: 91, rust_name: '', lean_name: 'demo.hidden', lean_file: 'Demo.lean' }],
+      ['a rust_name that is not text', { def_id: 92, rust_name: 7, lean_name: 'demo.hidden', lean_file: 'Demo.lean' }],
+      ['a rust_name that is only ::', { def_id: 93, rust_name: '::', lean_name: 'demo.hidden', lean_file: 'Demo.lean' }],
+      ['a rust_name that is only :: twice', { def_id: 94, rust_name: '::::', lean_name: 'demo.hidden', lean_file: 'Demo.lean' }],
+    ]) {
+      tools.setBehaviour({ translationFunctions: [...named(['demo::kept::f']), entry] });
+      assert.equal(extract().code, 'recorded', label);
+      const read = cli('read-state', '--project-root', root).json;
+      assert.deepEqual([read.externals.open, read.externals.retired, read.externals.unverifiedRetired], [1, 0, ['ext-gone']], label);
+      assert.ok(read.warnings.some((warning) => /retired boundary ext-gone is counted as open: .*functions\[1\] of .* names no Rust item/.test(warning)), `${label}: ${read.warnings.join('; ')}`);
+      // A fresh retirement is refused the same way.
+      fs.rmSync(externalsFile(root));
+      assert.equal(externals(root, [gone()]).code, 'recorded', label);
+      const refused = externals(root, [retire(gone())]);
+      assert.equal(refused.code, 'retirement-refused', label);
+      assert.match(refused.message, /it cannot be checked against the recorded extraction \(functions\[1\] of .* names no Rust item \(no rust_name\)/, label);
+      assert.equal(file(root)[0].status, 'open', label);
+      assert.equal(externals(root, [retire(gone())]).code, 'retirement-refused', label);
+      fs.rmSync(externalsFile(root));
+      assert.equal(externals(root, [gone()]).code, 'recorded', label);
+      tools.setBehaviour({ translationFunctions: named(['demo::kept::f']) });
+      assert.equal(extract().code, 'recorded', label);
+      assert.equal(externals(root, [retire(gone())]).code, 'recorded', label);
+    }
+  });
+
+  it('never rewrites a stored retirement decision, and keeps a decision that a retirement replaces or that replaces one', () => {
+    const { root } = extractedNames(['demo::kept::f']);
+    const first = { by: 'owner', at: '2026-11-01T10:00:00Z', evidence: 'accepted as an assumption' };
+    assert.equal(externals(root, [gone({ status: 'assumption-accepted', decision: first })]).code, 'recorded');
+
+    // accepted -> retired: the decision it replaces is appended to the evidence, and the answer says so.
+    const retired = externals(root, [retire(gone({ status: 'assumption-accepted', decision: first }))]);
+    assert.equal(retired.code, 'recorded', JSON.stringify(retired));
+    assert.deepEqual(retired.decisionsKept, ['ext-gone']);
+    assert.match(retired.message, /the earlier decision of ext-gone was appended to its evidence, so the next submission must carry that line/);
+    const [stored] = file(root);
+    assert.equal(stored.status, 'retired');
+    assert.deepEqual(stored.decision, decision);
+    assert.equal(stored.evidence.length, 3);
+    assert.match(stored.evidence[2], /^decision replaced .*: it was assumption-accepted, decided by owner at 2026-11-01T10:00:00Z \(accepted as an assumption\)$/);
+
+    // A stored retirement decision is not edited in place: by, at or its evidence.
+    const before = fs.readFileSync(externalsFile(root));
+    for (const [label, changed] of [['by', { ...decision, by: 'someone else' }], ['at', { ...decision, at: '2026-12-01T00:00:00Z' }], ['evidence', { ...decision, evidence: 'another reason' }]]) {
+      const refused = externals(root, [{ ...stored, decision: changed }]);
+      assert.equal(refused.code, 'retirement-refused', label);
+      assert.match(refused.message, /its stored retirement decision \(by owner at 2026-11-20T10:00:00Z\) cannot be changed/, label);
+      assert.deepEqual(fs.readFileSync(externalsFile(root)), before, label);
+    }
+    // The same record resubmitted is no change, so nothing more is appended.
+    assert.equal(externals(root, [stored]).decisionsKept, undefined);
+    assert.deepEqual(file(root)[0], stored);
+
+    // retired -> blocked: the retirement decision stays in the evidence.
+    const second = { by: 'owner', at: '2026-12-02T10:00:00Z', evidence: 'the symbol is needed after all' };
+    const moved = externals(root, [{ ...stored, status: 'blocked', decision: second, evidence: [...stored.evidence, 'needed again'] }]);
+    assert.equal(moved.code, 'recorded', JSON.stringify(moved));
+    assert.deepEqual(moved.decisionsKept, ['ext-gone']);
+    const [after] = file(root);
+    assert.deepEqual([after.status, after.decision], ['blocked', second]);
+    assert.match(after.evidence.at(-1), /^decision replaced .*: it was retired, decided by owner at 2026-11-20T10:00:00Z \(the function was removed upstream\)$/);
+    assert.deepEqual(after.evidence.slice(0, 4), [...stored.evidence, 'needed again']);
+
+    // Once it has left retired the engine's history lines still stay: trimmed evidence is refused.
+    const kept = fs.readFileSync(externalsFile(root));
+    const trimmed = externals(root, [{ ...after, evidence: after.evidence.slice(0, 2) }]);
+    assert.equal(trimmed.code, 'retirement-refused');
+    assert.match(trimmed.message, /earlier evidence is history/);
+    assert.deepEqual(fs.readFileSync(externalsFile(root)), kept);
+    assert.equal(externals(root, [{ ...after, evidence: [...after.evidence, 'a later note'] }]).code, 'recorded');
+  });
+
+  it('archives a moved-through retirement even when the decision stays the same, and keeps that history for good', () => {
+    const { root } = extractedNames(['demo::kept::f']);
+    assert.equal(externals(root, [gone()]).code, 'recorded');
+    assert.equal(externals(root, [retire(gone())]).code, 'recorded');
+    const [retired] = file(root);
+    // retired -> blocked under the very same decision payload: the move is archived, not skipped.
+    const moved = externals(root, [{ ...retired, status: 'blocked', evidence: [...retired.evidence, 'needed again'] }]);
+    assert.equal(moved.code, 'recorded', JSON.stringify(moved));
+    assert.deepEqual(moved.decisionsKept, ['ext-gone']);
+    const [after] = file(root);
+    assert.deepEqual([after.status, after.decision], ['blocked', decision]);
+    assert.match(after.evidence.at(-1), /^decision replaced .*: it was retired, decided by owner at 2026-11-20T10:00:00Z \(the function was removed upstream\)$/);
+    assert.deepEqual(after.evidence.slice(0, 4), [...retired.evidence, 'needed again']);
+
+    const before = fs.readFileSync(externalsFile(root));
+    for (const [label, changed, pattern] of [
+      ['truncated evidence', { ...after, evidence: after.evidence.slice(0, 2) }, /earlier evidence is history/],
+      ['a dropped archive line', { ...after, evidence: after.evidence.slice(0, -1) }, /earlier evidence is history/],
+      ['edited retirement evidence', { ...after, evidence: [after.evidence[0], 'rewritten', ...after.evidence.slice(2)] }, /earlier evidence is history/],
+      ['an edited decision', { ...after, decision: { ...decision, evidence: 'rewritten' } }, /its decision is kept as it is once a retirement is part of its history/],
+      ['an edited decision time', { ...after, decision: { ...decision, at: '2026-12-01T00:00:00Z' } }, /its decision is kept as it is once a retirement is part of its history/],
+    ]) {
+      const refused = externals(root, [changed]);
+      assert.equal(refused.code, 'retirement-refused', label);
+      assert.match(refused.message, pattern, label);
+      assert.deepEqual(fs.readFileSync(externalsFile(root)), before, label);
+    }
+    // Moving to another status is still a decision of its own, and later evidence can be added.
+    assert.equal(externals(root, [{ ...after, evidence: [...after.evidence, 'a later note'] }]).code, 'recorded');
+  });
+
+  it('archives the decision that a boundary takes into retired unchanged', () => {
+    const { root } = extractedNames(['demo::kept::f']);
+    assert.equal(externals(root, [gone({ status: 'blocked', decision })]).code, 'recorded');
+    const into = externals(root, [retire(gone({ status: 'blocked', decision }))]);
+    assert.equal(into.code, 'recorded', JSON.stringify(into));
+    assert.deepEqual(into.decisionsKept, ['ext-gone']);
+    const [stored] = file(root);
+    assert.equal(stored.status, 'retired');
+    assert.match(stored.evidence.at(-1), /^decision replaced .*: it was blocked, decided by owner at 2026-11-20T10:00:00Z/);
+    assert.equal(externals(root, [{ ...stored, evidence: stored.evidence.slice(0, -1) }]).code, 'retirement-refused');
+  });
+
+  it('archives the status of an open boundary with no decision that is retired, and protects that line like any other', () => {
+    const { root } = extractedNames(['demo::kept::f']);
+    const open = gone();
+    assert.equal(open.status, 'open');
+    assert.equal(open.decision, null);
+    assert.equal(externals(root, [open]).code, 'recorded');
+    const into = externals(root, [retire(open)]);
+    assert.equal(into.code, 'recorded', JSON.stringify(into));
+    assert.deepEqual(into.decisionsKept, ['ext-gone']);
+    assert.match(into.message, /the earlier decision of ext-gone was appended to its evidence, so the next submission must carry that line/);
+    const [stored] = file(root);
+    assert.deepEqual([stored.status, stored.decision], ['retired', decision]);
+    assert.match(stored.evidence.at(-1), /^decision replaced .*: it was open, with no decision recorded$/);
+    // The line is history: dropping it is refused, and the stored record resubmitted is no change.
+    const before = fs.readFileSync(externalsFile(root));
+    const refused = externals(root, [retire(open)]);
+    assert.equal(refused.code, 'retirement-refused');
+    assert.match(refused.message, /earlier evidence is history/);
+    assert.deepEqual(fs.readFileSync(externalsFile(root)), before);
+    assert.equal(externals(root, [stored]).decisionsKept, undefined);
+    // Leaving retired archives the retirement the same way.
+    const out = externals(root, [{ ...stored, status: 'open', decision: null, evidence: [...stored.evidence, 'needed again'] }]);
+    assert.equal(out.code, 'recorded', JSON.stringify(out));
+    assert.deepEqual(out.decisionsKept, ['ext-gone']);
+    assert.match(file(root)[0].evidence.at(-1), /^decision replaced .*: it was retired, decided by owner at 2026-11-20T10:00:00Z/);
+  });
+
+  it('does not read an impl item as absent when the extraction spells it with a brace group', () => {
+    const { root } = extractedNames(['demo::{impl Debug for Kept}::fmt', 'demo::kept::f']);
+    const attempt = (symbol) => {
+      const open = gone({ id: 'ext-impl', source: { symbol, commit: 'a'.repeat(40) } });
+      fs.rmSync(externalsFile(root), { force: true });
+      assert.equal(externals(root, [open]).code, 'recorded', symbol);
+      return externals(root, [retire(open)]);
+    };
+    const refused = attempt('demo::Kept::fmt');
+    assert.equal(refused.code, 'retirement-refused');
+    assert.match(refused.message, /the extraction holds the braced name demo::\{impl Debug for Kept\}::fmt, which may spell demo::Kept::fmt differently/);
+    assert.match(refused.message, /cannot be established/);
+    assert.equal(attempt('demo::{impl Debug for Kept}::fmt').code, 'retirement-refused', 'the braced spelling itself is present');
+    assert.equal(attempt('demo::other::g').code, 'recorded', 'a path with no braced look-alike is absent');
+  });
+
+  it('counts a retired boundary as open while the current extraction cannot show it gone', () => {
+    const { root, extract } = extractedNames(['demo::kept::f']);
+    assert.equal(externals(root, [gone(), boundary()]).code, 'recorded');
+    assert.equal(externals(root, [retire(gone()), boundary()]).code, 'recorded');
+    const read = () => cli('read-state', '--project-root', root).json;
+    assert.deepEqual([read().externals.open, read().externals.retired, 'unverifiedRetired' in read().externals], [1, 1, false]);
+
+    const { run } = auto.readState({ projectRoot: root }).state.extraction;
+    const translation = path.resolve(root, (run.units?.[0] ?? run).translation.projectPath);
+    const original = fs.readFileSync(translation);
+    const unverified = (label, pattern) => {
+      const { externals: counts, warnings } = read();
+      assert.deepEqual([counts.open, counts.retired, counts.unverifiedRetired], [2, 0, ['ext-gone']], label);
+      assert.ok(warnings.some((warning) => warning.startsWith('retired boundary ext-gone is counted as open: ') && pattern.test(warning)), `${label}: ${warnings.join('; ')}`);
+    };
+    fs.writeFileSync(translation, JSON.stringify({ functions: [{ rust_name: 'demo::gone::helper', def_id: 1 }] }));
+    unverified('a changed inventory', /is not the translation\.json the extraction recorded/);
+    fs.writeFileSync(translation, '{ nope');
+    unverified('a malformed inventory', /is not the translation\.json the extraction recorded/);
+    fs.rmSync(translation);
+    unverified('a missing inventory', /cannot be read/);
+    fs.writeFileSync(translation, original);
+    assert.deepEqual([read().externals.open, read().externals.retired], [1, 1], 'the recorded inventory verifies again');
+
+    // A later extraction that failed leaves no verified inventory.
+    const failed = record(root, prepared(root, []).out, 1);
+    assert.equal(failed.code, 'extraction-failed');
+    unverified('a failed extraction', /no succeeded extraction is recorded/);
+    assert.equal(extract().code, 'recorded');
+    assert.deepEqual([read().externals.open, read().externals.retired], [1, 1]);
+  });
+
+  it('cannot be checked with no recorded extraction, so nothing is retired', () => {
+    const root = project();
+    init(root);
+    assert.equal(externals(root, [gone()]).code, 'recorded');
+    const refused = externals(root, [retire(gone())]);
+    assert.equal(refused.code, 'retirement-refused');
+    assert.match(refused.message, /no succeeded extraction is recorded/);
+  });
+
+  it('keeps the history of a retired record that moves on, and opens it again when the symbol returns in a later extraction', () => {
+    const { root, tools, extract } = extractedNames(['demo::kept::f']);
+    assert.equal(externals(root, [gone()]).code, 'recorded');
+    assert.equal(externals(root, [retire(gone())]).code, 'recorded');
+    // Moving on without its evidence is refused.
+    assert.equal(externals(root, [{ ...retire(gone()), status: 'blocked', evidence: ['x'] }]).code, 'retirement-refused');
+
+    // The symbol is in the next extraction: the engine opens the record, and the old decision stays in its evidence.
+    tools.setBehaviour({ translationFunctions: named(['demo::kept::f', 'demo::gone::helper']) });
+    const again = extract();
+    assert.equal(again.code, 'recorded', JSON.stringify(again));
+    assert.deepEqual(again.reopened, ['ext-gone']);
+    assert.match(again.message, /retired boundary record\(s\) ext-gone name a symbol that is in this extraction again/);
+    const [reopened] = file(root);
+    assert.equal(reopened.status, 'open');
+    assert.equal(reopened.decision, null);
+    assert.deepEqual(reopened.evidence.slice(0, 2), ['equivalence-gate/sha3.md', 'removed upstream in the later release']);
+    assert.match(reopened.evidence[2], /^decision replaced .*: it was open, with no decision recorded$/);
+    assert.match(reopened.evidence[3], /^reopened .*: its symbol is in the extraction recorded at .*; it was retired by owner at 2026-11-20T10:00:00Z \(the function was removed upstream\)$/);
+    assert.equal(auto.readState({ projectRoot: root }).externals.retired, 0);
+  });
+});
+
+describe('spec lifecycle: renames, shared definitions and unreviewed recalls', () => {
+  const HMAC = 'formal/specs/Specs/Hmac.lean';
+  const HMAC_NEW = 'formal/specs/Specs/HmacRenamed.lean';
+  const HKDF = 'formal/specs/Specs/Hkdf.lean';
+  const DEFS = 'formal/specs/Specs/Defs/Shared.lean';
+  const ITEM = 'libcrux_hmac::hmac';
+  const OTHER = 'libcrux_hkdf::hkdf';
+
+  function lifecycleProject() {
+    const root = temporaryDirectory('fvs-auto-lifecycle-');
+    for (const [file, text] of [[HMAC, 'recall hmac_spec\n'], [HKDF, 'recall hkdf_spec\n'], [DEFS, 'def shared := 1\n']]) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    }
+    fs.writeFileSync(path.join(root, 'review.md'), 'round 1: pass\n');
+    git(root, 'init', '-q');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'specs');
+    return root;
+  }
+  // items: null leaves --items out.
+  const spec = (root, file, { verdict = 'pass', items = ITEM, round = '1', extra = [] } = {}) => cli('record-spec', '--project-root', root, '--spec-file', file,
+    ...(items === null ? [] : ['--items', items]), '--round', round, '--verdict', verdict, '--review', 'review.md', ...extra);
+  const status = (root, ...extra) => cli('spec-status', '--project-root', root, ...extra);
+  const commitAll = (root, message) => { git(root, 'add', '-A'); git(root, 'commit', '-qm', message); return git(root, 'rev-parse', 'HEAD'); };
+  const prs = (root) => JSON.parse(fs.readFileSync(path.join(root, '.formalising/auto-fv/specs.json'), 'utf8')).prs;
+
+  describe('shared definitions', () => {
+    it('are reviewed with no items only when the file has no recall statement under Specs/Defs', () => {
+      const root = lifecycleProject();
+      const ok = spec(root, DEFS, { items: null });
+      assert.equal(ok.status, 0, ok.stdout);
+      assert.deepEqual(ok.json.row.items, []);
+      // Items stay required anywhere else, and a Defs file that restates a theorem needs them too.
+      assert.equal(spec(root, HMAC, { items: null }).json.code, 'usage');
+      fs.writeFileSync(path.join(root, 'formal/specs/Specs/Defs/Restated.lean'), 'recall hmac_spec\n');
+      const restated = spec(root, 'formal/specs/Specs/Defs/Restated.lean', { items: null });
+      assert.equal(restated.json.code, 'invalid-input');
+      assert.match(restated.json.message, /holds recall statements, so --items must name the items it states/);
+      // A recall that is only in a comment is no statement.
+      fs.writeFileSync(path.join(root, 'formal/specs/Specs/Defs/Noted.lean'), '/-\nrecall hmac_spec\n-/\ndef x := 1\n');
+      assert.equal(spec(root, 'formal/specs/Specs/Defs/Noted.lean', { items: null }).status, 0);
+    });
+
+    it('never make a PR ready on their own, and a row with no items elsewhere is a malformed record', () => {
+      const root = lifecycleProject();
+      assert.equal(spec(root, DEFS, { items: null }).status, 0);
+      assert.equal(status(root).json.readyForPr, false, 'definitions alone are not a reviewed statement');
+      assert.equal(spec(root, HMAC).status, 0);
+      assert.equal(spec(root, HKDF, { items: OTHER }).status, 0);
+      assert.equal(status(root).json.readyForPr, true);
+      const file = path.join(root, '.formalising/auto-fv/specs.json');
+      const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+      rows.specs.push({ ...rows.specs[0], specFile: HKDF, items: [] });
+      fs.writeFileSync(file, JSON.stringify(rows));
+      const malformed = status(root);
+      assert.equal(malformed.status, 3);
+      assert.equal(malformed.json.code, 'malformed-specs');
+    });
+
+    it('a deleted definitions file leaves nothing behind and does not hold the PR', () => {
+      const root = lifecycleProject();
+      spec(root, DEFS, { items: null });
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      fs.rmSync(path.join(root, DEFS));
+      const head = commitAll(root, 'drop the definitions');
+      const view = status(root, '--commit', head).json;
+      assert.equal(view.readyForPr, true);
+      const defs = view.specFiles.find((file) => file.specFile === DEFS);
+      assert.deepEqual([defs.superseded, defs.stale, defs.missing], [true, false, true]);
+    });
+  });
+
+  describe('a renamed spec file', () => {
+    it('is superseded once the new file is reviewed, and never reads as pruned by the owner', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      git(root, 'mv', HMAC, HMAC_NEW);
+      const head = commitAll(root, 'rename');
+      // Not reviewed yet: the old row lost its file with its items uncovered, and the new file has a recall and no row.
+      const before = status(root, '--commit', head).json;
+      assert.equal(before.readyForPr, false);
+      assert.deepEqual(before.specFiles[0].dropped, [ITEM]);
+      assert.deepEqual(before.unrecorded, [HMAC_NEW]);
+
+      assert.equal(spec(root, HMAC_NEW, { extra: ['--commit', head] }).status, 0);
+      const view = status(root, '--commit', head).json;
+      assert.equal(view.readyForPr, true);
+      const old = view.specFiles.find((file) => file.specFile === HMAC);
+      assert.deepEqual([old.superseded, old.stale, old.missing, old.label], [true, false, true, 'superseded by another spec file']);
+      assert.equal('dropped' in old, false);
+      assert.equal('unrecorded' in view, false);
+
+      const open = cli('record-pr', '--project-root', root, '--kind', 'spec', '--url', 'https://example.invalid/pr/1', '--branch', 'specs', '--head', head);
+      assert.deepEqual(open.json.warnings, [], 'the renamed file is not reported as missing from the PR head');
+      const merged = cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', head);
+      assert.equal(merged.status, 0, merged.stdout);
+      assert.deepEqual(merged.json.pr.ownerChanges, [{ specFile: HMAC, change: 'superseded', label: 'superseded by another spec file' }]);
+      assert.deepEqual(merged.json.warnings, [`${HMAC}: superseded by another spec file`]);
+      assert.equal(JSON.stringify(merged.json).includes('pruned by owner'), false);
+      const after = status(root).json;
+      assert.equal(after.readyForPr, true);
+      assert.equal(after.specFiles.find((file) => file.specFile === HMAC).ownerChange, 'superseded by another spec file');
+    });
+
+    it('is covered by the items of another reviewed file, and only by a passing, unchanged one', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: [OTHER, ITEM].join(',') });
+      fs.rmSync(path.join(root, HMAC));
+      let head = commitAll(root, 'remove hmac');
+      assert.equal(status(root, '--commit', head).json.specFiles[0].superseded, true, 'an item of a reviewed file covers it');
+      assert.equal(status(root, '--commit', head).json.readyForPr, true);
+
+      // A covering file that is not a pass, or changed after its review, covers nothing.
+      assert.equal(spec(root, HKDF, { items: [OTHER, ITEM].join(','), verdict: 'changes', round: '2' }).status, 0);
+      const changes = status(root, '--commit', head).json;
+      assert.equal(changes.specFiles[0].superseded, undefined);
+      assert.equal(changes.readyForPr, false);
+      assert.equal(spec(root, HKDF, { items: [OTHER, ITEM].join(','), round: '3' }).status, 0);
+      fs.appendFileSync(path.join(root, HKDF), '-- edited after review\n');
+      head = commitAll(root, 'edit hkdf');
+      assert.equal(status(root, '--commit', head).json.specFiles[0].stale, true, 'an edited covering file does not cover');
+    });
+
+    it('is covered by an item another reviewed file notes as out of scope, and only while that file is passing and unchanged', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER, extra: ['--out-of-scope', ITEM] });
+      fs.rmSync(path.join(root, HMAC));
+      let head = commitAll(root, 'remove hmac');
+      let view = status(root, '--commit', head).json;
+      const lost = () => view.specFiles.find((file) => file.specFile === HMAC);
+      assert.deepEqual([lost().superseded, lost().stale, lost().dropped], [true, false, undefined]);
+      assert.equal(view.readyForPr, true);
+
+      // A covering file that is not a pass covers nothing: the item is dropped.
+      assert.equal(spec(root, HKDF, { items: OTHER, verdict: 'changes', round: '2', extra: ['--out-of-scope', ITEM] }).status, 0);
+      view = status(root, '--commit', head).json;
+      assert.deepEqual([lost().superseded, lost().stale, lost().dropped], [undefined, true, [ITEM]]);
+      assert.equal(view.readyForPr, false);
+
+      // Nor does one that changed after its review.
+      assert.equal(spec(root, HKDF, { items: OTHER, round: '3', extra: ['--out-of-scope', ITEM] }).status, 0);
+      fs.appendFileSync(path.join(root, HKDF), '-- edited after review\n');
+      head = commitAll(root, 'edit hkdf');
+      view = status(root, '--commit', head).json;
+      assert.deepEqual([lost().superseded, lost().stale, lost().dropped], [undefined, true, [ITEM]]);
+    });
+
+    it('judges a file that comes back on its own bytes, not by the disposition it had while it was gone', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      git(root, 'mv', HMAC, HMAC_NEW);
+      const head = commitAll(root, 'rename');
+      assert.equal(spec(root, HMAC_NEW, { extra: ['--commit', head] }).status, 0);
+      const merged = cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', head);
+      assert.deepEqual(merged.json.pr.ownerChanges.map((entry) => [entry.specFile, entry.change]), [[HMAC, 'superseded']]);
+      assert.equal(status(root).json.readyForPr, true);
+
+      // The old file is restored with a statement nobody reviewed.
+      fs.writeFileSync(path.join(root, HMAC), 'recall hmac_spec\nrecall hmac_extra\n');
+      const back = commitAll(root, 'restore the old file');
+      for (const args of [['--commit', back], []]) {
+        const view = status(root, ...args).json;
+        const old = view.specFiles.find((file) => file.specFile === HMAC);
+        assert.equal(view.readyForPr, false, args.join(' ') || 'on disk');
+        assert.deepEqual([old.stale, old.missing, old.superseded, old.ownerChange], [true, false, undefined, null], args.join(' ') || 'on disk');
+        assert.doesNotMatch(old.label, /superseded|pruned/);
+      }
+      // A fresh review of the restored file clears it.
+      assert.equal(spec(root, HMAC, { round: '2' }).status, 0);
+      assert.equal(status(root).json.readyForPr, true);
+      assert.equal(status(root).json.specFiles.find((file) => file.specFile === HMAC).ownerChange, null);
+    });
+
+    it('with items nothing else covers is dropped: the PR is not ready and the items are listed', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      fs.rmSync(path.join(root, HKDF));
+      const head = commitAll(root, 'delete hkdf');
+      const view = status(root, '--commit', head).json;
+      assert.equal(view.readyForPr, false);
+      const lost = view.specFiles.find((file) => file.specFile === HKDF);
+      assert.deepEqual([lost.stale, lost.missing, lost.dropped], [true, true, [OTHER]]);
+      const open = cli('record-pr', '--project-root', root, '--kind', 'spec', '--branch', 'specs', '--head', head);
+      assert.ok(open.json.warnings.includes(`${HKDF} is not in the PR head`));
+      // The owner pruning a file with uncovered items at the merge is still recorded as pruned.
+      const merged = cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', head);
+      assert.deepEqual(merged.json.pr.ownerChanges.map((entry) => [entry.specFile, entry.change]), [[HMAC, undefined].slice(0, 0), [HKDF, 'pruned']].filter((row) => row.length));
+    });
+
+    it('is not covered by a file the owner edited, whatever its row says: only the reviewed bytes cover', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: [OTHER, ITEM].join(',') });
+      // The owner edits the covering file at the spec merge (it no longer matches its reviewed bytes) and nobody touches it after.
+      fs.appendFileSync(path.join(root, HKDF), '-- owner edit that removes the statement of the item\n');
+      const merge = commitAll(root, 'owner review');
+      assert.equal(cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', merge).json.pr.ownerChanges[0].change, 'owner-changed');
+      fs.rmSync(path.join(root, HMAC));
+      const head = commitAll(root, 'remove hmac');
+      for (const args of [['--commit', head], []]) {
+        const view = status(root, ...args).json;
+        const lost = view.specFiles.find((file) => file.specFile === HMAC);
+        assert.deepEqual([lost.superseded, lost.stale, lost.missing, lost.dropped], [undefined, true, true, [ITEM]], args.join(' ') || 'on disk');
+        assert.equal(view.readyForPr, false, args.join(' ') || 'on disk');
+        // The owner's untouched edit is still not a change since the review of the file itself.
+        assert.equal(view.specFiles.find((file) => file.specFile === HKDF).stale, false, args.join(' ') || 'on disk');
+      }
+      const open = cli('record-pr', '--project-root', root, '--kind', 'spec', '--branch', 'specs', '--head', head);
+      assert.ok(open.json.warnings.includes(`${HMAC} is not in the PR head`), open.stdout);
+    });
+
+    it('is held to what covers it now: a covering file that later drops the item gives it back, and a pruned file stays pruned', () => {
+      const root = lifecycleProject();
+      const EXTRA = 'formal/specs/Specs/Extra.lean';
+      fs.writeFileSync(path.join(root, EXTRA), 'recall extra_spec\n');
+      commitAll(root, 'an extra spec file');
+      spec(root, HMAC);
+      spec(root, HKDF, { items: [OTHER, ITEM].join(',') });
+      assert.equal(spec(root, EXTRA, { items: 'libcrux_extra::f' }).status, 0);
+      fs.rmSync(path.join(root, HMAC));
+      fs.rmSync(path.join(root, EXTRA));
+      const head = commitAll(root, 'remove hmac and extra');
+      const merged = cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', head);
+      assert.deepEqual(merged.json.pr.ownerChanges.map((entry) => [entry.specFile, entry.change]).sort(), [[EXTRA, 'pruned'], [HMAC, 'superseded']].sort());
+      const view = () => status(root).json;
+      const file = (name) => view().specFiles.find((entry) => entry.specFile === name);
+      assert.equal(view().readyForPr, true);
+      assert.deepEqual([file(HMAC).superseded, file(HMAC).ownerChange], [true, 'superseded by another spec file']);
+
+      // The covering file is reviewed again and passes, stating only the other item: the first item is dropped, whatever the merge recorded.
+      assert.equal(spec(root, HKDF, { items: OTHER, round: '2' }).status, 0);
+      const after = view();
+      assert.deepEqual([file(HMAC).superseded, file(HMAC).stale, file(HMAC).dropped, file(HMAC).ownerChange], [undefined, true, [ITEM], null]);
+      assert.doesNotMatch(file(HMAC).label, /superseded|pruned/);
+      assert.equal(after.readyForPr, false);
+      assert.equal(status(root, '--commit', head).json.readyForPr, false);
+      const open = cli('record-pr', '--project-root', root, '--kind', 'spec', '--branch', 'again', '--head', head);
+      assert.ok(open.json.warnings.includes(`${HMAC} is not in the PR head`), open.stdout);
+      // The explicit pruning is a decision of its own and is not recomputed.
+      assert.deepEqual([file(EXTRA).ownerChange, file(EXTRA).dropped, file(EXTRA).superseded], ['pruned by owner', undefined, undefined]);
+
+      // A second landing does not turn the superseded file into a pruned one: it is still reported dropped, and the PR is not ready.
+      const second = cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', head);
+      assert.equal(second.status, 0, second.stdout);
+      assert.deepEqual(second.json.pr.ownerChanges.map((entry) => [entry.specFile, entry.change]).sort(), [[EXTRA, 'pruned'], [HMAC, 'superseded']].sort());
+      assert.deepEqual([file(HMAC).superseded, file(HMAC).stale, file(HMAC).dropped, file(HMAC).ownerChange], [undefined, true, [ITEM], null]);
+      assert.equal(view().readyForPr, false);
+      assert.equal(status(root, '--commit', head).json.readyForPr, false);
+
+      // The covering file states the item again: the old file is superseded once more.
+      assert.equal(spec(root, HKDF, { items: [OTHER, ITEM].join(','), round: '3' }).status, 0);
+      assert.deepEqual([file(HMAC).superseded, file(HMAC).stale, file(HMAC).ownerChange], [true, false, 'superseded by another spec file']);
+      assert.equal(view().readyForPr, true);
+
+      // The successor lists the pruned file's item as out of scope and the merge is recorded: the owner's pruning stays pruned,
+      // so taking the item out of the successor's out-of-scope list later does not hold the PR back.
+      assert.equal(spec(root, HKDF, { items: [OTHER, ITEM].join(','), round: '4', extra: ['--out-of-scope', 'libcrux_extra::f'] }).status, 0);
+      const third = cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', head);
+      assert.equal(third.status, 0, third.stdout);
+      assert.deepEqual(third.json.pr.ownerChanges.map((entry) => [entry.specFile, entry.change]).sort(), [[EXTRA, 'pruned'], [HMAC, 'superseded']].sort());
+      assert.deepEqual([file(EXTRA).ownerChange, file(EXTRA).dropped, file(EXTRA).superseded], ['pruned by owner', undefined, undefined]);
+      assert.equal(spec(root, HKDF, { items: [OTHER, ITEM].join(','), round: '5' }).status, 0);
+      assert.deepEqual([file(EXTRA).ownerChange, file(EXTRA).dropped, file(EXTRA).superseded], ['pruned by owner', undefined, undefined]);
+      assert.equal(view().readyForPr, true);
+      const fourth = cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', head);
+      assert.deepEqual(fourth.json.pr.ownerChanges.map((entry) => [entry.specFile, entry.change]).sort(), [[EXTRA, 'pruned'], [HMAC, 'superseded']].sort());
+      assert.equal(view().readyForPr, true);
+    });
+  });
+
+  describe('a recall statement in a tracked Lean file with no review row', () => {
+    it('keeps the PR from being ready, at the judged commit and on disk', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      assert.equal(status(root).json.readyForPr, false, 'HKDF holds a recall and has no row');
+      assert.deepEqual(status(root).json.unrecorded, [HKDF]);
+      spec(root, HKDF, { items: OTHER });
+      assert.equal(status(root).json.readyForPr, true);
+      assert.equal('unrecorded' in status(root).json, false);
+
+      fs.writeFileSync(path.join(root, 'formal/specs/Specs/Extra.lean'), '-- recall in a comment\ntheorem t : True := trivial\n');
+      assert.equal(commitAll(root, 'a file with no recall').length, 40);
+      assert.equal(status(root, '--commit', 'HEAD').json.readyForPr, true, 'a comment is not a statement');
+
+      fs.writeFileSync(path.join(root, 'formal/specs/Specs/Extra.lean'), 'recall extra_spec\n');
+      const head = commitAll(root, 'an unreviewed statement');
+      const view = status(root, '--commit', head).json;
+      assert.equal(view.readyForPr, false);
+      assert.deepEqual(view.unrecorded, ['formal/specs/Specs/Extra.lean']);
+      const open = cli('record-pr', '--project-root', root, '--kind', 'spec', '--branch', 'specs', '--head', head);
+      assert.ok(open.json.warnings.includes('formal/specs/Specs/Extra.lean holds a recall statement but no review is recorded for it'), open.stdout);
+      // An earlier commit, before the file, is still ready.
+      assert.equal(status(root, '--commit', 'HEAD~1').json.readyForPr, true);
+    });
+
+    it('finds a statement written over several lines, as the build check reads it, and ignores one inside a comment', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      const multiline = 'formal/specs/Specs/Multi.lean';
+      fs.writeFileSync(path.join(root, multiline), '/- recall\n  commented : True -/\ntheorem t : True := trivial\n');
+      assert.equal(status(root, '--commit', commitAll(root, 'a comment')).json.readyForPr, true);
+      fs.writeFileSync(path.join(root, multiline), 'recall\n  multi_spec : True\n');
+      const head = commitAll(root, 'a statement over two lines');
+      for (const args of [['--commit', head], []]) {
+        const view = status(root, ...args).json;
+        assert.equal(view.readyForPr, false, args.join(' ') || 'on disk');
+        assert.deepEqual(view.unrecorded, [multiline], args.join(' ') || 'on disk');
+      }
+    });
+
+    it('refuses a tracked Lean symbolic link alike at the commit and on disk, whatever it points to', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      assert.equal(status(root, '--commit', commitAll(root, 'unchanged')).json.readyForPr, true);
+      const specs = path.join(root, 'formal/specs/Specs');
+      fs.writeFileSync(path.join(specs, 'F.source'), 'recall\n  multi_spec : True\n');
+      const link = 'formal/specs/Specs/F.lean';
+      fs.symlinkSync('F.source', path.join(root, link));
+      const head = commitAll(root, 'a statement behind a link');
+      for (const args of [['--commit', head], []]) {
+        const view = status(root, ...args).json;
+        assert.equal(view.readyForPr, false, args.join(' ') || 'on disk');
+        assert.equal(view.unlisted, `${link} is a tracked symbolic link to a Lean file, and no statement is read through a link: replace it with the file itself`, args.join(' ') || 'on disk');
+        assert.equal('unrecorded' in view, false);
+      }
+      // A link that goes nowhere or outside the project is refused the same way, and so is every other link named alike.
+      fs.symlinkSync('/etc/hosts', path.join(specs, 'Outside.lean'));
+      fs.symlinkSync('Missing.source', path.join(specs, 'Dangling.lean'));
+      const more = commitAll(root, 'more links');
+      for (const args of [['--commit', more], []]) {
+        const view = status(root, ...args).json;
+        assert.equal(view.readyForPr, false, args.join(' ') || 'on disk');
+        assert.match(view.unlisted, /Dangling\.lean, .*F\.lean, .*Outside\.lean are tracked symbolic links to a Lean file/, args.join(' ') || 'on disk');
+      }
+      const open = cli('record-pr', '--project-root', root, '--kind', 'spec', '--branch', 'specs', '--head', more);
+      assert.ok(open.json.warnings.some((warning) => /are tracked symbolic links to a Lean file/.test(warning)), open.stdout);
+      // The link replaced by its file, reviewed, is ready again.
+      fs.rmSync(path.join(root, link));
+      fs.renameSync(path.join(specs, 'F.source'), path.join(root, link));
+      for (const name of ['Outside.lean', 'Dangling.lean']) fs.rmSync(path.join(specs, name));
+      const fixed = commitAll(root, 'the file itself');
+      assert.equal(status(root, '--commit', fixed).json.unrecorded?.[0], link);
+      assert.equal(spec(root, link, { items: 'libcrux_f::f' }).status, 0);
+      for (const args of [['--commit', fixed], []]) assert.equal(status(root, ...args).json.readyForPr, true, args.join(' ') || 'on disk');
+    });
+
+    it('does not read a recorded spec file through a folder that is a link, at the commit or on disk', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      fs.renameSync(path.join(root, 'formal/specs/Specs'), path.join(root, 'formal/specs/SpecsReal'));
+      fs.symlinkSync('SpecsReal', path.join(root, 'formal/specs/Specs'));
+      const head = commitAll(root, 'the spec folder becomes a link');
+      for (const args of [['--commit', head], []]) {
+        const view = status(root, ...args).json;
+        for (const name of [HMAC, HKDF]) {
+          const row = view.specFiles.find((file) => file.specFile === name);
+          assert.deepEqual([row.stale, row.missing], [true, false], `${name}: ${args.join(' ') || 'on disk'}`);
+        }
+        assert.equal(view.readyForPr, false, args.join(' ') || 'on disk');
+      }
+    });
+
+    it('does not read a recorded spec file below a link that goes nowhere, at the commit or on disk', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      fs.rmSync(path.join(root, 'formal/specs/Specs'), { recursive: true });
+      fs.symlinkSync('NoSuchFolder', path.join(root, 'formal/specs/Specs'));
+      const head = commitAll(root, 'the spec folder becomes a link to nothing');
+      for (const args of [['--commit', head], []]) {
+        const view = status(root, ...args).json;
+        for (const name of [HMAC, HKDF]) {
+          const row = view.specFiles.find((file) => file.specFile === name);
+          assert.deepEqual([row.stale, row.missing, row.superseded], [true, false, undefined], `${name}: ${args.join(' ') || 'on disk'}`);
+        }
+        assert.equal(view.readyForPr, false, args.join(' ') || 'on disk');
+      }
+    });
+
+    it('does not read a recorded spec file through a link, at the commit or on disk', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      const original = fs.readFileSync(path.join(root, HMAC));
+      const target = path.join(root, 'formal/specs/Specs/Hmac.source');
+      fs.writeFileSync(target, original);
+      fs.rmSync(path.join(root, HMAC));
+      fs.symlinkSync('Hmac.source', path.join(root, HMAC));
+      const head = commitAll(root, 'the reviewed file becomes a link to the same bytes');
+      for (const args of [['--commit', head], []]) {
+        const view = status(root, ...args).json;
+        const old = view.specFiles.find((file) => file.specFile === HMAC);
+        assert.equal(old.stale, true, args.join(' ') || 'on disk');
+        assert.equal(old.missing, false, args.join(' ') || 'on disk');
+        assert.equal(view.readyForPr, false, args.join(' ') || 'on disk');
+      }
+    });
+
+    it('is looked for from the project root when it is a folder of the repository', () => {
+      const repository = temporaryDirectory('fvs-auto-lifecycle-repo-');
+      const root = path.join(repository, 'verify');
+      fs.mkdirSync(path.join(root, 'Specs'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'Specs/Hmac.lean'), 'recall hmac_spec\n');
+      fs.mkdirSync(path.join(repository, 'other'));
+      fs.writeFileSync(path.join(repository, 'other/Outside.lean'), 'recall outside\n');
+      fs.writeFileSync(path.join(root, 'review.md'), 'pass\n');
+      git(repository, 'init', '-q');
+      git(repository, 'add', '-A');
+      git(repository, 'commit', '-qm', 'specs');
+      assert.equal(spec(root, 'Specs/Hmac.lean').status, 0);
+      assert.equal(status(root).json.readyForPr, true, 'a file outside the project root is not this project');
+      assert.equal(status(root, '--commit', 'HEAD').json.readyForPr, true);
+    });
+  });
+
+  it('tells an unreadable repository from a file that is not in the commit', () => {
+    const root = lifecycleProject();
+    spec(root, HMAC);
+    const head = git(root, 'rev-parse', 'HEAD');
+    const tree = git(root, 'rev-parse', 'HEAD^{tree}');
+    // Losing the commit's tree makes git fail; that must never read as "the spec files were removed".
+    fs.rmSync(path.join(root, '.git', 'objects', tree.slice(0, 2), tree.slice(2)));
+    const broken = status(root, '--commit', head);
+    assert.equal(broken.status, 1);
+    assert.equal(broken.json.code, 'git-unreadable');
+    assert.match(broken.json.message, /git could not read formal\/specs\/Specs\/Hmac\.lean at /);
+  });
+
+  describe('spec files the owner changed at a merge and nobody touched since', () => {
+    it('are not reported as changed after review by the next targeted PR, and are again once edited', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      fs.appendFileSync(path.join(root, HMAC), '-- owner edit\n');
+      const merge = commitAll(root, 'owner review');
+      assert.equal(cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', merge).json.pr.ownerChanges[0].change, 'owner-changed');
+
+      // A refactor PR that touches only Hkdf.
+      spec(root, HKDF, { items: OTHER, round: '2' });
+      fs.appendFileSync(path.join(root, HKDF), '-- refactor\n');
+      spec(root, HKDF, { items: OTHER, round: '3' });
+      const head = commitAll(root, 'refactor hkdf');
+      const open = cli('record-pr', '--project-root', root, '--kind', 'spec', '--branch', 'refactor', '--head', head);
+      assert.deepEqual(open.json.warnings, [], open.stdout);
+      assert.equal(status(root, '--commit', head).json.readyForPr, true);
+
+      fs.appendFileSync(path.join(root, HMAC), '-- touched again\n');
+      const later = commitAll(root, 'touch hmac');
+      const again = cli('record-pr', '--project-root', root, '--kind', 'spec', '--branch', 'refactor', '--head', later);
+      assert.ok(again.json.warnings.includes(`${HMAC} in the PR head differs from the reviewed bytes`), again.stdout);
+    });
+  });
+
+  describe('a spec file the owner edited at one landing and removed at the next', () => {
+    for (const [label, hkdfItems, expected] of [['uncovered items are pruned', OTHER, 'pruned'], ['covered items are superseded', [OTHER, ITEM].join(','), 'superseded']]) {
+      it(`is classified from current coverage at the second landing: ${label}`, () => {
+        const root = lifecycleProject();
+        spec(root, HMAC);
+        spec(root, HKDF, { items: hkdfItems });
+        fs.appendFileSync(path.join(root, HMAC), '-- owner edit\n');
+        const first = commitAll(root, 'owner edit');
+        assert.deepEqual(cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', first).json.pr.ownerChanges.map((entry) => entry.change), ['owner-changed']);
+        fs.rmSync(path.join(root, HMAC));
+        const second = commitAll(root, 'owner removes the file');
+        const landed = cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', second);
+        assert.deepEqual(landed.json.pr.ownerChanges.map((entry) => [entry.specFile, entry.change]), [[HMAC, expected]], landed.stdout);
+      });
+    }
+  });
+
+  describe('record-pr without a URL', () => {
+    const open = (root, ...extra) => cli('record-pr', '--project-root', root, '--kind', 'spec', '--branch', 'specs', '--head', 'HEAD', ...extra);
+
+    it('records a branch and head, keeps the record valid, and says no URL is recorded without printing null', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      const result = open(root);
+      assert.equal(result.status, 0, result.stdout);
+      assert.equal('url' in result.json.pr, false);
+      assert.match(result.json.message, /^draft spec PR recorded: branch specs \(no URL is recorded yet/);
+      assert.doesNotMatch(result.stdout, /null|undefined/);
+      assert.equal(status(root).status, 0, 'the record still validates');
+      assert.equal(prs(root).length, 1);
+    });
+
+    it('takes the URL later on the same branch and head without a second row, and a different head is a new row', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      spec(root, HKDF, { items: OTHER });
+      open(root);
+      const attached = open(root, '--url', 'https://example.invalid/pr/7');
+      assert.equal(attached.status, 0, attached.stdout);
+      assert.equal(attached.json.pr.url, 'https://example.invalid/pr/7');
+      assert.match(attached.json.message, /URL recorded for branch specs: https:\/\/example\.invalid\/pr\/7/);
+      assert.equal(prs(root).length, 1, 'the open record is completed, not repeated');
+      assert.equal(prs(root)[0].url, 'https://example.invalid/pr/7');
+      fs.appendFileSync(path.join(root, HMAC), '-- more\n');
+      git(root, 'commit', '-qam', 'more');
+      open(root);
+      assert.equal(prs(root).length, 2);
+      assert.equal('url' in prs(root)[1], false);
+    });
+
+    it('moves straight to the merge with or without a URL on the open record', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      open(root);
+      const merged = cli('record-pr', '--project-root', root, '--kind', 'spec', '--merged', '--merge-commit', 'HEAD');
+      assert.equal(merged.status, 0, merged.stdout);
+      assert.equal('url' in merged.json.pr, false);
+      assert.equal(JSON.stringify(merged.json.pr).includes('null'), false);
+      const withUrl = lifecycleProject();
+      spec(withUrl, HMAC);
+      open(withUrl, '--url', 'https://example.invalid/pr/2');
+      assert.equal(cli('record-pr', '--project-root', withUrl, '--kind', 'spec', '--merged', '--merge-commit', 'HEAD').json.pr.url, 'https://example.invalid/pr/2');
+    });
+
+    it('refuses a branch or head that is missing, and a URL that is not text, in a hand-edited record', () => {
+      const root = lifecycleProject();
+      spec(root, HMAC);
+      assert.equal(cli('record-pr', '--project-root', root, '--kind', 'spec', '--head', 'HEAD').json.code, 'usage');
+      assert.equal(cli('record-pr', '--project-root', root, '--kind', 'spec', '--branch', 'b').json.code, 'usage');
+      open(root);
+      const file = path.join(root, '.formalising/auto-fv/specs.json');
+      const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+      rows.prs[0].url = 7;
+      fs.writeFileSync(file, JSON.stringify(rows));
+      assert.equal(status(root).json.code, 'malformed-specs');
+      rows.prs[0].url = null;
+      fs.writeFileSync(file, JSON.stringify(rows));
+      assert.equal(status(root).status, 0, 'a null URL is the same as none');
+    });
+  });
+});
+
+describe('read-state names a PR with no URL by its branch', () => {
+  it('says the branch for the draft spec PR and the draft proof PR, never null or undefined', () => {
+    const root = project();
+    init(root);
+    assert.equal(record(root, prepared(root).out, 0).code, 'recorded');
+    const pr = (...args) => cli('record-pr', '--project-root', root, ...args);
+    const head = git(root, 'rev-parse', 'HEAD');
+    assert.equal(pr('--kind', 'spec', '--branch', 'specs/ntt', '--head', head).status, 0);
+    const specs = cli('read-state', '--project-root', root);
+    assert.match(specs.json.nextAction, /The draft spec PR branch specs\/ntt is recorded: the owner reviews and merges it/);
+    assert.doesNotMatch(JSON.stringify(specs.json.nextAction), /null|undefined/);
+
+    assert.equal(pr('--kind', 'spec', '--merged', '--merge-commit', head).status, 0);
+    assert.equal(pr('--kind', 'proof', '--branch', 'proofs/ntt', '--head', head).status, 0);
+    const proofs = cli('read-state', '--project-root', root);
+    assert.match(proofs.json.nextAction, new RegExp('The draft proof PR branch proofs/ntt is recorded at ' + head));
+    assert.doesNotMatch(JSON.stringify(proofs.json), /"url": (null|"undefined")|undefined|PR null/);
+    // Once the URL is known it is the name again.
+    assert.equal(pr('--kind', 'proof', '--branch', 'proofs/ntt', '--head', head, '--url', 'https://example.invalid/pr/9').status, 0);
+    assert.match(cli('read-state', '--project-root', root).json.nextAction, /The draft proof PR https:\/\/example\.invalid\/pr\/9 is recorded at /);
+  });
+});
+
+describe('list-items --scope crate::', () => {
+  const translation = (crate = 'keystore2') => {
+    const file = path.join(temporaryDirectory('fvs-auto-items-'), 'translation.json');
+    const entry = (rust_name, source) => ({ rust_name, lean_name: rust_name.replace(/::/g, '.'), is_local: true, source: { file: source, begin_line: 1, end_line: 2 } });
+    fs.writeFileSync(file, JSON.stringify({ ...(crate === null ? {} : { crate }), functions: [
+      entry('keystore2::permission::check', 'src/permission.rs'),
+      entry('keystore2::utils::trim', 'src/utils.rs'),
+      entry('other::permission::check', 'crate/other.rs'),
+    ] }));
+    return file;
+  };
+  const items = (file, scope) => cli('list-items', '--translation', file, '--scope', scope);
+
+  it('reads a leading crate:: as the crate translation.json names, and leaves other forms alone', () => {
+    const file = translation();
+    const names = (scope) => items(file, scope).json.items.map((entry) => entry.rustName);
+    const normalized = items(file, 'crate::permission');
+    assert.deepEqual(normalized.json.items.map((entry) => entry.rustName), ['keystore2::permission::check']);
+    assert.deepEqual(normalized.json.scope, ['crate::permission']);
+    assert.deepEqual(normalized.json.resolvedScope, ['keystore2::permission']);
+    assert.deepEqual(names('keystore2::permission'), ['keystore2::permission::check'], 'the crate name still works');
+    assert.deepEqual(names('src/utils.rs'), ['keystore2::utils::trim'], 'a file path still works');
+    assert.deepEqual(names('crate::'), ['keystore2::permission::check', 'keystore2::utils::trim'], 'crate:: alone is the whole crate');
+    assert.equal('resolvedScope' in items(file, 'keystore2::permission').json, false);
+  });
+
+  it('does not match another crate, and a bare crate stays a folder name', () => {
+    const file = translation();
+    assert.deepEqual(items(file, 'crate::other').json.items, [], 'crate::other is keystore2::other, not the crate other');
+    assert.deepEqual(items(file, 'crate').json.items.map((entry) => entry.rustName), ['other::permission::check'], 'bare crate matches the crate/ folder');
+    assert.deepEqual(items(file, 'crate/').json.items.map((entry) => entry.rustName), ['other::permission::check']);
+  });
+
+  it('says clearly when translation.json names no crate, and writes nothing', () => {
+    const refused = items(translation(null), 'crate::permission');
+    assert.equal(refused.status, 1);
+    assert.equal(refused.json.code, 'invalid-input');
+    assert.match(refused.json.message, /starts with crate::, but .* names no crate: write the crate name instead/);
+    assert.equal(items(translation(null), 'keystore2::permission').status, 0);
   });
 });

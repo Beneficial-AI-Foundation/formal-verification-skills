@@ -81,7 +81,8 @@ function usage() {
     'the recorded start; verify-tree compares every file under OUT/tree, except cargo\'s',
     'target/ directory, with the tree prepare recorded; status reads the manifest.',
     'The manifest records the Cargo.lock of the copy (origin read, or absent), apart from the',
-    'source state: an uncommitted or ignored root Cargo.lock is not a dirty input, and',
+    'source state: an untracked or ignored root Cargo.lock is not a dirty input (a tracked one that',
+    'was edited, staged or deleted is), and',
     'verify-restore also checks that the project\'s own lock is the one recorded at the start. A project',
     'without one is refused by attempt, because cargo would write one into the copy; prepare',
     '--lock update --release DIR brings the lock of the copy in line with the patched',
@@ -410,10 +411,12 @@ function sourceIdentity(projectRoot, inputs) {
   ];
   const failed = listed.find((result) => result.status !== 0);
   if (failed) throw new Error(`cannot read the git status of ${projectRoot}: ${failed.stderr.trim()}`);
-  // The root Cargo.lock is not source: many projects ignore or never commit it. The manifest
-  // records it with its own origin and hash instead, and restore checks it on its own. Every
-  // other uncommitted input stays dirty.
-  const dirty = listed.flatMap((result) => result.stdout.split('\0')).filter((file) => file !== '' && file !== LOCK_FILE);
+  // An untracked or ignored root Cargo.lock is not source: many projects never commit it. The
+  // manifest records it with its own origin and hash instead, and restore checks it on its own.
+  // A tracked lock is source like any other file: an edit, a staged change or a deletion makes it
+  // dirty, and so does every other uncommitted input.
+  const [changed, untracked] = listed.map((result) => result.stdout.split('\0'));
+  const dirty = [...changed, ...untracked.filter((file) => file !== LOCK_FILE)].filter((file) => file !== '');
   return { commit: head.stdout.trim(), dirty: [...new Set(dirty)].sort() };
 }
 

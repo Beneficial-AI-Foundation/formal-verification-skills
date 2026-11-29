@@ -74,9 +74,9 @@ function withStubEnvironment(bin, fn) {
 
 // Runs the exported profile in-process under the stub environment, so
 // verdicts do not depend on what the test machine has installed.
-async function profileOf(projectRoot, { bin, platform = PLATFORM, script = SCRIPT, readOnly } = {}) {
+async function profileOf(projectRoot, { bin, platform = PLATFORM, script = SCRIPT, readOnly, host } = {}) {
   const { profile } = await import(pathToFileURL(script).href);
-  return withStubEnvironment(bin, () => profile({ projectRoot, platform, ...(readOnly ? { readOnly } : {}) }));
+  return withStubEnvironment(bin, () => profile({ projectRoot, platform, ...(readOnly ? { readOnly } : {}), ...(host ? { host } : {}) }));
 }
 
 // A copy of the scripts whose pinned probe-aeneas digest is the stub's, so the
@@ -931,5 +931,147 @@ describe('fvs-auto profile: Aeneas and Charon installed at the top of the workin
     const nested = layout();
     gitInit(path.join(nested.repo, '.aeneas'));
     assert.equal(item(await profileOf(nested.formal), 'aeneas').verdict, 'missing', 'a nested repository');
+  });
+});
+
+describe('fvs-auto profile on native Linux arm64 and other Linux architectures', () => {
+  const ARM = { platform: 'linux', arch: 'arm64' };
+  const TOOLCHAIN = 'leanprover--lean4---v4.31.0';
+
+  // Stub tools that record how they were run: rustc its automatic-install setting and folder, and the lake shim
+  // on PATH that it ran at all (the shim would install a toolchain, so it must never run).
+  function recordingTools({ lake = true } = {}) {
+    const directory = temporaryDirectory();
+    const bin = path.join(directory, 'bin');
+    fs.mkdirSync(bin);
+    for (const name of fs.readdirSync(BIN).filter((entry) => !['rustc', 'lake'].includes(entry))) fs.symlinkSync(path.join(BIN, name), path.join(bin, name));
+    // lake: false leaves no lake on PATH at all.
+    const log = path.join(directory, 'calls.txt');
+    fs.writeFileSync(path.join(bin, 'rustc'), `#!/bin/sh\necho "rustc auto-install=$RUSTUP_AUTO_INSTALL cwd=$(pwd -P)" >> '${log}'\nprintf "rustc 1.98.1 (stub)\\nhost: aarch64-unknown-linux-gnu\\n"\n`, { mode: 0o755 });
+    if (lake) fs.writeFileSync(path.join(bin, 'lake'), `#!/bin/sh\necho "lake shim" >> '${log}'\necho "lake shim would install the toolchain" >&2\nexit 1\n`, { mode: 0o755 });
+    return { bin, log, calls: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []) };
+  }
+
+  // An elan home holding the pinned toolchain's own lake, or nothing.
+  function elanHome(installed = true) {
+    const home = temporaryDirectory();
+    if (installed) {
+      const bin = path.join(home, 'toolchains', TOOLCHAIN, 'bin');
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(bin, 'lake'), '#!/bin/sh\necho "Lake version 5.0.0-src (Lean version 4.31.0)"\n', { mode: 0o755 });
+    }
+    return home;
+  }
+
+  async function onArm(project, { elan = elanHome(), tools = recordingTools(), host = ARM, readOnly } = {}) {
+    const saved = process.env.ELAN_HOME;
+    process.env.ELAN_HOME = elan;
+    try {
+      return await profileOf(project, { bin: tools.bin, host, readOnly });
+    } finally {
+      if (saved === undefined) delete process.env.ELAN_HOME;
+      else process.env.ELAN_HOME = saved;
+    }
+  }
+
+  it('reports the real rustc, lake and Charon versions, without confinement and without a download', async () => {
+    const tools = recordingTools();
+    const confinedCalls = [];
+    const result = await onArm(path.join(FIXTURES, 'pilot'), { tools, readOnly: (...args) => { confinedCalls.push(args[0]); return { ok: false, stdout: '', output: '', confinementError: 'must not be used' }; } });
+    const [rust, lean, aeneas] = ['rust', 'lean', 'aeneas'].map((id) => item(result, id));
+    assert.match(rust.reason, /^rustc 1\.98\.1 \(stub\) for aarch64-unknown-linux-gnu/);
+    assert.equal(rust.evidence.confined, false);
+    assert.match(rust.reason, /checked without confinement from the temporary folder, so this is the default toolchain/);
+    assert.equal(lean.evidence.lakeVersion, 'Lake version 5.0.0-src (Lean version 4.31.0)');
+    assert.equal(lean.evidence.lakeCheck, 'ok');
+    assert.equal(lean.evidence.confined, false);
+    assert.ok(lean.evidence.lakeBinary.endsWith(path.join('toolchains', TOOLCHAIN, 'bin', 'lake')), lean.evidence.lakeBinary);
+    assert.equal(aeneas.evidence.charon.version, '0.1.274');
+    assert.equal(aeneas.evidence.charon.confined, false);
+    assert.deepEqual(tools.calls().filter((line) => line.startsWith('lake shim')), [], 'the lake shim on PATH is never run');
+    assert.deepEqual(confinedCalls, [], 'no version check goes through the confined runner');
+    for (const entry of result.items) assert.doesNotMatch(`${entry.reason} ${entry.nextStep}`, /WSL/, entry.id);
+  });
+
+  it('runs rustc with automatic toolchain installation off, from the temporary folder, so a pin is not fetched', async () => {
+    const tools = recordingTools();
+    const project = copyFixture('pilot', { files: { 'rust-toolchain.toml': '[toolchain]\nchannel = "1.50.0"\n' } });
+    const rust = item(await onArm(project, { tools }), 'rust');
+    assert.deepEqual(tools.calls(), [`rustc auto-install=0 cwd=${fs.realpathSync(os.tmpdir())}`]);
+    assert.match(rust.reason, /the toolchain pinned by rust-toolchain\.toml was not run/);
+    assert.equal(rust.evidence.toolchainFile, 'rust-toolchain.toml');
+  });
+
+  it('keeps a toolchain that is not installed explicit, as not checked rather than failed, and never installs it', async () => {
+    const tools = recordingTools();
+    const elan = elanHome(false);
+    const lean = item(await onArm(path.join(FIXTURES, 'pilot'), { tools, elan }), 'lean');
+    assert.equal(lean.verdict, 'available-but-unverified');
+    assert.equal(lean.evidence.lakeCheck, 'not-performed');
+    assert.equal(lean.evidence.lakeVersion, null);
+    assert.match(lean.reason, /its version was not checked: the toolchain leanprover\/lean4:v4\.31\.0 is not installed .*FVS never installs it/);
+    assert.doesNotMatch(lean.reason, /lake --version failed/);
+    assert.deepEqual(tools.calls().filter((line) => line.startsWith('lake')), []);
+    assert.deepEqual(fs.readdirSync(elan), [], 'nothing was installed');
+  });
+
+  it('does not resolve a channel name or a path without running elan, and says so', async () => {
+    for (const toolchain of ['stable', 'nightly', '/opt/lean']) {
+      const project = copyFixture('pilot', { files: { 'lean-toolchain': `${toolchain}\n` } });
+      const lean = item(await onArm(project), 'lean');
+      assert.equal(lean.evidence.lakeCheck, 'not-performed', toolchain);
+      assert.match(lean.reason, /names a channel or a path, which FVS does not resolve without running elan/, toolchain);
+    }
+  });
+
+  it('records a failure of the installed toolchain\'s lake as a failure, not as not checked', async () => {
+    const elan = elanHome();
+    fs.writeFileSync(path.join(elan, 'toolchains', TOOLCHAIN, 'bin', 'lake'), '#!/bin/sh\necho "lake: broken install" >&2\nexit 3\n', { mode: 0o755 });
+    const lean = item(await onArm(path.join(FIXTURES, 'pilot'), { elan }), 'lean');
+    assert.equal(lean.evidence.lakeCheck, 'failed');
+    assert.match(lean.reason, /lake --version failed in the project: lake: broken install/);
+  });
+
+  it('finds the pinned toolchain\'s lake under ELAN_HOME when PATH has no lake at all', async () => {
+    const tools = recordingTools({ lake: false });
+    assert.equal(fs.existsSync(path.join(tools.bin, 'lake')), false);
+    const result = await onArm(path.join(FIXTURES, 'pilot'), { tools });
+    const lean = item(result, 'lean');
+    assert.equal(lean.verdict, 'available-but-unverified');
+    assert.equal(lean.evidence.lake, null);
+    assert.ok(lean.evidence.lakeBinary.endsWith(path.join('toolchains', TOOLCHAIN, 'bin', 'lake')));
+    assert.equal(lean.evidence.lakeCheck, 'ok');
+    assert.equal(lean.evidence.lakeVersion, 'Lake version 5.0.0-src (Lean version 4.31.0)');
+    assert.equal(lean.evidence.confined, false);
+    assert.doesNotMatch(lean.reason, /not on PATH/);
+    assert.notEqual(stageOf(result).status, 'blocked');
+    // With the toolchain not installed either, lake is missing, as before.
+    const missing = item(await onArm(path.join(FIXTURES, 'pilot'), { tools, elan: elanHome(false) }), 'lean');
+    assert.equal(missing.verdict, 'missing');
+    assert.match(missing.reason, /lake is not on PATH/);
+  });
+
+  it('keeps the confined runner on Linux architectures other than arm64', async () => {
+    const tools = recordingTools();
+    const confined = [];
+    const readOnly = (bin, ...rest) => { confined.push(path.basename(bin)); return { ok: true, stdout: 'Lake version 9 (Lean version 4.31.0)', output: '', skipped: null }; };
+    const result = await onArm(path.join(FIXTURES, 'pilot'), { tools, host: { platform: 'linux', arch: 'riscv64' }, readOnly });
+    const [rust, lean] = ['rust', 'lean'].map((id) => item(result, id));
+    assert.deepEqual(confined, ['lake'], 'the lake check goes through the confined runner');
+    assert.equal(lean.evidence.lakeVersion, 'Lake version 9 (Lean version 4.31.0)');
+    for (const entry of [rust, lean, item(result, 'aeneas').evidence.charon]) assert.equal('confined' in (entry.evidence ?? entry), false);
+    assert.equal('lakeBinary' in lean.evidence, false, 'no pinned toolchain lookup');
+    assert.deepEqual(tools.calls().filter((line) => line.includes('auto-install=0')), [], 'rustc is not run unconfined from the temporary folder');
+    // The same host with no lake on PATH is missing: only arm64 looks under ELAN_HOME first.
+    const none = item(await onArm(path.join(FIXTURES, 'pilot'), { tools: recordingTools({ lake: false }), host: { platform: 'linux', arch: 'riscv64' }, readOnly }), 'lean');
+    assert.equal(none.verdict, 'missing');
+  });
+
+  it('leaves the other hosts as they were: no confined flag on macOS or on Linux x64', async () => {
+    for (const host of [{ platform: 'darwin', arch: 'arm64' }, { platform: 'linux', arch: 'x64' }]) {
+      const result = await onArm(path.join(FIXTURES, 'pilot'), { host });
+      for (const id of ['rust', 'lean']) assert.equal('confined' in item(result, id).evidence, false, `${id} on ${host.platform} ${host.arch}`);
+      assert.equal('confined' in item(result, 'aeneas').evidence.charon, false);
+    }
   });
 });

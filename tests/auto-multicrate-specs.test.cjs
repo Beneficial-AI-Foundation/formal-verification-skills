@@ -181,6 +181,7 @@ describe('spec-status over several crates', () => {
     assert.deepEqual(result.json.warnings, [
       'spec-status is not ready for the PR (a file is waiting for changes or changed after its review)',
       'crate libcrux_sha2: no spec file is recorded for this crate',
+      `${SHA2_SPEC} holds a recall statement but no review is recorded for it`,
     ]);
   });
 

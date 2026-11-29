@@ -27,6 +27,7 @@ after(fixtures.cleanup);
 
 const HMAC_SPEC = 'formal/specs/Specs/Hmac.lean';
 const SHA2_SPEC = 'formal/specs/Specs/Sha2.lean';
+const HMAC_SPEC_2 = 'formal/specs/Specs/HmacRenamed.lean';
 const HMAC_ITEM = 'libcrux_hmac::hmac::hmac';
 const SHA2_ITEM = 'libcrux_sha2::hacl::hash_256';
 
@@ -37,7 +38,7 @@ const specFile = (file, statements, extra = {}) => ({ path: file, sha256: '0'.re
 // and a draft proof PR is recorded at the head. `units` builds the extraction's crates.
 // With `prune` the owner removes that spec file before merging, with `below` the Lean project is a
 // folder of the repository.
-function proofPhase(units = hmacAndSha2, { targets = null, noSpecs = false, prune = null, below = false, dropped = [] } = {}) {
+function proofPhase(units = hmacAndSha2, { targets = null, noSpecs = false, prune = null, below = false, dropped = [], successor = null } = {}) {
   const root = extracted(units, { below, dropped });
   const holds = (crate) => fixtures.readState(root).extraction.run.units.some((row) => row.crate === crate);
   if (targets) fixtures.recordAgreement(root, fixtures.agreementFor(root, { targets }));
@@ -47,10 +48,19 @@ function proofPhase(units = hmacAndSha2, { targets = null, noSpecs = false, prun
   fs.writeFileSync(path.join(root, 'review.md'), 'pass\n');
   git(root, 'add', '-A');
   git(root, 'commit', '-q', '-m', 'specs');
-  const recordSpec = (file, item) => assert.equal(cli('record-spec', '--project-root', root, '--spec-file', file, '--items', item,
-    '--round', '1', '--verdict', 'pass', '--review', 'review.md').status, 0);
+  const recordSpec = (file, item) => {
+    const done = cli('record-spec', '--project-root', root, '--spec-file', file, '--items', item, '--round', '1', '--verdict', 'pass', '--review', 'review.md');
+    assert.equal(done.status, 0, done.stdout);
+  };
   if (!noSpecs) {
     recordSpec(HMAC_SPEC, HMAC_ITEM);
+    // A second reviewed file for the same crate (what a renamed spec file leaves behind).
+    if (successor) {
+      fs.writeFileSync(path.join(root, successor), 'recall hmac_spec\n');
+      git(root, 'add', '-A');
+      git(root, 'commit', '-q', '-m', 'the successor spec file');
+      recordSpec(successor, HMAC_ITEM);
+    }
     if (holds('libcrux_sha2') && (!targets || targets.crates.includes('libcrux_sha2'))) recordSpec(SHA2_SPEC, SHA2_ITEM);
   }
   if (prune) {
@@ -258,6 +268,29 @@ describe('the proof phase over several crates', () => {
       assert.deepEqual(sectionsOf(proofPhase(hmacAndSha2, { below: true })), [['libcrux_hmac', [`lean/${HMAC_SPEC}`]], ['libcrux_sha2', [`lean/${SHA2_SPEC}`]]],
         'a project below the repository top: the path starts at the top, as the receipt\'s does');
       assert.deepEqual(sectionsOf(proofPhase(hmacAndSha2, { prune: SHA2_SPEC })), [['libcrux_hmac', [HMAC_SPEC]], ['libcrux_sha2', []]], 'a file the owner pruned is not live');
+    });
+
+    it('holds a superseded spec file to what covers it now, in the allowed axioms and in the crate acceptance', () => {
+      // The owner replaces the hmac spec file by another reviewed one at the merge: the old file is superseded.
+      const { root, head } = proofPhase(hmacAndSha2, { successor: HMAC_SPEC_2, prune: HMAC_SPEC });
+      const sections = () => {
+        const written = cli('allowed-axioms', '--project-root', root, '--commit', head);
+        assert.equal(written.status, 0, written.stdout);
+        return JSON.parse(fs.readFileSync(written.json.file, 'utf8')).crates.map((entry) => [entry.crate, entry.specFiles]);
+      };
+      const built = () => [specFile(HMAC_SPEC_2, [statement('hmac_spec')]), specFile(SHA2_SPEC, [statement('hash_256_spec')])];
+      assert.deepEqual(sections(), [['libcrux_hmac', [HMAC_SPEC_2]], ['libcrux_sha2', [SHA2_SPEC]]], 'the replaced file is not live');
+      receipt(root, head, built());
+      assert.deepEqual(view(root).crates.units.map((entry) => [entry.crate, entry.accepted]), [['libcrux_hmac', true], ['libcrux_sha2', true]]);
+
+      // The replacing file is reviewed again and no longer states the item: the old file is not superseded any more.
+      const again = cli('record-spec', '--project-root', root, '--spec-file', HMAC_SPEC_2, '--items', 'libcrux_hmac::hmac::other', '--round', '2', '--verdict', 'pass', '--review', 'review.md');
+      assert.equal(again.status, 0, again.stdout);
+      assert.deepEqual(sections(), [['libcrux_hmac', [HMAC_SPEC, HMAC_SPEC_2]], ['libcrux_sha2', [SHA2_SPEC]]], 'the item is given back to its file');
+      receipt(root, head, built());
+      const hmac = view(root).crates.units.find((entry) => entry.crate === 'libcrux_hmac');
+      assert.equal(hmac.accepted, false);
+      assert.match(hmac.reason, new RegExp(`${HMAC_SPEC.replace(/\./g, '\\.')} is not among the files the build check built`));
     });
 
     it('derives the same list for a project root reached through a symbolic link', () => {

@@ -11,6 +11,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const fixtures = require('./helpers/multicrate-fixtures.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'fvs-auto-bundle.mjs');
@@ -49,8 +50,12 @@ const FILES = {
   'Demo/Specs/Other.lean': [statement('other_spec', ['libcrux_sha2.impl_hacl.Sha384'])],
 };
 
-function makeProject({ files = FILES, externals = EXTERNALS, receipt = {}, specs = true, prs = [], merged = true, verdict = 'pass' } = {}) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-trust-')));
+// extraction: the Rust names (or raw inventory entries) the project's recorded extraction translated (a state with a succeeded extraction and its
+// digest-checked translation.json), or null for a project with no recorded state. A retired record is only retired while the
+// recorded extraction shows its symbol gone.
+function makeProject({ files = FILES, externals = EXTERNALS, receipt = {}, specs = true, prs = [], merged = true, verdict = 'pass', extraction = null } = {}) {
+  const root = extraction === null ? fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-trust-')))
+    : fs.realpathSync(fixtures.extracted((at) => [fixtures.unit(at, 'xtract', extraction.map((entry, index) => (typeof entry === 'string' ? fixtures.fn(entry, 'src/lib.rs', 3 + 5 * index) : entry)))]));
   const auto = path.join(root, '.formalising', 'auto-fv');
   fs.mkdirSync(path.join(auto, 'build-check'), { recursive: true });
   const specRows = [];
@@ -94,18 +99,26 @@ const writeNotes = (root, notes) => {
 };
 const snapshot = (root) => {
   const rows = [];
-  const walk = (dir) => { for (const name of fs.readdirSync(dir).sort()) { const file = path.join(dir, name); fs.statSync(file).isDirectory() ? walk(file) : rows.push(`${file} ${sha256(fs.readFileSync(file))}`); } };
+  // git may repack its own store in the background after a commit: only the project's files count.
+  const walk = (dir) => { for (const name of fs.readdirSync(dir).sort()) { if (name === '.git') continue; const file = path.join(dir, name); fs.statSync(file).isDirectory() ? walk(file) : rows.push(`${file} ${sha256(fs.readFileSync(file))}`); } };
   walk(root);
   return rows;
 };
 
 describe('pull request trust section', () => {
-  let api;
+  let api, auto;
   const roots = [];
   const project = (options) => { const root = makeProject(options); roots.push(root); return root; };
   const refuses = (fn, code) => assert.throws(fn, (error) => { assert.equal(error.code, code, error.message); return true; });
-  before(async () => { api = await import('../scripts/fvs-auto-bundle.mjs'); });
-  after(() => { for (const root of roots) fs.rmSync(root, { recursive: true, force: true }); });
+  before(async () => {
+    api = await import('../scripts/fvs-auto-bundle.mjs');
+    auto = await import('../scripts/fvs-auto.mjs');
+    fixtures.use(auto);
+  });
+  after(() => {
+    for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
+    fixtures.cleanup();
+  });
 
   // The section reads the receipt the way the engine does: a receipt that the engine would not count as an
   // acceptance still gives the axiom lists, but the section never says that the build check accepted it.
@@ -530,7 +543,7 @@ describe('pull request trust section', () => {
       for (const status of ['open', 'blocked', 'retired']) {
         const externals = [record('near', 'external', 'assumption-accepted', 'dep::f', 'lib.hacl.h256'), record('far', 'external', status, 'dep::g', 'demo.lib.hacl.h256', status === 'open' ? {} : { decision: { by: 'owner', at: '2026-11-18' } })];
         const files = { 'Demo/Specs/Hmac.lean': [statement('s_spec', ['lib.hacl.h256'])] };
-        const result = api.trustSection({ projectRoot: project({ files, externals }), commit: COMMIT });
+        const result = api.trustSection({ projectRoot: project({ files, externals, extraction: ['demo::kept::f'] }), commit: COMMIT });
         assert.deepEqual(result.statements[0].accepted, ['near'], status);
         assert.deepEqual(result.statements[0].unresolved, ['far'], status);
         assert.deepEqual(result.unnamedAxioms, []);
@@ -544,7 +557,7 @@ describe('pull request trust section', () => {
     const base = [EXTERNALS[2], record('keep', 'external', 'open', 'core::kept', 'demo.core.kept (axiom)')];
 
     it('accepts the status, counts it, and leaves it out of the open rulings and of the records no axiom list holds', () => {
-      const root = project({ externals: [...base, gone('old-fn', 'core::gone', 'demo.core.gone (axiom)')] });
+      const root = project({ externals: [...base, gone('old-fn', 'core::gone', 'demo.core.gone (axiom)')], extraction: ['demo::kept::f'] });
       const result = api.trustSection({ projectRoot: root, commit: COMMIT });
       assert.deepEqual(result.checks.records, { total: 3, accepted: 1, open: 1, blocked: 0, retired: 1 });
       assert.deepEqual(result.checks.recordsInNoAxiomList, ['keep']);
@@ -559,7 +572,7 @@ describe('pull request trust section', () => {
 
     it('keeps a retired record unresolved while a built statement still rests on it', () => {
       const externals = [...base, gone('old-div', 'core::num::{u32}::wrapping_div', 'demo.core.num.U32.wrapping_div (axiom)')];
-      const result = api.trustSection({ projectRoot: project({ externals }), commit: COMMIT });
+      const result = api.trustSection({ projectRoot: project({ externals, extraction: ['demo::kept::f'] }), commit: COMMIT });
       assert.deepEqual(result.checks.retiredRecordsInAxiomLists, ['old-div']);
       assert.ok(!result.checks.openRecordsInAxiomLists.includes('old-div'));
       assert.ok(result.statements.every((s) => !s.accepted.includes('old-div')));
@@ -569,6 +582,99 @@ describe('pull request trust section', () => {
       assert.match(md, /\| `old-div` \| standard-library function without a model \| retired, still in an axiom list: UNRESOLVED \| recorded, no detail \|/);
       assert.match(md.split('\n').find((line) => line.startsWith('| Demo/Specs/Hmac.lean')), /retired record `old-div` still in its axiom list/);
       assert.doesNotMatch(md, /null|undefined/);
+    });
+
+    // The retirement is the ruling "this boundary is gone": it stands only while the recorded extraction shows the symbol
+    // absent. Where it cannot be shown, read-state counts the record as open, and so must the text of the pull request.
+    describe('whose retirement the current extraction does not show', () => {
+      const old = record('old-fn', 'external', 'retired', 'demo::gone::helper', 'demo.gone.helper (axiom)', { decision: { by: 'owner', at: '2026-11-18', evidence: 'symbol is gone' } });
+      const externals = [...base, old];
+      const files = { ...FILES, 'Demo/Specs/Retired.lean': [statement('ret_spec', ['demo.gone.helper'])] };
+      const KEPT = ['demo::kept::f'];
+      const world = (extraction = KEPT) => project({ files, externals, extraction });
+      const translationOf = (root) => JSON.parse(fs.readFileSync(path.join(root, '.formalising', 'auto-fv', 'state.json'), 'utf8')).extraction.run.units[0].translation.projectPath;
+      const row = (md, id) => md.split('\n').find((line) => line.startsWith('| `' + id + '` |'));
+      const NOTE = /Retired records counted as open, because the current extraction does not show them gone: `old-fn` \(/;
+
+      it('counts a retirement the recorded extraction shows gone as retired, in the text and in read-state', () => {
+        const root = world();
+        const trust = api.trustSection({ projectRoot: root, commit: COMMIT });
+        assert.deepEqual(trust.checks.unverifiedRetired, []);
+        assert.deepEqual([trust.checks.records.open, trust.checks.records.retired], [1, 1]);
+        assert.doesNotMatch(trust.markdown, /counted as open, because/);
+        const rulings = api.rulingList({ projectRoot: root });
+        assert.deepEqual([rulings.open.map((r) => r.id), rulings.decided.retired, rulings.unverifiedRetired], [['keep'], 1, []]);
+        const read = auto.readState({ projectRoot: root }).externals;
+        assert.deepEqual([read.open, read.retired, 'unverifiedRetired' in read], [1, 1, false]);
+      });
+
+      for (const [label, damage, why] of [
+        ['a lost translation.json', (root) => fs.rmSync(translationOf(root)), /cannot be read/],
+        ['a corrupted translation.json', (root) => fs.writeFileSync(translationOf(root), '{ nope'), /is not the translation\.json the extraction recorded/],
+        ['a translation.json that is not the recorded one', (root) => fs.writeFileSync(translationOf(root), JSON.stringify({ functions: [] })), /is not the translation\.json the extraction recorded/],
+        ['no recorded extraction', (root) => fs.rmSync(path.join(root, '.formalising', 'auto-fv', 'state.json')), /no succeeded extraction is recorded/],
+        ['a recorded extraction that holds no inventory', (root) => {
+          const file = path.join(root, '.formalising', 'auto-fv', 'state.json');
+          const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+          state.extraction.status = 'failed';
+          state.extraction.reasons = ['the build exited 1'];
+          fs.writeFileSync(file, JSON.stringify(state));
+        }, /no succeeded extraction is recorded|cannot be read|not valid/],
+      ]) {
+        it(`counts the record as open in the rulings, the trust text and its compact form, as read-state does, after ${label}`, () => {
+          const root = world();
+          damage(root);
+          const rulings = api.rulingList({ projectRoot: root });
+          assert.deepEqual(rulings.open.map((r) => r.id), ['keep', 'old-fn']);
+          assert.deepEqual([rulings.decided.retired, rulings.unverifiedRetired.map((x) => x.id)], [0, ['old-fn']]);
+          assert.match(rulings.unverifiedRetired[0].why, why);
+          for (const full of [false, true]) {
+            const md = api.rulingList({ projectRoot: root, full }).markdown;
+            assert.match(md, NOTE, `rulings, full ${full}`);
+            assert.match(md, full ? /### `old-fn`/ : /\| `old-fn` \|/, `rulings, full ${full}`);
+            assert.doesNotMatch(md, /1 are retired/, `rulings, full ${full}`);
+          }
+          for (const full of [false, true]) {
+            const trust = api.trustSection({ projectRoot: root, commit: COMMIT, full });
+            assert.deepEqual([trust.checks.records.open, trust.checks.records.retired], [2, 0], `trust, full ${full}`);
+            assert.deepEqual(trust.checks.unverifiedRetired.map((x) => x.id), ['old-fn'], `trust, full ${full}`);
+            assert.deepEqual(trust.checks.retiredRecordsInAxiomLists, [], `trust, full ${full}`);
+            assert.ok(trust.checks.recordsInNoAxiomList.every((id) => id !== 'old-fn'));
+            assert.match(trust.markdown, NOTE, `trust, full ${full}`);
+            assert.match(trust.markdown, /externals\.json holds 3 records: 1 accepted assumptions, 2 open, 0 blocked\./, `trust, full ${full}`);
+            assert.match(row(trust.markdown, 'old-fn'), /open: retired, but the retirement is not verified/, `trust, full ${full}`);
+            assert.ok(trust.statements.some((s) => s.unresolved.includes('old-fn')), 'a statement rests on it, so it is an open question');
+            assert.match(trust.markdown.split('\n').find((line) => line.startsWith('| Demo/Specs/Retired.lean')), /open record `old-fn`/);
+          }
+          const read = auto.readState({ projectRoot: root });
+          if (read.externals) {
+            assert.deepEqual([read.externals.open, read.externals.retired, read.externals.unverifiedRetired], [2, 0, ['old-fn']]);
+            assert.ok(read.warnings.some((warning) => warning.startsWith('retired boundary old-fn is counted as open: ')));
+          }
+        });
+      }
+
+      it('counts the record as open when its symbol returns in the recorded extraction, in the rulings and the trust text', () => {
+        const root = world([...KEPT, 'demo::gone::helper']);
+        const rulings = api.rulingList({ projectRoot: root });
+        assert.deepEqual([rulings.open.map((r) => r.id), rulings.decided.retired], [['keep', 'old-fn'], 0]);
+        assert.match(rulings.unverifiedRetired[0].why, /its symbol is in the current extraction/);
+        const trust = api.trustSection({ projectRoot: root, commit: COMMIT });
+        assert.deepEqual([trust.checks.records.open, trust.checks.records.retired, trust.checks.unverifiedRetired.map((x) => x.id)], [2, 0, ['old-fn']]);
+        assert.match(trust.markdown, /its symbol is in the current extraction/);
+        const read = auto.readState({ projectRoot: root }).externals;
+        assert.deepEqual([read.open, read.retired, read.unverifiedRetired], [2, 0, ['old-fn']]);
+      });
+
+      it('counts the record as open when the inventory has an entry with no rust_name, and reads the same unverified records as read-state', () => {
+        const root = world([...KEPT, { def_id: 90, lean_name: 'demo.hidden', lean_file: 'X.lean' }]);
+        const trust = api.trustSection({ projectRoot: root, commit: COMMIT });
+        const read = auto.readState({ projectRoot: root }).externals;
+        assert.deepEqual(read.unverifiedRetired, ['old-fn']);
+        assert.deepEqual(trust.checks.unverifiedRetired.map((x) => x.id), read.unverifiedRetired);
+        assert.deepEqual(api.rulingList({ projectRoot: root }).unverifiedRetired.map((x) => x.id), read.unverifiedRetired);
+        assert.match(trust.checks.unverifiedRetired[0].why, /functions\[1\] of .* names no Rust item/);
+      });
     });
   });
 
@@ -697,7 +803,7 @@ describe('pull request trust section', () => {
 
     it('says "no URL recorded" for a proof pull request without a URL, and never prints null or undefined', () => {
       const retired = record('gone', 'external', 'retired', 'core::gone', 'demo.core.gone', { decision: { evidence: 'x' }, reason: undefined, claimedBehaviour: undefined });
-      const result = api.trustSection({ projectRoot: project({ externals: [...EXTERNALS, retired] }), commit: COMMIT });
+      const result = api.trustSection({ projectRoot: project({ externals: [...EXTERNALS, retired], extraction: ['demo::kept::f'] }), commit: COMMIT });
       for (const full of [false, true]) {
         const md = api.renderTrust({ ...result, recordedProofPr: { head: COMMIT, url: null, branch: 'proofs' }, mergedProofPr: { mergeCommit: null } }, { full });
         assert.match(md, /Recorded proof pull request: no URL recorded \(branch `proofs`\)\./);
@@ -710,6 +816,20 @@ describe('pull request trust section', () => {
       }
       const open = record('open-one', 'external', 'open', 'core::o', 'demo.o', { claimedBehaviour: undefined, reason: undefined });
       for (const full of [false, true]) assert.doesNotMatch(api.rulingList({ projectRoot: project({ externals: [open] }), full }).markdown, /null|undefined/);
+    });
+
+    it('renders a proof PR recorded by the engine with no URL as "no URL recorded", without refusing the record', () => {
+      const root = project();
+      const sha = gitify(root);
+      const engine = (...args) => spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'fvs-auto.mjs'), ...args], { encoding: 'utf8' });
+      const recorded = engine('record-pr', '--project-root', root, '--kind', 'proof', '--branch', 'proofs', '--head', sha);
+      assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
+      assert.equal('url' in JSON.parse(fs.readFileSync(path.join(root, '.formalising', 'auto-fv', 'specs.json'), 'utf8')).prs.at(-1), false, 'the record holds no URL key');
+      const trust = spawnSync(process.execPath, [SCRIPT, 'trust', '--project-root', root, '--commit', sha], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+      assert.equal(trust.status, 0, trust.stdout + trust.stderr);
+      assert.doesNotMatch(trust.stdout + trust.stderr, /trust-record-invalid/);
+      assert.match(trust.stdout, /Recorded proof pull request: no URL recorded \(branch \`proofs\`\)\./);
+      assert.doesNotMatch(trust.stdout, /null|undefined/);
     });
 
     it('shows the flags the build check raised as a whole', () => {
@@ -730,7 +850,7 @@ describe('pull request trust section', () => {
 
     it('keeps 120 open records within the limit, prints the choices once, and shows every record', (t) => {
       const externals = ruled(120);
-      const root = project({ externals: [...externals, record('blk', 'external', 'blocked', 'core::b', 'demo.b'), record('old', 'external', 'retired', 'core::r', 'demo.r', { decision: { by: 'owner', at: '2026-11-18' } })] });
+      const root = project({ externals: [...externals, record('blk', 'external', 'blocked', 'core::b', 'demo.b'), record('old', 'external', 'retired', 'core::r', 'demo.r', { decision: { by: 'owner', at: '2026-11-18' } })], extraction: ['demo::kept::f'] });
       const notes = writeNotes(root, { claims: Object.fromEntries(externals.filter((_, i) => i % 2 === 0).map((r) => [r.id, ['claim about ' + r.id, 'a second claim']])) });
       const run = cli('rulings', '--project-root', root, '--notes', notes);
       assert.equal(run.status, 0, run.stderr);
@@ -792,7 +912,7 @@ describe('pull request trust section', () => {
           return statement(name, axioms);
         });
       }
-      const root = project({ files, externals, receipt: { flags: ['s_1_0 uses native_decide'] } });
+      const root = project({ files, externals, receipt: { flags: ['s_1_0 uses native_decide'] }, extraction: ['demo::kept::f'] });
       const sha = gitify(root, { change: 'Demo/Specs/F4.lean' });
       const reviews = question === null ? null : Object.fromEntries(Object.keys(files).map((f) => [f, { ownerQuestions: [question, question], briefChanges: [question] }]));
       return { root, sha, notes: reviews && writeNotes(root, { reviews }) };

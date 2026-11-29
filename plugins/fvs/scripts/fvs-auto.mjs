@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import {
   PROBE_RELEASE,
   TESTED_TUPLES,
@@ -20,7 +21,7 @@ import {
   which,
 } from './fvs-probe-inventory.mjs';
 import { selectProbeToolPaths } from './fvs-probe-linux.mjs';
-import { landedSpecPr, recordedSpecMerge } from './fvs-build-check.mjs';
+import { landedSpecPr, recalledStatements, recordedSpecMerge } from './fvs-build-check.mjs';
 
 const GREEN = 'supported-and-tested';
 
@@ -38,12 +39,12 @@ function usage() {
     '       node fvs-auto.mjs record-extraction --out OUT --build-exit-code N --oracle complete|refused|unknown [--oracle-reason TEXT] [--project-root DIR]',
     '       node fvs-auto.mjs record-scope --release DIR [--confirm] [--project-root DIR]',
     '       node fvs-auto.mjs record-externals --input RECORDS.json [--project-root DIR]',
-    '       node fvs-auto.mjs record-spec --spec-file PATH --items ID[,ID...] --round N --verdict pass|changes|blocked --review FILE [--out-of-scope ID[,ID...]] [--commit SHA] [--project-root DIR]',
+    '       node fvs-auto.mjs record-spec --spec-file PATH [--items ID[,ID...]] --round N --verdict pass|changes|blocked --review FILE [--out-of-scope ID[,ID...]] [--commit SHA] [--project-root DIR]',
     '       node fvs-auto.mjs spec-status [--commit SHA] [--project-root DIR]',
     '       node fvs-auto.mjs record-override --key KEY --value TEXT --reason TEXT [--project-root DIR]',
     '       node fvs-auto.mjs list-items [--translation PATH | --crate NAME] [--scope FILE|DIR|RUST_PATH[,...]] [--project-root DIR]',
     '       node fvs-auto.mjs allowed-axioms [--commit SHA] [--project-root DIR]',
-    '       node fvs-auto.mjs record-pr --kind spec|proof --url URL --branch B --head SHA [--project-root DIR]',
+    '       node fvs-auto.mjs record-pr --kind spec|proof --branch B --head SHA [--url URL] [--project-root DIR]',
     '       node fvs-auto.mjs record-pr --kind spec|proof --merged --merge-commit SHA [--project-root DIR]',
     '',
     'profile reports what this host and project can do for the FVS auto track,',
@@ -75,14 +76,58 @@ function firstLine(text) {
   return (text ?? '').split(/\r?\n/)[0].trim();
 }
 
-// Version checks run only under the resolver's read-only confinement
-// (sandbox-exec on macOS, bubblewrap on Linux): unconfined, a rustup or elan
-// proxy could download the toolchain a project pins. Where confinement is
-// unavailable the check is skipped and `skipped` says why.
-function versionCheck(bin, args, cwd, root, runner = readOnlyRun) {
+// Version checks run under the resolver's read-only confinement (sandbox-exec on
+// macOS, bubblewrap on Linux x64): unconfined, a rustup or elan proxy could
+// download the toolchain a project pins. Where confinement is unavailable the
+// check is skipped and `skipped` says why. Native Linux outside x64 has no
+// confinement at all; there the checks run unconfined, but only in the forms
+// that cannot download (see unconfinedRun and elanLake), and the evidence says
+// `confined: false`.
+function versionCheck(bin, args, cwd, root, runner = readOnlyRun, unconfined = null) {
+  if (unconfined) return unconfinedRun(bin, args, unconfined.cwd ?? cwd, unconfined.env);
   const run = runner(bin, args, cwd, { projectRoot: root });
   // Only the runner's own confinementError says the command was never run; what the command printed says nothing.
   return { ...run, skipped: run.confinementError ? `not checked: ${run.confinementError}` : null };
+}
+
+const nativeHost = () => ({ platform: process.platform, arch: process.arch });
+const UNCONFINED_TIMEOUT_MS = 15000;
+
+// Native Linux arm64: FVS has no confined run there (the probe item says so), and the version checks
+// below are the only commands the profile runs unconfined. Other Linux architectures keep the confined runner.
+const unconfinedHost = (host) => host.platform === 'linux' && host.arch === 'arm64';
+
+// A bounded run with no confinement. As with the confined runner, a start error (the program could not be
+// launched) is a check that was not performed, and a program that ran and failed is a failure.
+function unconfinedRun(bin, args, cwd, env = {}) {
+  const result = spawnSync(bin, args, { cwd, encoding: 'utf8', timeout: UNCONFINED_TIMEOUT_MS, maxBuffer: 1024 * 1024, env: { ...process.env, ...env } });
+  if (result.error && !(result.pid > 0)) {
+    return { ok: false, stdout: '', output: '', skipped: `not checked: ${path.basename(bin)} could not be started: ${result.error.message}` };
+  }
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim();
+  return { ok: !result.error && result.status === 0, stdout: (result.stdout ?? '').trim(), output: output || result.error?.message || '', skipped: null };
+}
+
+// The directory elan keeps a toolchain in: `origin/name:tag` is stored as `origin--name---tag`, and a bare version is a
+// release of leanprover/lean4. A channel name that is not a version (stable, nightly), or a path, is not resolved
+// without running elan, so it gives null.
+function elanToolchainDirectory(toolchain) {
+  const name = toolchain.trim();
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:[A-Za-z0-9_.+-]+$/.test(name)) return name.replace('/', '--').replace(':', '---');
+  if (/^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9_.-]+)?$/.test(name)) return `leanprover--lean4---${name.startsWith('v') ? name : `v${name}`}`;
+  return null;
+}
+
+// The lake of the pinned toolchain, looked up directly under ELAN_HOME. The elan shim in ~/.elan/bin installs a
+// toolchain it does not have, and elan has no setting that stops it, so the shim is never run.
+function elanLake(toolchain) {
+  const home = process.env.ELAN_HOME || path.join(os.homedir(), '.elan');
+  const directory = elanToolchainDirectory(toolchain);
+  if (directory === null) {
+    return { lake: null, reason: `the toolchain ${toolchain} names a channel or a path, which FVS does not resolve without running elan; run lake --version in the project root yourself` };
+  }
+  const lake = executableFile(path.join(home, 'toolchains', directory, 'bin', 'lake'));
+  return lake ? { lake } : { lake: null, reason: `the toolchain ${toolchain} is not installed (no bin/lake in ${path.join(home, 'toolchains', directory)}); FVS never installs it, so install it with elan yourself` };
 }
 
 // Probes and the host they were tested on add evidence; none of them stops setup
@@ -237,7 +282,7 @@ function hostItem(platform) {
 
 // The toolchain as the crate directory sees it: rustup reads a pin from the
 // crate directory or any parent, so the crate directory is checked first.
-function rustItem(root, rustProject) {
+function rustItem(root, rustProject, host = nativeHost()) {
   const pinFile = [...new Set([rustProject, root])]
     .flatMap((directory) => ['rust-toolchain.toml', 'rust-toolchain'].map((name) => path.join(directory, name)))
     .find((file) => fs.existsSync(file)) ?? null;
@@ -257,7 +302,11 @@ function rustItem(root, rustProject) {
       'Install Rust with rustup (https://rustup.rs), then rerun the profile.', evidence);
   }
   const pinned = toolchainFile ? `, pinned by ${toolchainFile}` : '';
-  const run = versionCheck(evidence.rustc, ['-vV'], rustProject, root);
+  // Unconfined, rustc runs from the temporary folder so that no toolchain pin is read (rustup would install a pinned
+  // toolchain it lacks), and with automatic installation off: it reports the default toolchain.
+  const unconfined = unconfinedHost(host);
+  if (unconfined) evidence.confined = false;
+  const run = versionCheck(evidence.rustc, ['-vV'], rustProject, root, readOnlyRun, unconfined ? { cwd: os.tmpdir(), env: { RUSTUP_AUTO_INSTALL: '0' } } : null);
   if (run.skipped) {
     return item('rust', 'available-but-unverified', `cargo and rustc are on PATH${pinned}; the version was ${run.skipped}`,
       'Run rustc -vV in the crate directory yourself to confirm the toolchain.', evidence);
@@ -270,11 +319,11 @@ function rustItem(root, rustProject) {
   evidence.version = firstLine(run.stdout);
   evidence.hostTarget = run.stdout.match(/^host: (.+)$/m)?.[1] ?? null;
   return item('rust', 'available-but-unverified',
-    `${evidence.version} for ${evidence.hostTarget ?? 'an unknown host'}${pinned}; FVS records no tested Rust toolchain for the auto track`,
+    `${evidence.version} for ${evidence.hostTarget ?? 'an unknown host'}${pinned}${unconfined ? `; checked without confinement from the temporary folder, so this is the default toolchain${toolchainFile ? ` and the toolchain pinned by ${toolchainFile} was not run` : ''}` : ''}; FVS records no tested Rust toolchain for the auto track`,
     'None required now.', evidence);
 }
 
-function leanItem(root, readOnly = readOnlyRun) {
+function leanItem(root, readOnly = readOnlyRun, host = nativeHost()) {
   const evidence = {
     toolchain: readText(path.join(root, 'lean-toolchain'))?.trim() || null,
     lakefile: ['lakefile.toml', 'lakefile.lean'].find((name) => fs.existsSync(path.join(root, name))) ?? null,
@@ -296,18 +345,29 @@ function leanItem(root, readOnly = readOnlyRun) {
     return item('lean', 'missing', 'no lakefile.toml or lakefile.lean in the project root',
       'Create the Lean project (a lakefile.toml that requires the Aeneas Lean backend) in the project root.', evidence);
   }
-  if (!evidence.lake) {
+  // Unconfined, the pinned toolchain's own lake is looked up first: it is found with or without a lake on PATH.
+  const unconfined = unconfinedHost(host);
+  const found = unconfined ? elanLake(evidence.toolchain) : null;
+  if (!evidence.lake && !found?.lake) {
     return item('lean', 'missing', 'lake is not on PATH',
       'Install elan (https://github.com/leanprover/elan); it provides lake and the pinned Lean toolchain.', evidence);
   }
-  const run = versionCheck(evidence.lake, ['--version'], root, root, readOnly);
+  let run;
+  if (unconfined) {
+    // The shim on PATH is never run: it would install the pinned toolchain. The toolchain's own lake is.
+    evidence.confined = false;
+    evidence.lakeBinary = found.lake ?? null;
+    run = found.lake ? versionCheck(found.lake, ['--version'], root, root, readOnly, {}) : { ok: false, stdout: '', output: '', skipped: `not checked: ${found.reason}` };
+  } else {
+    run = versionCheck(evidence.lake, ['--version'], root, root, readOnly);
+  }
   evidence.lakeCheck = run.skipped ? 'not-performed' : run.ok ? 'ok' : 'failed';
   if (run.skipped) {
-    return item('lean', 'available-but-unverified', `lake is on PATH; its version was ${run.skipped}`,
+    return item('lean', 'available-but-unverified', `${evidence.lake ? 'lake is on PATH' : 'lake is installed in the pinned toolchain'}; its version was ${run.skipped}`,
       'Run lake --version in the project root yourself to confirm the pinned toolchain.', evidence);
   }
   if (!run.ok) {
-    return item('lean', 'available-but-unverified', `lake is on PATH but lake --version failed in the project: ${firstLine(run.output)}`,
+    return item('lean', 'available-but-unverified', `${evidence.lake ? 'lake is on PATH' : 'lake is installed in the pinned toolchain'} but lake --version failed in the project: ${firstLine(run.output)}`,
       `Run lake --version in the project root; elan may first need to install ${evidence.toolchain}.`, evidence);
   }
   evidence.lakeVersion = firstLine(run.stdout);
@@ -402,7 +462,7 @@ function aeneasReleases(bases, platform) {
   })));
 }
 
-function aeneasItem(root, platform, provenance) {
+function aeneasItem(root, platform, provenance, host = nativeHost()) {
   const lakefile = lakefileAeneas(root);
   const inputRev = manifestInputRev(root);
   const pins = [...new Set([lakefile.rev, inputRev, provenance.aeneasRev].filter(Boolean))];
@@ -471,7 +531,9 @@ function aeneasItem(root, platform, provenance) {
   // Only the installed Charon counts here: it is what the next extraction
   // uses. The probe item judges the one recorded in translation.json.
   const charon = evidence.charon;
-  const run = versionCheck(charon.path, ['version'], root, root);
+  const unconfined = unconfinedHost(host);
+  if (unconfined) charon.confined = false;
+  const run = versionCheck(charon.path, ['version'], root, root, readOnlyRun, unconfined ? {} : null);
   charon.output = run.skipped ?? firstLine(run.output);
   charon.version = run.ok ? run.stdout.match(/\b(\d+\.\d+\.\d+)\b/)?.[1] ?? null : null;
 
@@ -599,7 +661,8 @@ function probeItem(root, platform, resolver) {
 }
 
 // readOnly is the runner of confined version checks; it is a seam for tests, and the default is the real one.
-export function profile({ projectRoot, platform = hostTarget(), readOnly = readOnlyRun }) {
+// host is the seam for the host's own platform and CPU in tests; the default is the real one.
+export function profile({ projectRoot, platform = hostTarget(), readOnly = readOnlyRun, host = nativeHost() }) {
   const root = path.resolve(projectRoot);
   if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) fatal(`project root is not a directory: ${root}`);
   const resolver = resolveProbe({ projectRoot: root, platform });
@@ -611,9 +674,9 @@ export function profile({ projectRoot, platform = hostTarget(), readOnly = readO
     platform,
     items: [
       hostItem(platform),
-      rustItem(root, resolver.provenance.rustProject),
-      leanItem(root, readOnly),
-      aeneasItem(root, platform, resolver.provenance),
+      rustItem(root, resolver.provenance.rustProject, host),
+      leanItem(root, readOnly, host),
+      aeneasItem(root, platform, resolver.provenance, host),
       probe,
     ],
     probes: probeStatuses(root, probe, resolver, platform),
@@ -668,7 +731,9 @@ const DEFAULT_LIMITS = { nodeHours: 2, workers: 3 };
 const ORACLE_VERDICTS = ['complete', 'refused', 'unknown'];
 const REQUIRED_CHECKS = ['status', 'verify-tree', 'verify-restore'];
 const BOUNDARY_KINDS = ['opaque', 'external', 'handwritten-model', 'semantic-patch'];
-const BOUNDARY_STATUSES = ['open', 'assumption-accepted', 'correspondence-proved', 'blocked'];
+// retired: the owner decided the boundary no longer exists because its symbol left the extraction. The record stays,
+// with its history, and counts as neither open nor accepted; the engine checks the symbol is gone (see retirementProblems).
+const BOUNDARY_STATUSES = ['open', 'assumption-accepted', 'correspondence-proved', 'blocked', 'retired'];
 const NOT_A_PROOF = 'Extraction success is not a proof: it shows only that the recorded source and translation patches extract and build; no specification is stated or proved by it.';
 const ENGINE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fvs-extract-patches.mjs');
 
@@ -1393,9 +1458,18 @@ function crateWarnings(context) {
   ];
 }
 
-const crateDecisions = (context) => context.undecided.map((crate) => (context.omitted.has(crate)
-  ? `crate ${crate} left out of the extraction copy: the owner has not recorded a decision in the agreement`
-  : `non-target crate ${crate}: the owner has not recorded a decision in the agreement`));
+// One crate keeps its own line; several are grouped into one notice instead of a line per crate.
+const crateDecisions = (context) => {
+  const [left, assumed] = [context.undecided.filter((crate) => context.omitted.has(crate)), context.undecided.filter((crate) => !context.omitted.has(crate))];
+  if (context.undecided.length === 1) {
+    return [left.length === 1
+      ? `crate ${left[0]} left out of the extraction copy: the owner has not recorded a decision in the agreement`
+      : `non-target crate ${assumed[0]}: the owner has not recorded a decision in the agreement`];
+  }
+  if (context.undecided.length === 0) return [];
+  const parts = [assumed.length > 0 && `non-target: ${assumed.join(', ')}`, left.length > 0 && `left out of the extraction copy: ${left.join(', ')}`].filter(Boolean);
+  return [`${context.undecided.length} crates wait for the owner's decision in the agreement (${parts.join('; ')})`];
+};
 
 // The target crates the build check accepted at the head of the proof PR. The check builds the
 // whole project once, so a crate is accepted when every statement of its recorded spec files
@@ -1411,8 +1485,19 @@ function crateAcceptance(root, specs, context, receipt, blocked = null) {
     ? [{ crate: null, accepted: false, reason: 'the agreement drops every extracted crate, so nothing is verified' }] : [];
   const prefix = repositoryPrefix(root);
   const pruned = ownerChangesOf(specs);
-  const rows = currentSpecRows(specs).filter((row) => pruned.get(row.specFile) !== 'pruned');
   const files = new Map((Array.isArray(receipt.specFiles) ? receipt.specFiles : []).map((file) => [file?.path, file]));
+  // A disposition (pruned, superseded) holds only while the file is absent: a file the build check built is there again.
+  // A superseded disposition holds only while another reviewed file still covers every item of the absent one; where that
+  // cannot be worked out (the receipt's commit is not readable here), it does not hold.
+  let covered = new Set();
+  if ([...pruned.values()].includes('superseded') && isText(receipt.commit)) {
+    try {
+      covered = new Set(classifySpecRows(root, specs, receipt.commit).filter((entry) => entry.superseded).map((entry) => entry.row.specFile));
+    } catch {
+      covered = new Set();
+    }
+  }
+  const rows = currentSpecRows(specs).filter((row) => !isGone(pruned.get(row.specFile)) || files.has(path.posix.join(prefix, row.specFile)) || (pruned.get(row.specFile) === 'superseded' && !covered.has(row.specFile)));
   const dependsOn = new Map(context.view.units.map((unit) => [unit.crate, unit.dependsOn.filter((crate) => context.targets.includes(crate))]));
   const unstitched = unstitchedPairs(context);
   const reasonOf = (crate) => {
@@ -1593,10 +1678,14 @@ function repositoryPrefix(root) {
 
 // The live spec files of each target crate, as the build check reports them. A spec file covers one
 // crate, so a statement belongs to the crate whose list holds its file.
-function crateSpecFiles(root, specs, context) {
+function crateSpecFiles(root, specs, context, commit = null) {
   const prefix = repositoryPrefix(root);
   const pruned = ownerChangesOf(specs);
-  const rows = currentSpecRows(specs).filter((row) => pruned.get(row.specFile) !== 'pruned');
+  // A disposition (pruned, superseded) holds only while the file is absent at the commit (on disk when there is none).
+  const present = (file) => (commit === null ? fs.existsSync(path.join(root, file)) : blobAt(root, commit, file) !== null);
+  // A superseded disposition holds only while another reviewed file still covers every item of the absent one.
+  const covered = new Set(![...pruned.values()].includes('superseded') ? [] : classifySpecRows(root, specs, commit).filter((entry) => entry.superseded).map((entry) => entry.row.specFile));
+  const rows = currentSpecRows(specs).filter((row) => !isGone(pruned.get(row.specFile)) || present(row.specFile) || (pruned.get(row.specFile) === 'superseded' && !covered.has(row.specFile)));
   return new Map(context.targets.map((crate) => [crate, [...new Set(rows.filter((row) => row.items.some((id) => itemCrate(id) === crate))
     .map((row) => path.posix.join(prefix, row.specFile)))].sort()]));
 }
@@ -1709,7 +1798,7 @@ export function allowedAxiomList(root, state, context, commit, specs = null) {
     visit(crate);
     return seen;
   };
-  const files = crateSpecFiles(root, specs, context);
+  const files = crateSpecFiles(root, specs, context, commit);
   const crates = [...context.targets].sort().map((crate) => ({
     crate,
     specFiles: files.get(crate),
@@ -1818,6 +1907,7 @@ function externalsErrors(records) {
       if (!Array.isArray(record[key]) || !record[key].every(isText)) errors.push(`${where}.${key} must be an array of strings`);
     }
     if (!BOUNDARY_STATUSES.includes(record.status)) errors.push(`${where}.status must be one of ${BOUNDARY_STATUSES.join(', ')}`);
+    // Every decided status, retired included, carries who decided, when and on what evidence; only an open record has none.
     const decided = plainObject(record.decision) && ['by', 'at', 'evidence'].every((key) => isText(record.decision[key]))
       && Object.keys(record.decision).length === 3;
     if (!(decided || (record.decision === null && record.status === 'open'))) {
@@ -1954,23 +2044,29 @@ function specsFileErrors(value) {
     const changes = pr?.ownerChanges === undefined || (Array.isArray(pr.ownerChanges)
       && pr.ownerChanges.every((entry) => plainObject(entry) && typeof entry.specFile === 'string' && Object.hasOwn(OWNER_CHANGES, entry.change)));
     const ok = plainObject(pr) && PR_KINDS.includes(pr.kind) && changes
-      && (pr.merged === true ? text('mergeCommit') : text('url') && text('branch') && text('head'));
-    return ok ? [] : [`prs[${index}] must be a ${PR_KINDS.join(' or ')} PR with url, branch and head, or a merge with its merge commit (and owner changes ${Object.keys(OWNER_CHANGES).join(' or ')})`];
+      && (pr.merged === true ? text('mergeCommit') : text('branch') && text('head') && (pr.url === undefined || pr.url === null || text('url')));
+    return ok ? [] : [`prs[${index}] must be a ${PR_KINDS.join(' or ')} PR with a branch and head (a url is optional), or a merge with its merge commit (and owner changes ${Object.keys(OWNER_CHANGES).join(' or ')})`];
   });
   return [...prErrors, ...value.specs.flatMap((row, index) => {
     const ids = (list) => Array.isArray(list) && list.every((id) => typeof id === 'string' && id.length > 0);
     const ok = plainObject(row) && typeof row.specFile === 'string' && typeof row.review === 'string'
-      && ids(row.items) && row.items.length > 0 && ids(row.outOfScope) && Number.isInteger(row.round) && row.round >= 1
+      && ids(row.items) && (row.items.length > 0 || isDefsFile(row.specFile)) && ids(row.outOfScope) && Number.isInteger(row.round) && row.round >= 1
       && Object.hasOwn(SPEC_VERDICTS, row.verdict) && HEX64.test(row.specSha256) && HEX64.test(row.reviewSha256)
       && (row.commit === undefined || /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(row.commit));
-    return ok ? [] : [`specs[${index}] must name a spec file, items, a round, a verdict (${Object.keys(SPEC_VERDICTS).join(', ')}) and both hashes`];
+    return ok ? [] : [`specs[${index}] must name a spec file, items (none only for a Specs/Defs file), a round, a verdict (${Object.keys(SPEC_VERDICTS).join(', ')}) and both hashes`];
   })];
 }
 const PR_KINDS = ['spec', 'proof'];
 // What the owner did to a reviewed spec file before merging the spec PR.
-const OWNER_CHANGES = { pruned: 'pruned by owner', 'owner-changed': 'changed by owner in review' };
+const OWNER_CHANGES = { pruned: 'pruned by owner', 'owner-changed': 'changed by owner in review', superseded: 'superseded by another spec file' };
+// A file the owner pruned, or one another reviewed file replaced (a rename), no longer holds a PR or a crate.
+const isGone = (change) => change === 'pruned' || change === 'superseded';
+// A file of shared definitions: it may be reviewed with no items, because it states nothing about the Rust items.
+const isDefsFile = (file) => /(^|\/)Specs\/Defs\//.test(file);
 const currentSpecRows = (specs) => [...new Map((specs?.specs ?? []).map((row) => [row.specFile, row])).values()];
 const lastPr = (specs, kind) => (specs?.prs ?? []).filter((pr) => pr.kind === kind).at(-1);
+// How a recorded PR is named in text: its URL, or its branch while no URL is recorded (a PR the owner's tooling opens later).
+const prName = (pr) => (isText(pr.url) ? pr.url : isText(pr.branch) ? `branch ${pr.branch}` : 'the merged PR');
 // One record has one digest: the digest of its canonical JSON (keys in order), the same one the build
 // check computes when it writes a receipt (fvs-build-check.mjs, recordDigest).
 const recordDigest = (record) => crypto.createHash('sha256').update(canonicalJson(record ?? null)).digest('hex');
@@ -2274,7 +2370,7 @@ function progress(root, state, specs = null) {
   }
   const specPr = lastPr(specs, 'spec');
   if (specMerge) {
-    if (!specPr.merged) warnings.push(`the spec refactor PR ${specPr.url} is open: after the owner merges it, record the merge with record-pr --kind spec --merged --merge-commit SHA`);
+    if (!specPr.merged) warnings.push(`the spec refactor PR ${prName(specPr)} is open: after the owner merges it, record the merge with record-pr --kind spec --merged --merge-commit SHA`);
     const suffix = warnings.map((warning) => ` Warning: ${warning}.`).join('');
     // Only proof PRs recorded after the latest spec merge prove its statements.
     const proofs = specs.prs.slice(specs.prs.lastIndexOf(specMerge) + 1).filter((pr) => pr.kind === 'proof');
@@ -2304,8 +2400,8 @@ function progress(root, state, specs = null) {
     if (gate) {
       return { phase: 'proofs', warnings,
         nextAction: gate.kind === 'underivable'
-          ? `The build check accepted the draft proof PR ${proofPr.url} at ${proofPr.head}, but ${gate.text}. Fix what is named, ${PUSH_STEP}, record the new head with record-pr --kind proof, and rerun the build check on it.` + suffix
-          : `The build check receipt for the draft proof PR ${proofPr.url} at ${proofPr.head} does not count: ${gate.text}. ${checkSteps}; read-state reports done when it accepts.` + suffix };
+          ? `The build check accepted the draft proof PR ${prName(proofPr)} at ${proofPr.head}, but ${gate.text}. Fix what is named, ${PUSH_STEP}, record the new head with record-pr --kind proof, and rerun the build check on it.` + suffix
+          : `The build check receipt for the draft proof PR ${prName(proofPr)} at ${proofPr.head} does not count: ${gate.text}. ${checkSteps}; read-state reports done when it accepts.` + suffix };
     }
     const rejected = context ? crateAcceptance(root, specs, context, receipt).filter((entry) => !entry.accepted) : [];
     if (receipt?.accepted && heldToSpec && rejected.length === 0) {
@@ -2315,26 +2411,26 @@ function progress(root, state, specs = null) {
       const flagged = context && Array.isArray(receipt.flags) ? receipt.flags.filter(isText) : [];
       const flagWarning = flagged.length > 0 ? [`the build check flags ${flagged.join('; ')}: a native-decision axiom the merged spec already rested on, which the owner's review decides`] : [];
       return { phase: 'done', warnings: [...warnings, ...flagWarning],
-        nextAction: `The build check accepted the draft proof PR ${proofPr.url} at ${proofPr.head}: ${receipt.label}. `
+        nextAction: `The build check accepted the draft proof PR ${prName(proofPr)} at ${proofPr.head}: ${receipt.label}. `
           + (proofMerge ? `The proof PR merge is recorded at ${proofMerge.mergeCommit}.` : 'The owner reviews and merges it; then record the merge with record-pr --kind proof --merged --merge-commit SHA.') + suffix
           + flagWarning.map((warning) => ` Warning: ${warning}.`).join('') };
     }
     if (rejected.length > 0) {
       return { phase: 'proofs', warnings,
-        nextAction: `The build check accepted the draft proof PR ${proofPr.url} at ${proofPr.head}, but not every verified crate is accepted: ${rejected.map((entry) => `crate ${entry.crate ?? '(none)'}: ${entry.reason}`).join('; ')}. Fix what is named, ${PUSH_STEP}, record the new head with record-pr --kind proof, and rerun the build check on it.` + suffix };
+        nextAction: `The build check accepted the draft proof PR ${prName(proofPr)} at ${proofPr.head}, but not every verified crate is accepted: ${rejected.map((entry) => `crate ${entry.crate ?? '(none)'}: ${entry.reason}`).join('; ')}. Fix what is named, ${PUSH_STEP}, record the new head with record-pr --kind proof, and rerun the build check on it.` + suffix };
     }
     return { phase: 'proofs', warnings,
       nextAction: (receipt?.stale
-        ? `The build check receipt for the draft proof PR ${proofPr.url} at ${proofPr.head} does not count: ${receipt.stale}. ${several ? checkSteps : `Run the build check again: ${check}`}; read-state reports done when it accepts.`
+        ? `The build check receipt for the draft proof PR ${prName(proofPr)} at ${proofPr.head} does not count: ${receipt.stale}. ${several ? checkSteps : `Run the build check again: ${check}`}; read-state reports done when it accepts.`
         : receipt?.accepted
-        ? `The build check receipt for the draft proof PR ${proofPr.url} at ${proofPr.head} does not count: it was made ${typeof receipt.specBase === 'string' ? `against the spec base ${receipt.specBase}` : 'without a spec base'}, not against the recorded spec merge ${specMerge.mergeCommit}. ${several ? checkSteps : `Run the build check again: ${check}`}; read-state reports done when it accepts.`
+        ? `The build check receipt for the draft proof PR ${prName(proofPr)} at ${proofPr.head} does not count: it was made ${typeof receipt.specBase === 'string' ? `against the spec base ${receipt.specBase}` : 'without a spec base'}, not against the recorded spec merge ${specMerge.mergeCommit}. ${several ? checkSteps : `Run the build check again: ${check}`}; read-state reports done when it accepts.`
         : receipt
-          ? `The build check failed for the draft proof PR ${proofPr.url} at ${proofPr.head}: ${receipt.label}. Fix the proofs, ${PUSH_STEP}, record the new head with record-pr --kind proof, and rerun the build check on it.`
-          : `The draft proof PR ${proofPr.url} is recorded at ${proofPr.head}. ${checkSteps}; read-state reports done when it accepts.`) + suffix };
+          ? `The build check failed for the draft proof PR ${prName(proofPr)} at ${proofPr.head}: ${receipt.label}. Fix the proofs, ${PUSH_STEP}, record the new head with record-pr --kind proof, and rerun the build check on it.`
+          : `The draft proof PR ${prName(proofPr)} is recorded at ${proofPr.head}. ${checkSteps}; read-state reports done when it accepts.`) + suffix };
   }
   return { phase: 'specs', warnings,
     nextAction: (specPr
-      ? `The draft spec PR ${specPr.url} is recorded: the owner reviews and merges it. After the merge, read the merge commit with gh pr view and record it with record-pr --kind spec --merged --merge-commit SHA. A spec refactor is another review round recorded with record-spec, then another record-pr.`
+      ? `The draft spec PR ${prName(specPr)} is recorded: the owner reviews and merges it. After the merge, read the merge commit with gh pr view and record it with record-pr --kind spec --merged --merge-commit SHA. A spec refactor is another review round recorded with record-spec, then another record-pr.`
       : 'Run /fvs:auto-top-specs from the orchestrator session for the spec phase: the orchestrator lists the public API items in scope, starts workers to write the statements and review them adversarially, and opens one draft spec PR on the project\'s own repository for the owner to merge. No execution grant, stage profile or permission install is needed.')
       + stitchedWork(state.extraction.run) + warnings.map((warning) => ` Warning: ${warning}.`).join('') };
 }
@@ -2368,8 +2464,14 @@ function readFullState({ projectRoot, requireAgreement }) {
     return { code: 'no-state', message: `no auto-track state in ${statePath(root)}`, phase: 'setup', warnings: [], nextAction: 'Run /fvs:auto-init to record the setup state.', pendingDecisions: [] };
   }
   const records = loadExternals(root)?.records ?? [];
+  // A retired boundary leaves the open count only while the current extraction positively shows its symbol absent;
+  // one that cannot be checked (no succeeded extraction, an unreadable inventory, a spelling that is not read, or the
+  // symbol back in the extraction) stays counted as open.
+  const unverified = unverifiedRetirements(root, state, records);
+  const standing = (record) => (record.status === 'retired' && unverified.has(record.id) ? 'open' : record.status);
   const externals = Object.fromEntries([['total', records.length],
-    ...BOUNDARY_STATUSES.map((status) => [status, records.filter((record) => record.status === status).length])]);
+    ...BOUNDARY_STATUSES.map((status) => [status, records.filter((record) => standing(record) === status).length]),
+    ...(unverified.size > 0 ? [['unverifiedRetired', [...unverified.keys()]]] : [])]);
   const overrides = currentOverrides(loadOverrides(root));
   // Only a succeeded extraction with several crates, a declared non-target or a crate decision has a crate view.
   const context = crateContextOf(state);
@@ -2386,7 +2488,8 @@ function readFullState({ projectRoot, requireAgreement }) {
     pendingDecisions: [...(requireAgreement || state.roadmap ? [] : ['roadmap']), ...(context ? crateDecisions(context) : [])],
     readiness: readiness(state.profile),
     ...next,
-    ...(context ? { warnings: [...next.warnings, ...crateWarnings(context)] } : {}),
+    ...(context || unverified.size > 0 ? { warnings: [...next.warnings, ...(context ? crateWarnings(context) : []),
+      ...[...unverified].map(([id, why]) => `retired boundary ${id} is counted as open: ${why}`)] } : {}),
     ...(requireAgreement ? { agreement: requireStoredAgreement(root, state) } : {}),
   };
 }
@@ -2450,6 +2553,72 @@ function realPathOf(target) {
   }
 }
 
+// The files of the crate build that FVS reads outside extraction.inputs: the build reads them whichever inputs are listed,
+// and a workspace keeps one set per member, so they count wherever they sit in the repository.
+const isBuildFile = (file) => /(^|\/)(Cargo\.toml|Cargo\.lock|build\.rs|rust-toolchain|rust-toolchain\.toml)$/.test(file) || /(^|\/)\.cargo\/config(\.toml)?$/.test(file);
+
+// Whether the extraction inputs of two commits are the same, so that a commit made on top of the selected revision
+// (the Lean output, the translation patches) leaves the Rust build unchanged. The two whole trees are compared by path,
+// mode and blob (an added, deleted or edited file differs), and a difference counts when the file is under an extraction
+// input or is a build file (manifest, lock file, build script, toolchain pin, cargo configuration) anywhere in the
+// repository, a sibling workspace member's included. translation-patches/ of the crate is left out (the manifest binds
+// each patch by its sha256, and no upstream revision holds one). A Cargo.lock counts like any other build file: a lock
+// that is not committed is in neither tree, so lockProblem judges the lock apart. Returns { same, differing } or null when
+// git cannot answer, so that the caller keeps the exact-commit rule.
+export function inputTreeDifferences(crate, selected, commit, inputs) {
+  if (!Array.isArray(inputs) || inputs.length === 0 || !inputs.every(isText)) return null;
+  const top = gitWorkingTree(crate);
+  if (top === null) return null;
+  const prefix = path.relative(top, fs.realpathSync(crate)).split(path.sep).join('/');
+  const roots = inputs.map((input) => path.posix.normalize(path.posix.join(prefix, input)).replace(/\/$/, '').replace(/^\.$/, ''));
+  if (roots.some((root) => root === '..' || root.startsWith('../') || root.startsWith('/'))) return null;
+  const env = { ...process.env };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[name];
+  const run = spawnSync('git', ['--no-optional-locks', '-C', top, 'diff-tree', '-r', '-z', '--raw', '--no-renames', selected, commit],
+    { encoding: 'utf8', env, maxBuffer: 256 * 1024 * 1024 });
+  if (run.status !== 0 || run.error) return null;
+  const parts = run.stdout.split('\0');
+  const differing = [];
+  for (let at = 0; at + 1 < parts.length; at += 2) {
+    const file = parts[at + 1];
+    const relative = prefix === '' ? file : file.startsWith(`${prefix}/`) ? file.slice(prefix.length + 1) : null;
+    if (relative !== null && (relative === 'translation-patches' || relative.startsWith('translation-patches/'))) continue;
+    if (isBuildFile(file) || roots.some((root) => root === '' || file === root || file.startsWith(`${root}/`))) differing.push(file);
+  }
+  return { same: differing.length === 0, differing: differing.sort() };
+}
+
+
+// The Cargo.lock the copy started from against the selected revision. A lock that revision tracks must be the very blob the
+// extraction started from (any edit, or a lock the copy did not start from, is another set of dependency pins). When the revision
+// tracks none and a later commit stands in for it, the copy's lock must be one the extraction itself generated (or none at all):
+// a lock that already sat untracked in the working tree is in neither tree, so equal trees say nothing about it.
+// Returns the reason or null.
+function lockProblem(crate, selected, manifest, laterCommit) {
+  const top = gitWorkingTree(crate);
+  if (top === null) return null;
+  const prefix = path.relative(top, fs.realpathSync(crate)).split(path.sep).join('/');
+  const file = prefix === '' ? 'Cargo.lock' : `${prefix}/Cargo.lock`;
+  const env = { ...process.env };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[name];
+  const git = (...args) => spawnSync('git', ['--no-optional-locks', '-C', top, ...args], { env, maxBuffer: 256 * 1024 * 1024 });
+  const listed = git('ls-tree', '-z', selected, '--', file);
+  if (listed.status !== 0 || listed.error) return `git cannot say whether revision ${selected} tracks ${file}`;
+  const lock = manifest.lock;
+  const origin = isText(lock?.origin) ? lock.origin : 'unrecorded';
+  if (listed.stdout.length > 0) {
+    const blob = git('cat-file', 'blob', `${selected}:${file}`);
+    if (blob.status !== 0 || blob.error) return `git cannot read ${file} of revision ${selected}`;
+    const committed = sha256(blob.stdout);
+    const started = manifest.source?.files?.['Cargo.lock']?.sha256 ?? null;
+    return started === committed ? null : `the ${file} the copy started from (${started?.slice(0, 12) ?? 'none'}) is not the one revision ${selected} tracks (${committed.slice(0, 12)}), so the dependency pins differ`;
+  }
+  if (laterCommit && origin !== 'generated' && origin !== 'absent') {
+    return `revision ${selected} tracks no ${file}, and the copy's lock was not generated by the extraction (its origin is ${origin}): a lock left in the working tree is in no commit, so the equal input trees do not cover it`;
+  }
+  return null;
+}
+
 function resolveRevision(directory, revision) {
   const run = spawnSync('git', ['--no-optional-locks', '-C', directory, 'rev-parse', '--verify', '--quiet', `${revision}^{commit}`], { encoding: 'utf8' });
   return run.status === 0 ? run.stdout.trim() : null;
@@ -2484,6 +2653,7 @@ export function recordExtraction({ projectRoot, out, buildExitCode, oracle, orac
   }
   let inputs = null;
   let manifest = null;
+  let inputTreeCheck = null;
   if (checks.status.ok) {
     const bytes = fs.readFileSync(path.join(copy, 'manifest.json'));
     manifest = JSON.parse(bytes);
@@ -2500,9 +2670,19 @@ export function recordExtraction({ projectRoot, out, buildExitCode, oracle, orac
       reasons.push(`the copy was prepared from ${crate}, which is not in the git working tree of this project`);
     }
     const resolved = resolveRevision(crate, revision);
+    // The tracked lock of the selected revision binds every extraction of it; see lockProblem.
+    const lockReason = manifest.source?.commit && resolved !== null ? lockProblem(crate, resolved, manifest, manifest.source.commit !== resolved) : null;
+    if (lockReason !== null) reasons.push(lockReason);
     if (!manifest.source.commit) reasons.push(`${crate} is not a git checkout, so the extraction cannot be tied to revision ${revision}`);
     else if (manifest.source.commit !== resolved) {
-      reasons.push(`the copy was prepared from commit ${manifest.source.commit}, but the recorded revision ${revision} is ${resolved ?? 'not resolvable there'}`);
+      // A commit on top of the selected revision (the Lean output, the translation patches) is fine while the Rust build
+      // inputs are the same as the selected revision's; when git cannot compare them, the exact commit is still required.
+      const compared = resolved === null ? null : inputTreeDifferences(crate, resolved, manifest.source.commit, manifest.source.inputs);
+      if (compared?.same === true) inputTreeCheck = 'equal-input-trees';
+      else {
+        const mismatch = `the copy was prepared from commit ${manifest.source.commit}, but the recorded revision ${revision} is ${resolved ?? 'not resolvable there'}`;
+        reasons.push(compared === null ? mismatch : `${mismatch}, and the extraction inputs differ from it in ${compared.differing.slice(0, 10).join(', ')}${compared.differing.length > 10 ? ` and ${compared.differing.length - 10} more` : ''}`);
+      }
     }
     if (manifest.source.dirty?.length > 0) reasons.push(`the extraction inputs had uncommitted changes: ${manifest.source.dirty.join(', ')}`);
     inputs = {
@@ -2511,6 +2691,9 @@ export function recordExtraction({ projectRoot, out, buildExitCode, oracle, orac
       crateRoot: crate,
       mode: manifest.mode,
       sourceCommit: manifest.source.commit,
+      // When the copy's commit is not the revision the owner selected, both are recorded, with the reason it is accepted:
+      // the extraction inputs of the two commits are equal.
+      ...(inputTreeCheck === null ? {} : { selectedCommit: resolved, inputTreeCheck }),
       patches: manifest.patches.map(({ file, sha256: hash }) => ({ file, sha256: hash })),
     };
   }
@@ -2560,6 +2743,9 @@ export function recordExtraction({ projectRoot, out, buildExitCode, oracle, orac
     note: NOT_A_PROOF,
   };
   state.extraction = extraction;
+  // A retired boundary whose symbol is in this extraction is opened before the extraction is persisted, so the two are
+  // never recorded apart: there is no moment when this extraction stands and the boundary is still retired.
+  const { reopened, warning } = reasons.length === 0 ? reopenReturnedBoundaries(root, state) : { reopened: [], warning: null };
   const backup = commitState(root, state, state);
   // The record this one replaced could not be read; the state file as it was is kept, and the owner is told where.
   const kept = backup === null ? '' : ` The extraction record that could not be read was replaced; the state file as it was is kept in ${backup}.`;
@@ -2567,7 +2753,34 @@ export function recordExtraction({ projectRoot, out, buildExitCode, oracle, orac
     refuse('extraction-failed', `extraction recorded as failed: ${reasons.join('; ')}${kept === '' ? '' : `.${kept}`}`,
       { extraction, ...(backup === null ? {} : { backup }), nextStep: 'Fix the reasons above and rerun /fvs:auto-extract; a failed extraction is never recorded as success.' });
   }
-  return { code: 'recorded', message: `extraction recorded as succeeded. ${NOT_A_PROOF}${kept}`, extraction, ...(backup === null ? {} : { backup }) };
+  const returned = (reopened.length === 0 ? '' : ` The retired boundary record(s) ${reopened.join(', ')} name a symbol that is in this extraction again, so they are open again; the earlier decision stays in their evidence.`)
+    + (warning === null ? '' : ` Warning: ${warning}`);
+  return { code: 'recorded', message: `extraction recorded as succeeded. ${NOT_A_PROOF}${kept}${returned}`, extraction, ...(reopened.length === 0 ? {} : { reopened }), ...(warning === null ? {} : { warnings: [warning] }), ...(backup === null ? {} : { backup }) };
+}
+
+// A retired boundary whose symbol is in the extraction just recorded is not gone: it is opened again, with its decision
+// moved into its evidence (nothing of the history is dropped). Retired records whose symbol cannot be looked for stay as
+// they are, and the answer carries a warning that they were not looked for. Returns { reopened: ids, warning }.
+function reopenReturnedBoundaries(root, state) {
+  let stored;
+  try {
+    stored = loadExternals(root);
+  } catch (error) {
+    // Nothing is rewritten here; the malformed file is refused where it is read.
+    return { reopened: [], warning: `the externals record could not be read (${firstLine(error.message)}), so retired boundaries were not checked against this extraction` };
+  }
+  const retired = (stored?.records ?? []).filter((record) => record.status === 'retired');
+  if (retired.length === 0) return { reopened: [], warning: null };
+  const found = extractedRustNames(root, state);
+  if (found.problem) return { reopened: [], warning: `retired boundaries were not checked against this extraction (${found.problem})` };
+  const back = new Set(retired.filter((record) => symbolLookup(record.source.symbol, found.names).present === true).map((record) => record.id));
+  if (back.size === 0) return { reopened: [], warning: null };
+  const records = stored.records.map((record) => (back.has(record.id) ? {
+    ...record, status: 'open', decision: null,
+    evidence: [...record.evidence, `reopened ${now()}: its symbol is in the extraction recorded at ${state.extraction.recordedAt}; it was retired by ${record.decision.by} at ${record.decision.at} (${record.decision.evidence})`],
+  } : record));
+  writeAtomic(externalsPath(root), { schema: 'fvs/auto-externals', schemaVersion: 1, records });
+  return { reopened: [...back], warning: null };
 }
 
 // What the extraction engine's crate scan says about the workspace at `commit`. It is read from an export of that
@@ -2669,19 +2882,222 @@ export function recordScope({ projectRoot, release, confirm = false, scan = scan
   return { code: 'recorded', message: `the extraction is recorded as the single crate ${crate}; it was not run again`, extraction: state.extraction };
 }
 
+// The Rust names the recorded extraction translated (every entry of every translation.json it published, local or
+// not), read from the files the extraction recorded by their digest. { problem } when they cannot be established.
+const INVENTORY_COLLECTIONS = ['functions', 'types', 'globals', 'trait_decls', 'trait_impls'];
+function extractedRustNames(root, state) {
+  const { extraction } = state ?? {};
+  if (extraction?.status !== 'succeeded') return { problem: 'no succeeded extraction is recorded' };
+  const rows = extraction.run?.units ?? (extraction.run?.translation ? [extraction.run] : []);
+  if (rows.length === 0) return { problem: 'the recorded extraction holds no extraction attempt, so it names no translated function' };
+  const names = new Set();
+  for (const row of rows) {
+    const { projectPath, sha256: expected } = row.translation ?? {};
+    if (!isText(projectPath)) return { problem: 'a translation.json the extraction recorded is not named' };
+    let bytes;
+    try {
+      bytes = fs.readFileSync(path.resolve(root, projectPath));
+    } catch {
+      return { problem: `${projectPath} cannot be read` };
+    }
+    if (sha256(bytes) !== expected) return { problem: `${projectPath} is not the translation.json the extraction recorded` };
+    let data;
+    try {
+      data = JSON.parse(bytes.toString('utf8'));
+    } catch {
+      return { problem: `${projectPath} is not valid JSON` };
+    }
+    if (!plainObject(data)) return { problem: `${projectPath} does not hold an object` };
+    // Absence is only read from an inventory that was read whole: every entry of every collection the engine publishes names
+    // its Rust item, and a collection or an entry that does not leaves the inventory unknown (an omitted name is not an absent one).
+    let collections = 0;
+    for (const key of INVENTORY_COLLECTIONS) {
+      if (data[key] === undefined) continue;
+      if (!Array.isArray(data[key])) return { problem: `${projectPath} holds ${key} that is not a list` };
+      collections += 1;
+      // A name that is nothing once its leading :: is dropped ("::") names no item either.
+      const bad = data[key].findIndex((entry) => !plainObject(entry) || !isText(entry.rust_name) || !isText(entry.rust_name.replace(/^::/, '')) || entry.rust_name.replace(/^::/, '').startsWith('::'));
+      if (bad >= 0) return { problem: `${key}[${bad}] of ${projectPath} names no Rust item (no rust_name), so the inventory is not read whole` };
+    }
+    if (collections === 0) return { problem: `${projectPath} holds none of ${INVENTORY_COLLECTIONS.join(', ')}` };
+    for (const list of Object.values(data)) {
+      if (Array.isArray(list)) for (const entry of list) if (plainObject(entry) && isText(entry.rust_name)) names.add(entry.rust_name.replace(/^::/, ''));
+    }
+  }
+  return { names };
+}
+
+// Looks a record's source symbol (free text naming Rust paths) up in the extracted names. { present: true } when an
+// extracted name is a path it names, lies under one that it names (a module or type), or the text begins with the
+// extracted name; { present: false } when none is, which is an answer only when every path in the text was read; and
+// { problem } when the text names no Rust path or spells one in a way that is not read here (generics, crate::,
+// self::, super::, unbalanced braces, stray characters), so that absence is never concluded from a spelling that
+// was not understood. A leading :: is dropped from the record's paths and from every extracted name, and a brace group such as a::{b, c} or a::{impl Debug for T}::f
+// is read as the path before the brace, so the check errs towards "present".
+const RUST_SEGMENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+function symbolLookup(symbol, names) {
+  const plain = symbol.replace(/^::/, '');
+  let flat = '';
+  let depth = 0;
+  for (const character of symbol) {
+    if (character === '{') {
+      if (depth === 0) flat += '{}';
+      depth += 1;
+    } else if (character === '}') {
+      depth -= 1;
+      if (depth < 0) return { problem: 'its source has an unbalanced brace' };
+    } else if (depth === 0) flat += character;
+  }
+  if (depth !== 0) return { problem: 'its source has an unbalanced brace' };
+  const paths = [];
+  for (const token of flat.split(/[\s,;()\x60]+/).filter((piece) => piece.includes('::'))) {
+    let before = token;
+    const brace = token.indexOf('{}');
+    if (brace >= 0) {
+      if (brace < 2 || token.slice(brace - 2, brace) !== '::') return { problem: `its source spells the path ${token} in a form that is not read` };
+      before = token.slice(0, brace - 2);
+    }
+    const segments = before.replace(/^::/, '').split('::');
+    if (!segments.every((segment) => RUST_SEGMENT.test(segment)) || ['crate', 'self', 'super'].includes(segments[0])) {
+      return { problem: `its source spells the path ${token} in a form that is not read` };
+    }
+    paths.push(segments.join('::'));
+  }
+  if (paths.length === 0) return { problem: 'its source names no Rust path (a::b)' };
+  for (const name of names) {
+    if (plain === name || plain.startsWith(`${name} `) || paths.some((rustPath) => name === rustPath || name.startsWith(`${rustPath}::`))) return { present: true };
+  }
+  // An extracted name may spell an impl item with a brace group (a::{impl Debug for T}::f) where the record spells it
+  // as a type path (a::T::f). When such a name starts and ends like a path of the record, absence is not established.
+  const shape = (text) => text.replace(/\{[^{}]*\}/g, '{}').split('::');
+  for (const name of names) {
+    if (!name.includes('{')) continue;
+    const parts = shape(name);
+    for (const rustPath of paths) {
+      const own = rustPath.split('::');
+      if (parts[0] === own[0] && parts.at(-1) === own.at(-1)) return { problem: `the extraction holds the braced name ${name}, which may spell ${rustPath} differently` };
+    }
+  }
+  return { present: false };
+}
+
+// What stops a record from being retired or kept retired, for each submitted record against the stored one. A record is
+// retired only when it is already recorded, its source and model are the recorded ones (a retirement cannot swap in
+// another symbol to check), its earlier evidence is kept and extended, and the engine finds its symbol absent from the
+// current recorded extraction. A retired record that moves on keeps its evidence too: nothing is rewritten.
+function retirementProblems(root, state, records, stored) {
+  const problems = [];
+  let names;
+  for (const record of records) {
+    const was = stored.get(record.id);
+    // Lines the engine wrote about a decision or a retirement stay as history after the record has left retired, too.
+    const engineHistory = was?.evidence.some((entry) => /^(decision replaced|reopened) /.test(entry)) === true;
+    if (record.status !== 'retired' && was?.status !== 'retired' && !engineHistory) continue;
+    const prefixKept = was === undefined || was.evidence.every((entry, at) => record.evidence[at] === entry);
+    if (!prefixKept) problems.push(`${record.id}: its earlier evidence is history of a retired record and is kept as it is; add the new evidence after it`);
+    // A retirement decision is history: it is not edited in place (a record that moves on keeps it in its evidence), and
+    // neither is the decision of a record that has left retired, whose evidence carries the engine's lines for good.
+    if (was !== undefined && record.status === was.status && (was.status === 'retired' || engineHistory) && !isDeepStrictEqual(record.decision, was.decision)) {
+      problems.push(was.status === 'retired'
+        ? `${record.id}: its stored retirement decision (by ${was.decision?.by} at ${was.decision?.at}) cannot be changed; to decide again, move the record to another status first`
+        : `${record.id}: its decision is kept as it is once a retirement is part of its history; to decide again, move the record to another status first`);
+    }
+    if (record.status !== 'retired') continue;
+    if (was === undefined) {
+      problems.push(`${record.id}: only a boundary that is already recorded can be retired; record it first`);
+      continue;
+    }
+    if (!isDeepStrictEqual(record.source, was.source) || !isDeepStrictEqual(record.model, was.model)) {
+      problems.push(`${record.id}: retiring a record cannot change its source or model; the symbol checked is the recorded one`);
+      continue;
+    }
+    if (was.status === 'retired') continue;
+    if (record.evidence.length <= was.evidence.length) problems.push(`${record.id}: retiring needs new evidence after the recorded evidence, saying why the boundary is gone`);
+    names ??= extractedRustNames(root, state);
+    if (names.problem) {
+      problems.push(`${record.id}: it cannot be checked against the recorded extraction (${names.problem})`);
+      continue;
+    }
+    const found = symbolLookup(was.source.symbol, names.names);
+    if (found.problem) problems.push(`${record.id}: ${found.problem}, so its absence from the extraction cannot be established; keep it as it is`);
+    else if (found.present) problems.push(`${record.id}: its source symbol is still in the recorded extraction, so the boundary is not gone; keep it open, accepted or blocked`);
+  }
+  return problems;
+}
+
 export function recordExternals({ projectRoot, records }) {
   const root = projectDirectory(projectRoot);
-  requireState(root);
+  const state = requireState(root);
   const errors = externalsErrors(records);
   if (errors.length > 0) refuse('invalid-input', `invalid externals record: ${errors.join('; ')}`, { errors });
   const kept = new Set(records.map((record) => record.id));
-  const lost = (loadExternals(root)?.records ?? []).map((record) => record.id).filter((id) => !kept.has(id));
+  const storedRecords = loadExternals(root)?.records ?? [];
+  const lost = storedRecords.map((record) => record.id).filter((id) => !kept.has(id));
   if (lost.length > 0) {
     refuse('record-loss', `the new externals record drops ${lost.join(', ')}; a boundary is never deleted, only moved to another status`,
       { lost, nextStep: 'Resubmit every recorded boundary, changing only what the owner decided.' });
   }
-  writeAtomic(externalsPath(root), { schema: 'fvs/auto-externals', schemaVersion: 1, records });
-  return { code: 'recorded', message: `${records.length} boundary record(s) written to ${externalsPath(root)}` };
+  const unretirable = retirementProblems(root, state, records, new Map(storedRecords.map((record) => [record.id, record])));
+  if (unretirable.length > 0) refuse('retirement-refused', `a retired record is not accepted: ${unretirable.join('; ')}`, { problems: unretirable });
+  // The decision a retirement replaces, or that replaces a retirement, is history on every move into or out of retired, the
+  // same decision included: it is appended to the record's evidence (the stored evidence stays the prefix, for good), and the
+  // caller's next submission carries the line.
+  const storedById = new Map(storedRecords.map((record) => [record.id, record]));
+  const kept_ = [];
+  const written = records.map((record) => {
+    const was = storedById.get(record.id);
+    const crossing = was !== undefined && was.status !== record.status && (was.status === 'retired' || record.status === 'retired');
+    if (!crossing) return record;
+    kept_.push(record.id);
+    return { ...record, evidence: [...record.evidence, was.decision
+      ? `decision replaced ${now()}: it was ${was.status}, decided by ${was.decision.by} at ${was.decision.at} (${was.decision.evidence})`
+      : `decision replaced ${now()}: it was ${was.status}, with no decision recorded`] };
+  });
+  writeAtomic(externalsPath(root), { schema: 'fvs/auto-externals', schemaVersion: 1, records: written });
+  return { code: 'recorded', message: `${records.length} boundary record(s) written to ${externalsPath(root)}${kept_.length === 0 ? '' : `; the earlier decision of ${kept_.join(', ')} was appended to its evidence, so the next submission must carry that line`}`,
+    ...(kept_.length === 0 ? {} : { decisionsKept: kept_ }) };
+}
+
+// The retired records that the current extraction does not show to be gone, with why. It never throws: whatever
+// cannot be read or understood leaves the record unverified. The trust text of the pull request body asks it through
+// unverifiedRetiredRecords, so that it and read-state stand on the same answer.
+function unverifiedRetirements(root, state, records) {
+  const retired = records.filter((record) => record.status === 'retired');
+  const result = new Map();
+  if (retired.length === 0) return result;
+  let found;
+  try {
+    found = extractedRustNames(root, state);
+  } catch (error) {
+    found = { problem: `the extraction inventory cannot be read (${firstLine(error.message)})` };
+  }
+  for (const record of retired) {
+    if (found.problem) {
+      result.set(record.id, `the retirement cannot be checked against the current extraction (${found.problem})`);
+      continue;
+    }
+    let lookup;
+    try {
+      lookup = symbolLookup(record.source.symbol, found.names);
+    } catch {
+      lookup = { problem: 'its source symbol cannot be read' };
+    }
+    if (lookup.problem) result.set(record.id, `${lookup.problem}, so its retirement cannot be checked`);
+    else if (lookup.present) result.set(record.id, 'its symbol is in the current extraction');
+  }
+  return result;
+}
+
+// The same answer for the bundle: a state that cannot be read leaves every retired record unverified, never verified.
+export function unverifiedRetiredRecords(projectRoot, records) {
+  const root = projectDirectory(projectRoot);
+  let state = null;
+  try {
+    state = loadState(root);
+  } catch {
+    state = null;
+  }
+  return unverifiedRetirements(root, state, records);
 }
 
 // A path relative to the project root (or absolute) naming an existing file
@@ -2713,7 +3129,7 @@ function committedSpec(root, commit, file) {
     refuse('invalid-input', `--spec-file must name a file inside the project root ${root}: ${file}`);
   }
   const specFile = relative.split(path.sep).join('/');
-  const bytes = bytesAt(root, commit, specFile);
+  const bytes = blobAt(root, commit, specFile);
   if (bytes === null) refuse('invalid-input', `--spec-file ${file} is not a file in commit ${commit}`);
   return { relative: specFile, bytes };
 }
@@ -2755,8 +3171,11 @@ export function recordSpec({ projectRoot, specFile, items, round, verdict, revie
   const root = projectDirectory(projectRoot);
   if (!Object.hasOwn(SPEC_VERDICTS, verdict)) refuse('usage', `--verdict must be ${Object.keys(SPEC_VERDICTS).join(', ')}`);
   if (!Number.isInteger(round) || round < 1) refuse('usage', '--round must be a positive integer');
-  const ids = idList(items, '--items');
-  if (ids.length === 0) refuse('usage', '--items must name at least one item');
+  const ids = items === undefined ? [] : idList(items, '--items');
+  // Only a file of shared definitions may be reviewed with no items; it must also hold no recall statement (checked below).
+  if (ids.length === 0 && !isDefsFile(path.relative(root, path.resolve(root, specFile ?? '')).split(path.sep).join('/'))) {
+    refuse('usage', '--items must name at least one item (only a Specs/Defs file with no recall statement may leave it out)');
+  }
   const context = crateContext(root);
   if (context) checkSpecItems(context, ids);
   let resolved = null;
@@ -2765,6 +3184,9 @@ export function recordSpec({ projectRoot, specFile, items, round, verdict, revie
     if (resolved === null) refuse('invalid-input', `--commit ${commit} is not a local commit: fetch the branch first`);
   }
   const spec = resolved === null ? projectFile(root, specFile, '--spec-file') : committedSpec(root, resolved, specFile);
+  if (ids.length === 0 && recalledStatements((resolved === null ? fs.readFileSync(spec.real) : spec.bytes).toString('utf8')).size > 0) {
+    refuse('invalid-input', `${spec.relative} holds recall statements, so --items must name the items it states; only a Specs/Defs file with no recall statement is reviewed without items`);
+  }
   const reviewFile = projectFile(root, review, '--review');
   const row = {
     specFile: spec.relative, items: ids, outOfScope: idList(outOfScope, '--out-of-scope'), round, verdict,
@@ -2813,7 +3235,15 @@ export function listItems({ projectRoot, translation, scope, crate }) {
   }
   const badAt = data.functions.findIndex((entry) => !plainObject(entry) || !isText(entry.rust_name) || !isText(entry.lean_name));
   if (badAt >= 0) refuse('invalid-input', `${file}: functions[${badAt}] must be an object with a rust_name and a lean_name`);
-  const scopes = idList(scope, '--scope');
+  const given = idList(scope, '--scope');
+  // A leading `crate::` stands for the crate translation.json names; a bare `crate` is left alone (it can be a folder).
+  const scopes = given.map((prefix) => {
+    if (!prefix.startsWith('crate::')) return prefix;
+    if (!isText(data.crate)) {
+      refuse('invalid-input', `--scope ${prefix} starts with crate::, but ${file} names no crate: write the crate name instead (for example libcrux_hmac::${prefix.slice('crate::'.length)})`);
+    }
+    return prefix === 'crate::' ? data.crate : `${data.crate}::${prefix.slice('crate::'.length)}`;
+  });
   const inScope = (entry) => scopes.length === 0 || scopes.some((prefix) => {
     const source = entry.source?.file;
     return entry.rust_name === prefix || entry.rust_name.startsWith(`${prefix}::`)
@@ -2828,7 +3258,8 @@ export function listItems({ projectRoot, translation, scope, crate }) {
   })).sort((a, b) => (a.source?.file ?? '').localeCompare(b.source?.file ?? '') || (a.source?.beginLine ?? 0) - (b.source?.beginLine ?? 0) || a.rustName.localeCompare(b.rustName));
   return {
     code: 'ok', message: `${items.length} translated local function(s) in scope, from ${file}`,
-    translation: file, translationSha256: sha256(bytes), crate: typeof data.crate === 'string' ? data.crate : null, scope: scopes,
+    translation: file, translationSha256: sha256(bytes), crate: typeof data.crate === 'string' ? data.crate : null, scope: given,
+    ...(scopes.some((prefix, at) => prefix !== given[at]) ? { resolvedScope: scopes } : {}),
     excluded: { notLocal: data.functions.length - local.length, outOfScope: local.length - chosen.length },
     visibility: 'not recorded: translation.json holds no visibility, so these are candidates; confirm each against the Rust source (pub, pub(crate) or private) before calling it public API',
     items,
@@ -2847,34 +3278,34 @@ export function specStatus({ projectRoot, commit }) {
     if (resolved === null) refuse('invalid-input', `--commit ${commit} is not a local commit: fetch the branch first`);
   }
   const specs = loadSpecs(root);
-  const current = new Map();
-  for (const row of specs?.specs ?? []) current.set(row.specFile, { row, rounds: (current.get(row.specFile)?.rounds ?? 0) + 1 });
   const owner = ownerChangesOf(specs);
-  const specFiles = [...current.values()].map(({ row, rounds }) => {
-    let bytes = null;
-    if (resolved !== null) bytes = bytesAt(root, resolved, row.specFile);
-    else {
-      try {
-        bytes = fs.readFileSync(path.join(root, row.specFile));
-      } catch {
-        // a missing spec file is stale
-      }
-    }
-    const ownerChange = OWNER_CHANGES[owner.get(row.specFile)] ?? null;
+  const specFiles = classifySpecRows(root, specs, resolved).map((entry) => {
+    const { row } = entry;
+    // A pruned or superseded disposition describes a file that is gone; a file that is back is judged on its own bytes, and a
+    // superseded one holds only while another reviewed file still covers every item (the classifier works that out each time).
+    const stored = owner.get(row.specFile);
+    const change = isGone(stored) && entry.state !== 'missing' ? undefined : stored === 'superseded' && !entry.superseded ? undefined : stored;
+    const ownerChange = OWNER_CHANGES[change] ?? null;
     return { specFile: row.specFile, items: row.items, outOfScope: row.outOfScope.map((id) => ({ id, label: 'out of scope (noted by agent)' })),
-      verdict: row.verdict, round: row.round, label: ownerChange ?? SPEC_VERDICTS[row.verdict](row.round), rounds, review: row.review,
-      stale: bytes === null || sha256(bytes) !== row.specSha256, missing: bytes === null, ownerChange };
+      verdict: row.verdict, round: row.round, label: ownerChange ?? (entry.superseded ? OWNER_CHANGES.superseded : SPEC_VERDICTS[row.verdict](row.round)), rounds: entry.rounds, review: row.review,
+      stale: entry.stale, missing: entry.state === 'missing', ownerChange,
+      ...(entry.superseded ? { superseded: true } : {}), ...(entry.dropped.length > 0 && row.items.length > 0 ? { dropped: entry.dropped } : {}) };
   });
-  // A file the owner pruned at the merge never holds a later PR.
-  const live = specFiles.filter((file) => owner.get(file.specFile) !== 'pruned');
-  const ready = (files) => files.some((file) => file.verdict === 'pass') && !files.some((file) => file.verdict === 'changes' || file.stale);
+  // A file the owner pruned at the merge, or that another reviewed file replaced, never holds a PR.
+  const live = specFiles.filter((file) => !(file.missing && owner.get(file.specFile) === 'pruned') && file.superseded !== true);
+  // Shared definitions (no items) never make a PR ready on their own: a pass needs a reviewed file that states items.
+  const ready = (files) => files.some((file) => file.verdict === 'pass' && file.items.length > 0) && !files.some((file) => file.verdict === 'changes' || file.stale);
   const blocked = specFiles.filter((file) => file.verdict === 'blocked').map((file) => file.specFile);
+  // Every tracked Lean file with a recall statement needs a review row; one without it is a statement nobody reviewed.
+  // With no row recorded at all the PR is not ready anyway, so nothing is listed.
+  const scan = specFiles.length === 0 ? { files: [] } : unrecordedRecallFiles(root, resolved, new Set(specFiles.map((file) => file.specFile)));
   // With several crates, every crate needs its own reviewed spec files before the PR is ready.
   const context = crateContext(root);
   const crates = context ? specCrates(context, specFiles, live, ready) : null;
-  const readyForPr = ready(live) && (crates === null || crates.units.every((unit) => unit.ready));
+  const readyForPr = ready(live) && (crates === null || crates.units.every((unit) => unit.ready)) && scan.files?.length === 0 && !scan.problem;
   return { code: 'ok', message: `${specFiles.length} spec file(s) recorded in ${specsPath(root)}`, ...(resolved === null ? {} : { commit: resolved }),
-    specFiles: crates ? specFiles.map((file) => ({ ...file, crates: crateNames(context, file.items) })) : specFiles, ...(crates ? { crates } : {}), readyForPr, blocked };
+    specFiles: crates ? specFiles.map((file) => ({ ...file, crates: crateNames(context, file.items) })) : specFiles, ...(crates ? { crates } : {}), readyForPr, blocked,
+    ...(scan.files?.length > 0 ? { unrecorded: scan.files } : {}), ...(scan.problem ? { unlisted: scan.problem } : {}) };
 }
 
 // The target crates an item list belongs to, providers first.
@@ -2908,13 +3339,172 @@ function bytesAt(root, commit, relative) {
   return run.status === 0 ? run.stdout : null;
 }
 
+// The bytes of a project-root-relative file at a commit, null when the commit has no such file, and a refusal when git
+// cannot say (a missing blob and an unreadable repository are different answers: only the first means the file is gone).
+function blobAt(root, commit, relative) {
+  const git = (...args) => spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', '-C', root, ...args], { maxBuffer: 64 * 1024 * 1024 });
+  const unreadable = (run) => refuse('git-unreadable', `git could not read ${relative} at ${commit}: ${firstLine(String(run.stderr ?? '')) || run.error?.message || `exit ${run.status}`}`,
+    { nextStep: 'Fix the repository (or fetch the commit), then rerun; a file git cannot read is never treated as removed.' });
+  const listed = git('ls-tree', '-z', commit, '--', `./${relative}`);
+  if (listed.error || listed.status !== 0) return unreadable(listed);
+  const entry = /^\d+ blob ([0-9a-f]{40,64})\t/.exec(String(listed.stdout).split('\0')[0]);
+  if (entry === null) return null;
+  const blob = git('cat-file', 'blob', entry[1]);
+  if (blob.error || blob.status !== 0) return unreadable(blob);
+  return blob.stdout;
+}
+
+// Whether the commit tracks the path, or a folder above it, as a symbolic link (git mode 120000). A link is never read for a
+// Lean statement, so the commit and the disk answer alike (see reachedByLink); a file git cannot list at the commit is not
+// a link here, and blobAt refuses.
+function isLinkAt(root, commit, relative) {
+  const parts = relative.split('/');
+  return parts.some((_, at) => {
+    const listed = spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', '-C', root, 'ls-tree', '-z', commit, '--', `./${parts.slice(0, at + 1).join('/')}`], { maxBuffer: 64 * 1024 * 1024 });
+    return listed.status === 0 && /^120000 /.test(String(listed.stdout).split('\0')[0]);
+  });
+}
+
+// Whether the file on disk is reached through a symbolic link, the file itself or any folder above it (each component is
+// looked at without following it, so a link that goes nowhere counts). False for a file that is simply not there.
+function reachedByLink(root, relative) {
+  let at = root;
+  for (const part of relative.split('/')) {
+    at = path.join(at, part);
+    try {
+      if (fs.lstatSync(at).isSymbolicLink()) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+// Where each current spec row stands at the judged commit (the files on disk when there is none), as one verdict for
+// every reader of the spec rows:
+//   state       present, missing (the file is not there) or unreadable (a symbolic link is never read, at a commit or on disk);
+//   stale       the file changed after its review, or is missing and no other file replaces it;
+//   superseded  the file is missing, but it states nothing (Specs/Defs) or every item of it is covered, as an item or as
+//               out of scope, by another file that is present, has exactly its reviewed bytes and passes. It is worked out
+//               again at every judgement, from the files as they are now: the superseded disposition a merge recorded
+//               never stands in for it, so a covering file that later stops stating an item gives the item back as dropped;
+//   dropped     the items of a missing file that nothing covers;
+//   gone        the file is missing and the owner pruned it or another reviewed file still replaces it: it holds nothing.
+// A file the owner changed at the last spec merge and has not touched since is not stale (the owner's merge accepted it),
+// but it covers nothing: only the reviewed bytes are what a review said. Recording a merge passes `atMerge` to judge the
+// raw bytes instead.
+function classifySpecRows(root, specs, commit, { atMerge = false } = {}) {
+  const owner = atMerge ? new Map() : ownerChangesOf(specs);
+  const merge = atMerge ? null : landedSpecPr(specs);
+  const mergeLocal = merge !== null && resolveRevision(root, merge.mergeCommit) !== null;
+  const rows = new Map();
+  for (const row of specs?.specs ?? []) rows.set(row.specFile, { row, rounds: (rows.get(row.specFile)?.rounds ?? 0) + 1 });
+  const read = (at, file) => {
+    if (at !== null) {
+      if (isLinkAt(root, at, file)) return { state: 'unreadable' };
+      const bytes = blobAt(root, at, file);
+      return bytes === null ? { state: 'missing' } : { state: 'present', bytes };
+    }
+    try {
+      if (reachedByLink(root, file)) return { state: 'unreadable' };
+      return { state: 'present', bytes: fs.readFileSync(path.join(root, file)) };
+    } catch (error) {
+      return { state: ['ENOENT', 'ENOTDIR'].includes(error.code) ? 'missing' : 'unreadable' };
+    }
+  };
+  const entries = [...rows.values()].map(({ row, rounds }) => {
+    const found = read(commit, row.specFile);
+    const reviewed = found.state === 'present' && sha256(found.bytes) === row.specSha256;
+    // Untouched since the owner's merge: the same bytes as the merge commit holds.
+    const accepted = found.state === 'present' && !reviewed && owner.get(row.specFile) === 'owner-changed' && mergeLocal
+      && (() => { const merged = blobAt(root, merge.mergeCommit, row.specFile); return merged !== null && sha256(merged) === sha256(found.bytes); })();
+    return { row, rounds, state: found.state, reviewed, current: reviewed || accepted, change: owner.get(row.specFile) ?? null };
+  });
+  const covered = new Set(entries.filter((entry) => entry.state === 'present' && entry.reviewed && entry.row.verdict === 'pass')
+    .flatMap((entry) => [...entry.row.items, ...entry.row.outOfScope]));
+  return entries.map((entry) => {
+    // Only a pruned file is exempt for good; every other missing file is held to what covers it now.
+    const lost = entry.state === 'missing' && entry.change !== 'pruned';
+    const dropped = lost ? entry.row.items.filter((id) => !covered.has(id)) : [];
+    const superseded = lost && dropped.length === 0;
+    return { ...entry, dropped, superseded, gone: entry.state === 'missing' && (entry.change === 'pruned' || superseded), stale: entry.state === 'present' ? !entry.current : !superseded };
+  });
+}
+
+// The tracked Lean files at the judged commit (the index and the files on disk without one) that hold a `recall`
+// statement, as the shared Lean reader of the build check finds them (comments stripped, a statement over several
+// lines included), and have no review row at all: a statement nobody reviewed. { files }. A repository git cannot read
+// is a refusal (git-unreadable), never an empty answer; with no git repository there are no tracked files, so none
+// is found.
+function unrecordedRecallFiles(root, commit, recorded) {
+  const git = (args, input) => spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', '-C', root, ...args],
+    { maxBuffer: 256 * 1024 * 1024, ...(input === undefined ? {} : { input }) });
+  const unreadable = (run, what) => refuse('git-unreadable', `git could not ${what}: ${firstLine(String(run.stderr ?? '')) || run.error?.message || `exit ${run.status}`}`,
+    { nextStep: 'Fix the repository (or fetch the commit), then rerun; a repository git cannot read is never treated as holding no unreviewed statement.' });
+  const listed = commit === null ? git(['ls-files', '-z', '--', '.']) : git(['ls-tree', '-r', '-z', commit, '--', '.']);
+  if (listed.error || listed.status !== 0) {
+    if (listed.status === 128 && /not a git repository/i.test(String(listed.stderr))) return { files: [] };
+    return unreadable(listed, 'list the Lean files');
+  }
+  const candidates = [];
+  const links = [];
+  for (const entry of String(listed.stdout).split('\0').filter(Boolean)) {
+    if (commit === null) {
+      if (!entry.endsWith('.lean')) continue;
+      // A tracked link is a link on disk as at a commit, and a link is never read through.
+      if (reachedByLink(root, entry)) {
+        if (!recorded.has(entry)) links.push(entry);
+        continue;
+      }
+      candidates.push({ file: entry });
+      continue;
+    }
+    const match = /^(\d+) blob ([0-9a-f]{40,64})\t(.*)$/s.exec(entry);
+    if (match === null || !match[3].endsWith('.lean')) continue;
+    if (match[1] === '120000') {
+      if (!recorded.has(match[3])) links.push(match[3]);
+      continue;
+    }
+    candidates.push({ file: match[3], blob: match[2] });
+  }
+  const unrecorded = candidates.filter((candidate) => !recorded.has(candidate.file));
+  const texts = new Map();
+  if (commit === null) {
+    for (const { file } of unrecorded) {
+      try {
+        texts.set(file, fs.readFileSync(path.join(root, file), 'utf8'));
+      } catch (error) {
+        if (!['ENOENT', 'ENOTDIR'].includes(error.code)) refuse('git-unreadable', `${file} cannot be read: ${error.message}`);
+      }
+    }
+  } else if (unrecorded.length > 0) {
+    const batch = git(['cat-file', '--batch'], unrecorded.map(({ blob }) => blob).join('\n') + '\n');
+    if (batch.error || batch.status !== 0) return unreadable(batch, 'read the Lean files');
+    const out = batch.stdout;
+    let at = 0;
+    for (const { file, blob } of unrecorded) {
+      const lineEnd = out.indexOf(10, at);
+      const header = lineEnd < 0 ? null : /^([0-9a-f]+) (\w+) (\d+)$/.exec(out.toString('utf8', at, lineEnd));
+      if (header === null || header[1] !== blob || header[2] !== 'blob') {
+        return refuse('git-unreadable', `git could not read ${file} at ${commit}`, { nextStep: 'Fix the repository (or fetch the commit), then rerun; a file git cannot read is never treated as holding no statement.' });
+      }
+      const size = Number(header[3]);
+      texts.set(file, out.toString('utf8', lineEnd + 1, lineEnd + 1 + size));
+      at = lineEnd + 1 + size + 1;
+    }
+  }
+  return { files: [...texts].filter(([, text]) => recalledStatements(text).size > 0).map(([file]) => file).sort(),
+    ...(links.length === 0 ? {} : { problem: `${links.sort().join(', ')} ${links.length === 1 ? 'is a tracked symbolic link' : 'are tracked symbolic links'} to a Lean file, and no statement is read through a link: replace ${links.length === 1 ? 'it' : 'each'} with the file itself` }) };
+}
+
 // Records a draft PR the orchestrator opened. Only a mismatch the engine can
 // see is reported, as a warning: it never calls GitHub and never refuses a PR.
 export function recordPr({ projectRoot, kind, url, branch, head, merged = false, mergeCommit }) {
   const root = projectDirectory(projectRoot);
   if (!PR_KINDS.includes(kind)) refuse('usage', `--kind must be ${PR_KINDS.join(' or ')}`);
   if (merged) return recordMerge(root, kind, mergeCommit);
-  for (const [flag, value] of [['--url', url], ['--branch', branch], ['--head', head]]) if (!value) refuse('usage', `${flag} is required`);
+  for (const [flag, value] of [['--branch', branch], ['--head', head]]) if (!value) refuse('usage', `${flag} is required`);
+  if (url !== undefined && !isText(url)) refuse('usage', '--url must be a URL');
   const warnings = [];
   const commit = resolveRevision(root, head);
   if (kind === 'spec') {
@@ -2926,18 +3516,27 @@ export function recordPr({ projectRoot, kind, url, branch, head, merged = false,
       warnings.push(`the head ${head} is not a local commit, so the recorded spec files were not compared with it; fetch the PR branch to compare`);
     } else {
       const specs = loadSpecs(root);
-      const owner = ownerChangesOf(specs);
-      for (const row of currentSpecRows(specs).filter((entry) => owner.get(entry.specFile) !== 'pruned')) {
-        const bytes = bytesAt(root, commit, row.specFile);
-        if (bytes === null) warnings.push(`${row.specFile} is not in the PR head`);
-        else if (sha256(bytes) !== row.specSha256) warnings.push(`${row.specFile} in the PR head differs from the reviewed bytes`);
+      // A file another reviewed file replaced says nothing; a file the owner changed at the last merge and nobody touched
+      // since is the owner's accepted text, not a difference from the review.
+      for (const entry of classifySpecRows(root, specs, commit).filter((one) => !one.gone)) {
+        if (entry.state === 'missing') warnings.push(`${entry.row.specFile} is not in the PR head`);
+        else if (entry.stale) warnings.push(`${entry.row.specFile} in the PR head differs from the reviewed bytes`);
       }
     }
+    if (status.unrecorded) warnings.push(`${status.unrecorded.join(', ')} hold${status.unrecorded.length === 1 ? 's' : ''} a recall statement but no review is recorded for ${status.unrecorded.length === 1 ? 'it' : 'them'}`);
+    if (status.unlisted) warnings.push(status.unlisted);
   }
   const base = loadSpecs(root);
-  const pr = { kind, url, branch, head: commit ?? head, recordedAt: new Date().toISOString() };
+  const pr = { kind, ...(url === undefined ? {} : { url }), branch, head: commit ?? head, recordedAt: new Date().toISOString() };
+  // A URL given later for the open PR already recorded on this branch and head completes that record: no second row.
+  const open = lastPr(base, kind);
+  if (url !== undefined && open && !open.merged && !isText(open.url) && open.branch === branch && open.head === pr.head) {
+    const completed = { ...open, url };
+    commitState(root, base, { ...base, prs: base.prs.map((entry) => (entry === open ? completed : entry)) }, specsPath(root));
+    return { code: 'recorded', message: `draft ${kind} PR URL recorded for branch ${branch}: ${url}`, pr: completed, warnings };
+  }
   commitState(root, base, { ...(base ?? { schema: 'fvs/auto-specs', schemaVersion: 1, specs: [] }), prs: [...(base?.prs ?? []), pr] }, specsPath(root));
-  return { code: 'recorded', message: `draft ${kind} PR recorded: ${url}`, pr, warnings };
+  return { code: 'recorded', message: `draft ${kind} PR recorded: ${prName(pr)}${url === undefined ? ' (no URL is recorded yet: record the same branch and head again with --url once there is one)' : ''}`, pr, warnings };
 }
 
 // The owner merged the PR; the orchestrator read the merge commit from GitHub.
@@ -2951,12 +3550,16 @@ function recordMerge(root, kind, mergeCommit) {
   const base = loadSpecs(root);
   const open = lastPr(base, kind);
   const warnings = open && !open.merged ? [] : [`no open draft ${kind} PR is recorded; the merge is recorded on its own`];
-  const pr = { kind, merged: true, mergeCommit: commit, ...(open && !open.merged ? { url: open.url } : {}), recordedAt: new Date().toISOString() };
+  const pr = { kind, merged: true, mergeCommit: commit, ...(open && !open.merged && isText(open.url) ? { url: open.url } : {}), recordedAt: new Date().toISOString() };
   if (kind === 'spec') {
-    pr.ownerChanges = currentSpecRows(base).flatMap((row) => {
-      const bytes = bytesAt(root, commit, row.specFile);
-      if (bytes === null) return [{ specFile: row.specFile, change: 'pruned' }];
-      return sha256(bytes) === row.specSha256 ? [] : [{ specFile: row.specFile, change: 'owner-changed' }];
+    // A file the merge removed is pruned by the owner unless a reviewed file replaced it (a rename): that is superseded.
+    // A file an earlier landing already recorded as pruned or superseded keeps that disposition while it stays absent: any
+    // other file (an owner edit included) that disappears now is classified from what covers it. (A superseded file is judged again at every reading and
+    // reports its items dropped when nothing covers them; a pruned one is the owner's decision and is not.)
+    const earlier = ownerChangesOf(base);
+    pr.ownerChanges = classifySpecRows(root, base, commit, { atMerge: true }).flatMap((entry) => {
+      if (entry.state === 'missing') return [{ specFile: entry.row.specFile, change: isGone(earlier.get(entry.row.specFile)) ? earlier.get(entry.row.specFile) : (entry.superseded ? 'superseded' : 'pruned') }];
+      return entry.reviewed ? [] : [{ specFile: entry.row.specFile, change: 'owner-changed' }];
     });
     if (currentSpecRows(base).length === 0) warnings.push('no reviewed spec file is recorded, so the merged statements were not compared with reviewed bytes');
     warnings.push(...pr.ownerChanges.map((entry) => `${entry.specFile}: ${OWNER_CHANGES[entry.change]}`));
@@ -3030,7 +3633,7 @@ const STATE_COMMANDS = {
     return recordExternals({ projectRoot: flags['project-root'], records: readInput(flags.input) });
   },
   'record-spec': (argv) => {
-    const flags = stateFlags(argv, ['spec-file', 'items', 'round', 'verdict', 'review'], [], ['out-of-scope', 'commit']);
+    const flags = stateFlags(argv, ['spec-file', 'round', 'verdict', 'review'], [], ['items', 'out-of-scope', 'commit']);
     if (!/^\d+$/.test(flags.round)) refuse('usage', '--round must be a positive integer');
     return recordSpec({ projectRoot: flags['project-root'], specFile: flags['spec-file'], items: flags.items, round: Number(flags.round),
       verdict: flags.verdict, review: flags.review, outOfScope: flags['out-of-scope'], commit: flags.commit });

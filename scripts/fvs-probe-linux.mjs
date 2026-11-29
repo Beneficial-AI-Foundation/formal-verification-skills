@@ -257,7 +257,7 @@ export function planLinuxSandbox({
   readOnlyPaths = [], projectSource = null, toolPaths = null,
 }) {
   if (process.platform !== 'linux' || process.arch !== 'x64') {
-    fail('Linux confinement requires Linux x64; use the Linux toolchain inside WSL2');
+    fail(`Linux confinement requires Linux x64${process.platform === 'win32' ? '; use the Linux toolchain inside WSL2' : `; this host is ${process.platform} ${process.arch}, so no confined run is attempted`}`);
   }
   if (!['read-only', 'extract'].includes(mode)) fail('mode must be read-only or extract');
   if (!Array.isArray(commandArgs) || commandArgs.some((x) => typeof x !== 'string' || x.includes('\0'))) {
