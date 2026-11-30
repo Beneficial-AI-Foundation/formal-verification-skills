@@ -12,7 +12,7 @@ text for people. It reads only, writes nothing, never calls GitHub and carries n
 or dispatch authority.
 
 ```text
-node <installed-scripts>/fvs-auto-bundle.mjs trust --project-root DIR --commit SHA [--notes FILE] [--format markdown|json]
+node <installed-scripts>/fvs-auto-bundle.mjs trust --project-root DIR --commit SHA [--notes FILE] [--format markdown|json] [--full] [--full-out FILE]
 ```
 
 Run it after the build check has written its receipt for `SHA`, and paste the markdown into the body
@@ -25,7 +25,7 @@ Inputs, all under `.formalising/auto-fv/`:
 | Record | What the section takes from it |
 |---|---|
 | `build-check/SHA.json` | The commit, the verdict label and each statement's `#print axioms` list. The receipt must be the one for exactly `SHA`. A statement that was not built adds nothing to the counts and is named. The receipt counts as an acceptance only when the engine counts it (its version, the Lean-level comparison, the externals records it relied on and the Lean checks of stitched files, as `read-state` judges them): otherwise the axiom lists are still shown, but the section says `Build check: not accepted (REASON)` and never that the build check accepted the commit. |
-| `externals.json` | Every boundary record with its kind, status and decision. A missing file is refused when a statement rests on an axiom beyond Lean's three. |
+| `externals.json` | Every boundary record with its kind, status (`open`, `assumption-accepted`, `blocked` or `retired`) and decision. A missing file is refused when a statement rests on an axiom beyond Lean's three. |
 | `specs.json` | The current review verdict per spec file, what the owner changed in review, the recorded proof pull request head and the recorded merge. Whether a spec file changed since its review is judged on the file as git holds it at `SHA`, not on the checkout. When the checkout does not hold that commit, the section says that it did not check. A proof pull request may change the axiom guards in a spec file, so a `CHANGED SINCE REVIEW` line is a fact for the reader to weigh, not a refusal. |
 
 The section holds:
@@ -73,7 +73,7 @@ for it. An open or blocked record is shown next to every spec file whose stateme
 For the spec pull request, `rulings` prints the claims that need a ruling before any proof starts:
 
 ```text
-node <installed-scripts>/fvs-auto-bundle.mjs rulings --project-root DIR [--notes FILE] [--format markdown|json]
+node <installed-scripts>/fvs-auto-bundle.mjs rulings --project-root DIR [--notes FILE] [--format markdown|json] [--full] [--full-out FILE]
 ```
 
 It needs only `externals.json`. Each open record is listed with its layer, the behaviour it
@@ -83,6 +83,28 @@ reads `NOT STATED`. The list is as complete as the records are: a function that 
 not in it, so the reviewers confirm that each external function a statement reaches has a record
 before the pull request opens. The list records no ruling. After the owner rules, the orchestrator
 records the decision with `record-externals`.
+
+## Size of the text
+
+The default markdown of both commands stays within 45 KB (45,000 bytes), so a pull request body can hold
+it. When the text is longer, the command shortens optional detail, tier by tier, and says how many items
+it cut. In the trust section the per-statement table shrinks first, to one row for each spec file. The
+command never cuts what the owner must see: the records that are open, blocked, or retired while a
+statement rests on them, the axioms no record names, the statements that were not built and the flags. If
+those parts alone are over the limit, the command stops with `bundle-too-large` and names two options:
+
+- `--full` prints the complete text.
+- `--full-out FILE` writes the complete text to a new file and prints the compact text. It never
+  overwrites a file. If even the compact text is over the limit, it prints a short notice with exact
+  counts and points to the file.
+
+`--format json` is not bounded.
+
+## Retired records
+
+A record with status `retired` is counted as retired. A retired record that a statement still rests on is
+listed as `retired, still in an axiom list: UNRESOLVED`. A retired record that the current extraction
+does not show as gone is treated as open, and the text gives the reason.
 
 The notes file holds what no run record does. The reviewers' briefs and the owner's questions live
 in the orchestrator's conversation, so the orchestrator states them:
@@ -97,11 +119,13 @@ in the orchestrator's conversation, so the orchestrator states them:
       "briefChanges": ["Round 2: the reviewer was told not to fail the file for the open question above."]
     }
   },
-  "claims": { "record-id": ["the exact claim in plain words"] }
+  "claims": { "record-id": ["the exact claim in plain words"], "other-record-id": [] }
 }
 ```
 
-An empty list is the caller's statement that there is none. A spec file with no entry reads
+An empty list is the caller's statement that there is none: for a spec file's `ownerQuestions` or
+`briefChanges`, and for a record in `claims`, where it says that no claim rests on the record (shown as
+`none (stated by caller)`). A spec file with no entry reads
 `NOT STATED` and its pass is shown as `PASS, qualifications NOT STATED`, never as a plain `PASS`.
 Every pass that a brief change, an open question or an owner change in review qualifies shows as
 `PASS, qualified`. A notes file that names a spec file with no recorded review, or a record that

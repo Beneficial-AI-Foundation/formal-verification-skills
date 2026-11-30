@@ -16,7 +16,7 @@ The engine does not authenticate who typed a command. It checks recorded evidenc
 
 ## What the orchestrator needs from your environment
 
-The orchestrator session uses these capabilities of the development environment it runs in. The environment may be any that starts workers in their own git worktrees and lets the orchestrator message them. The columns show how each capability looks in two environments. They show the shape of a command and are not instructions: check the exact spelling with your environment's own help. The Orca column is example, not tested. The auto track was built in Agent Orchestrator, and FVS records no tested version of either environment.
+The orchestrator session uses these capabilities of the development environment it runs in. The environment may be any that starts workers in their own git worktrees and lets the orchestrator message them. The columns show how each capability looks in two environments. They show the shape of a command and are not instructions: check the exact spelling with your environment's own help. The Orca column is example, not tested. The auto track was built in Agent Orchestrator, and FVS records no tested version of either environment. Herdr and T3-code are other environments of the same kind. FVS records no run in them and gives no commands for them: check the same capabilities in their own documentation. A sandbox such as Docker sandboxes is optional.
 
 | Capability | Agent Orchestrator (example) | Orca (example, not tested) |
 |---|---|---|

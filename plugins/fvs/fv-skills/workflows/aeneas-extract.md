@@ -302,17 +302,24 @@ LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}" nice -n 19 lake build 2>&1 | tee build
 test ${PIPESTATUS[0]} -eq 0 || echo "lean-layer failure"                 # read the TOOL's status, not the pipe's
 ```
 
+**Reading a long output.** Lean stops after 100 errors in one file. To read all of them, run that file alone
+with a higher cap, where `FILE` is the path of the extracted `.lean` file:
+
+```bash
+lake env lean -DmaxErrors=100000 "$FILE"
+```
+
 The recorded attempt is what lets `/fvs:auto-extract`'s extraction record, and the Rust identity
 record built from it, claim that the artifacts came from this attempt under its recorded supported
 configuration. `run` executes each stage once, in order, under an environment it builds itself
 (`HOME`, `RUSTUP_HOME`, `CARGO_HOME`, its own `PATH`, the release's pinned `RUSTUP_TOOLCHAIN`). It
-records the tool hashes, the exact arguments and every cargo configuration file by hash. An
-influential or unknown variable in the caller's environment, or a present cargo configuration file,
-leaves the attempt unsupported; it is recorded by name only and never by value. The `attempt` message
-names them (`unsupported: NAME (class), ...`): prepare a new copy and run the engine from a shell
-without them, for example by starting each engine command with `env -i HOME="$HOME" PATH="$PATH"` (a
-coding agent's shell often carries such variables; the extraction is only recorded as supported when
-none is left). Every stage and the
+records the tool hashes, the exact arguments and every cargo configuration file by hash. The variables
+of the caller's shell do not matter: the engine ignores them and builds its own environment. Only two
+things leave the attempt unsupported: a present cargo configuration file (`cargo-config`) and a toolchain
+that cannot be resolved (`toolchain-unresolved`). The `attempt` message names them (`unsupported: NAME
+(class), ...`). Remove the cargo configuration file or fix the toolchain, then prepare a new copy. A
+`CARGO_BUILD_JOBS` value in the caller's shell, a whole number from 1 to 999, is passed to the tools while
+they run and is never recorded; any other value is refused. Every stage and the
 final check derive the invocation again and re-read the cargo configuration files and the toolchain
 identity; any difference from the recorded attempt refuses the stage. A failed or
 interrupted stage ends the attempt: prepare a new copy to retry. Publication writes only into

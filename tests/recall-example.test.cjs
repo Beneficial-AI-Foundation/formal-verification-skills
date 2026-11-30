@@ -64,7 +64,7 @@ function leanOf(directory) {
 describe('recall example in the top-specs workflow', () => {
   it('is a proof file and a spec file that the build check reads as one restated, guarded statement', () => {
     const [proof, spec] = exampleFiles();
-    assert.deepEqual(exampleFiles().map((entry) => entry.file), ['formal/proofs/Hmac.lean', 'formal/specs/Specs/Hmac.lean']);
+    assert.deepEqual(exampleFiles().map((entry) => entry.file), ['formal/proofs/Proofs/Hmac.lean', 'formal/specs/Specs/Hmac.lean']);
     assert.match(proof.source, /^theorem hmac_len /m);
     const statement = readSpecSource(spec.source).statements.find((entry) => entry.name === 'hmac_len');
     assert.ok(statement, 'the spec file restates hmac_len');

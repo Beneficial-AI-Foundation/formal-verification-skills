@@ -494,7 +494,9 @@ agent:
 In a skip-permissions sandbox only the permission check and the allowlist are optional; the push command and init's
 destination step are not. Workers push with the push command and never with `git push`, because it pushes to the
 destination recorded at init and records the result. With no destination recorded, a worker's first push is refused and
-the worker stops; init records it in a separate step, also when you skip the check. The command is a cooperative
+the worker stops; init records it in a separate step, also when you skip the check. The one exception is a local
+branch handoff, where this machine does not push: the owner skips that step, init records
+`"pushDestination":"skipped"`, nothing asks again, and no push rule is written. The command is a cooperative
 guard and not a security boundary (see "What the command is"), so the token and the branch protection are what limit
 a push.
 

@@ -1644,12 +1644,12 @@ describe('auto command and workflow text', () => {
   it('top-specs records the draft pull request and the owner\'s merge, so the spec-phase state is never a dead end', () => {
     const body = flat(text('auto-top-specs'));
     assert.match(body, /Then record the pull request \(see "Recording the pull request"\)/);
-    assert.match(body, /node "\$AUTO" record-pr --project-root \. --kind spec --url URL --branch BRANCH --head SHA/);
+    assert.match(body, /node "\$AUTO" record-pr --project-root \. --kind spec --url "\$URL" --branch "\$BRANCH" --head "\$SHA"/);
     assert.match(body, /never calls GitHub and does not refuse on content; it warns when no spec file has a reviewed pass, when the status is not ready/);
     assert.match(body, /fetch the pull request branch first/);
     assert.match(body, /Once it is merged, record the merge \(see "Recording the pull request"\); `\/fvs:auto-execute` starts the proofs after that/);
     assert.match(body, /read the pull request yourself \(`gh pr view` shows its merge commit\), fetch the merged branch so that commit is in the checkout/);
-    assert.match(body, /node "\$AUTO" record-pr --project-root \. --kind spec --merged --merge-commit SHA/);
+    assert.match(body, /node "\$AUTO" record-pr --project-root \. --kind spec --merged --merge-commit "\$SHA"/);
     assert.match(body, /moves the state to the proof phase, where `\/fvs:auto-execute` takes over/);
     assert.match(body, /`pruned by owner` or `changed by owner in review`/);
   });
@@ -1659,11 +1659,11 @@ describe('auto command and workflow text', () => {
     assert.match(body, /Once it is merged, record the merge \(see "Recording the merge and the proof pull request"\)/);
     assert.match(body, /If the state still says the spec phase, the merge is not recorded yet/);
     assert.match(body, /read it yourself \(`gh pr view` shows its merge commit\), fetch the merged branch so that commit is in the checkout/);
-    assert.match(body, /node "\$AUTO" record-pr --project-root \. --kind spec --merged --merge-commit SHA/);
+    assert.match(body, /node "\$AUTO" record-pr --project-root \. --kind spec --merged --merge-commit "\$SHA"/);
     assert.match(body, /It refuses only a commit that is not in the checkout/);
     assert.match(body, /`pruned by owner` or `changed by owner in review`/);
     assert.match(body, /Prove what the owner merged: a pruned file is out of scope/);
-    assert.match(body, /node "\$AUTO" record-pr --project-root \. --kind proof --url URL --branch BRANCH --head SHA/);
+    assert.match(body, /node "\$AUTO" record-pr --project-root \. --kind proof --url "\$URL" --branch "\$BRANCH" --head "\$SHA"/);
     assert.match(body, /record it with the commit the build check accepted/);
     assert.match(body, /This only records the pull request; it accepts nothing/);
     assert.match(body, /After a new commit on the branch, record the new head the same way and run the build check on it again/);
@@ -1687,7 +1687,7 @@ describe('auto command and workflow text', () => {
     assert.match(body, /fresh clean copy/);
     assert.match(body, /never in a worker's checkout/);
     assert.match(body, /warnings as errors, so any `sorry` fails/);
-    assert.match(body, /node "\$HOME\/\.claude\/scripts\/fvs-build-check\.mjs" --project-root <root> --commit <SHA>/);
+    assert.match(body, /node "\$HOME\/\.claude\/scripts\/fvs-build-check\.mjs" --project-root "\$ROOT" --commit "\$SHA"/);
     assert.match(body, /accepted \(build check\)/);
     assert.match(body, /build check failed: REASON/);
     assert.match(body, /The state reports `done` only once the proof pull request is recorded and its head has passed the check/);

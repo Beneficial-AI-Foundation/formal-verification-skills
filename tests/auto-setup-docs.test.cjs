@@ -250,7 +250,7 @@ describe('auto-setup reference: prerequisites', () => {
     assert.match(doc, /The profile and resolver install no prerequisites/);
     assert.match(doc, /you install every prerequisite below yourself/);
     assertOnlyReadOnlyExamples(raw);
-    const manual = flat(section(raw, 'Rc3 exact-source installation'));
+    const manual = flat(section(raw, 'Exact-source installation'));
     assert.match(manual, /After permission for these exact local writes/);
     assert.match(manual, /FVS installs none of those tools/);
     assert.match(manual, /FVS never runs `bd init`/);
@@ -297,12 +297,12 @@ describe('auto-setup reference: tested matrix', () => {
     }
   });
 
-  it('names the rc3 run tuple and labels it unverified, with build-level evidence only, until a recorded run', () => {
+  it('names the release run tuple and labels it unverified, with build-level evidence only, until a recorded run', () => {
     assert.ok(!tested.some((tuple) => tuple.charonVersion === '0.1.315' || tuple.aeneasRev.startsWith('5a392f4')),
-      'the rc3 run tuple is now in TESTED_TUPLES: update the reference and this test');
+      'the release run tuple is now in TESTED_TUPLES: update the reference and this test');
     const matrix = section(raw, 'Tested matrix');
     const row = sentences(matrix).find((candidate) => candidate.startsWith('|') && candidate.includes('nightly-2026.11.09-5a392f4'));
-    assert.ok(row, 'rc3 run tuple row');
+    assert.ok(row, 'release run tuple row');
     for (const fragment of ['Charon 0.1.315', 'Lean 4.35.0', 'unverified', 'build-level evidence only']) assert.ok(row.includes(fragment), fragment);
     assert.doesNotMatch(row, /supported-and-tested|\btested\b|confined probe-aeneas inventory/);
     assert.ok(!matrix.split('\n').some((line) => line.startsWith('|') && line.includes('0855ce1')), 'the earlier pilot tuple is no longer listed');
@@ -326,7 +326,7 @@ describe('auto-setup reference: tested matrix', () => {
   it('keeps whole-guide support wording bound to the recorded verdict names', () => {
     assertBoundedVerdictWording(raw);
     assert.match(doc, /Neither an installed version line nor unit fixtures establish full orchestrator\/Lean factory or cloud support/);
-    for (const heading of ['Rc3 exact-source installation', 'Tested matrix']) {
+    for (const heading of ['Exact-source installation', 'Tested matrix']) {
       const blanket = raw.replace(`## ${heading}`, `## ${heading}\n\nFVS is supported on every host.`);
       assert.throws(() => assertBoundedVerdictWording(blanket), /not match/);
     }
@@ -390,7 +390,7 @@ describe('auto-setup reference: running under Agent Orchestrator and Codex', () 
   });
 
   it('says why a linked .claude folder does not work and which file is never shared between actors', () => {
-    const text = flat(section(raw, 'Rc3 exact-source installation'));
+    const text = flat(section(raw, 'Exact-source installation'));
     assert.match(text, /Never link `\.claude` itself or `settings\.local\.json`: that file holds each actor's permission grants, so it must stay a real, single-link file in each worktree/);
     assert.match(text, /Linking the project's shared `settings\.json` this way is fine/);
     assert.match(text, /Rules kept in the main clone's `settings\.local\.json` stop reaching worktrees under this layout, and only worktrees created after the change get it/);

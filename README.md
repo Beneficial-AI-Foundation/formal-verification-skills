@@ -9,14 +9,17 @@ directly from papers. You choose the targets, review the statements and decide w
 
 ![FVS Install](assets/terminal.svg)
 
-## SWVF 3.0.0-rc3 source preview
+## SWVF: the auto track
 
-Use a reviewed full commit SHA and the [rc3 setup checklist](fv-skills/references/auto-setup.md#rc3-exact-source-installation)
-for SWVF. The version label alone does not establish qualification or publication. The npm and
-marketplace commands below select their published versions; they do not select this preview.
-Each worker needs the same complete source pin and a checked installation. The agreed scope stays
-explicit. Project memory is optional. If you use Beads, keep one primary store for decisions and
-pointers; it is separate from the local issue tracker.
+SWVF is the auto track of FVS 3.0.0. It takes a Rust project from an agreed scope to Lean statements
+and checked proofs, and it hands you the results as draft pull requests. It works in any multi-agent
+IDE or agent development environment (ADE) that coordinates several agents in git worktrees. Herdr,
+T3-code, Agent Orchestrator and Orca are examples, and FVS needs none of them. You can add a sandbox,
+such as Docker sandboxes, to keep agent work apart from your machine, and plain Beads memory to keep
+decisions across sessions. Both are optional. The [setup guide](fv-skills/references/auto-setup.md)
+covers installation for each worker, including a checked installation from an exact source snapshot.
+The agreed scope stays explicit. Project memory is optional. If you use Beads, keep one primary store for
+decisions and pointers; it is separate from the local issue tracker.
 
 ## Getting started
 
@@ -51,8 +54,8 @@ pi update npm:fv-skills-baif
 Project packages require project trust and take precedence over the user installation.
 The default `latest` source stays updateable. `--pi-version X.Y.Z` selects a chosen published version;
 X.Y.Z is a metavariable; exact SemVer prereleases such as `3.0.0-rc1` are accepted too, once published.
-For an unpublished preview use `pi install "$FVS_SOURCE" --local` from the exact retained source
-snapshot, as the setup checklist explains. Exact registry pins are skipped by `pi update`; rollback means reinstalling a chosen
+To install from a source snapshot instead of the registry, use `pi install "$FVS_SOURCE" --local` from the
+exact retained source snapshot, as the setup guide explains. Exact registry pins are skipped by `pi update`; rollback means reinstalling a chosen
 published pin. If FVS exists in the opposite scope, choose keep, move or cancel. Scripts must pass
 `--pi-conflict keep` or `--pi-conflict move`. Pi owns its settings paths, so `--config-dir` does not
 redirect them. See [Pi package documentation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/packages.md).
@@ -191,9 +194,10 @@ flowchart TD
 /fvs:auto-init → /fvs:auto-extract → /fvs:auto-top-specs → /fvs:auto-execute
 ```
 
-The auto track runs in any agent development environment that starts workers in their own git worktrees
-and lets the orchestrator message them, for example Agent Orchestrator or Orca. FVS names no required
-one. `/fvs:auto-init` checks the
+The auto track runs in any multi-agent IDE or ADE that coordinates agents in git worktrees: it must
+start workers in their own worktrees and let the orchestrator message them. Herdr, T3-code, Agent
+Orchestrator and Orca are examples. FVS names no required one and checks for none. A sandbox, such as
+Docker sandboxes, and plain Beads memory are optional additions. `/fvs:auto-init` checks the
 project and records the scope and the agreement. After extraction, an author writes a Lean statement
 for every public API item in that scope, one file per Rust file, and a fresh adversarial reviewer
 checks it. The spec pull request opens as a draft; you review, prune, mark it ready and merge it.

@@ -202,7 +202,7 @@ if (process.argv.includes('--package-fixture')) {
   });
   it('rc3 onboarding separates exact source installation from optional project memory', () => {
     const setup = fs.readFileSync(path.join(ROOT, 'fv-skills/references/auto-setup.md'), 'utf8');
-    const rc = setup.slice(setup.indexOf('## Rc3 exact-source installation'), setup.indexOf('## V2 run policy'));
+    const rc = setup.slice(setup.indexOf('## Exact-source installation'), setup.indexOf('## V2 run policy'));
     for (const token of ['FVS_SHA=', 'git -C "$FVS_SOURCE" rev-parse HEAD', '--claude --local',
       'pi install "$FVS_SOURCE" --local', 'each worker worktree', 'Beads is optional']) {
       assert.ok(rc.includes(token), token);
@@ -220,7 +220,7 @@ if (process.argv.includes('--package-fixture')) {
 
   it('rc3 setup and help describe the actual prerequisite and continuation boundaries', () => {
     const setup = fs.readFileSync(path.join(ROOT, 'fv-skills/references/auto-setup.md'), 'utf8');
-    const rc = section(setup, '## Rc3 exact-source installation', '## V2 run policy');
+    const rc = section(setup, '## Exact-source installation', '## V2 run policy');
     assert.ok(rc.indexOf('scripts/build-hooks.js') < rc.indexOf('bin/install.js'));
     for (const token of ['hooks/dist/fvs-check-update.js', 'hooks/dist/fvs-statusline.js',
       'raw Git checkout', 'mcpServers.lean-lsp', 'before native startup', 'externally prepared',
@@ -239,7 +239,7 @@ if (process.argv.includes('--package-fixture')) {
     assert.doesNotMatch(help, /authorized v2 controller context|production driver|strict lane|Agent Orchestrator/);
     for (const file of ['commands/fvs/auto-init.md', 'fv-skills/workflows/auto-init.md']) {
       const body = fs.readFileSync(path.join(ROOT, file), 'utf8');
-      assert.match(body, /Fresh rc3 setup requires the declared Aeneas/);
+      assert.match(body, /Fresh setup requires the declared Aeneas/);
       assert.match(body, /externally\s+prepared/);
       assert.match(body, /profile-blocked/);
     }

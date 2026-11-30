@@ -4,7 +4,7 @@ How to get from a clean host to a recorded auto-init state when you are new to f
 verification: what you install yourself, how to check each tool, what each compatibility verdict means
 and what the single next step is, how to keep `.formalising/` out of git, and which operation, tuple
 and platforms have a recorded run. It also covers running the auto track in your development environment
-(Agent Orchestrator and Orca are the examples) and under Codex: permission and command habits that keep a run from stalling (with a link to the permissions page), worktrees and per-worktree installs,
+(Herdr, T3-code, Agent Orchestrator and Orca are examples) and under Codex: permission and command habits that keep a run from stalling (with a link to the permissions page), worktrees and per-worktree installs,
 the project config and the model rule, Codex trust, which steps only the owner runs, a `/goal` wording
 that accepts an owner gate as done, rule changes reaching live sessions, and how reports link
 artifacts. It also says what the five probes add, which stages need them (none is needed for setup or
@@ -15,15 +15,17 @@ matrix mirrors it and a test keeps the two in step.
 
 </overview>
 
-## Rc3 exact-source installation
+## Exact-source installation
 
-Use this checklist for the `3.0.0-rc3` selected-target SWVF preview. An approved immutable source pin
-and its qualification report identify the candidate; a version string, a floating branch or a stable
-marketplace/npm installation does not. Record remaining runtime qualifications honestly. Whole-libcrux
-extraction and a full pilot are separate from preparing this installation.
+Use this checklist to install the SWVF auto track of FVS 3.0.0 from one retained source snapshot, so that
+every worker runs the same files. A marketplace or npm installation of the same version is the other
+route (`README.md`). A full commit SHA identifies a snapshot; a version string or a floating branch does
+not. Record remaining runtime qualifications honestly. A full pilot is separate from preparing this
+installation.
 
-1. **Prepare the host.** Install your development environment (for example Agent Orchestrator or Orca)
-   and check that it can start workers in their own worktrees. FVS installs none of it and checks for none.
+1. **Prepare the host.** Install the multi-agent development environment of your choice and check that it can
+   start workers in their own worktrees ("Herdr, T3-code and other environments" lists optional examples).
+   FVS installs none of it and checks for none.
    Keep the selected harness's existing
    authentication and inspect its actual roles, model/effort and permissions. The source installer
    needs Node and Git. The package's declared Node floor is not a tested SWVF compatibility matrix.
@@ -37,12 +39,13 @@ extraction and a full pilot are separate from preparing this installation.
    ```bash
    FVS_SOURCE="/absolute/retained/fvs-source"
    FVS_SHA="<approved full 40-character commit SHA>"
+   FVS_VERSION="<the approved release version, for example 3.0.0>"
    WORKTREE="/absolute/selected/actor-worktree"
    test "$(git -C "$FVS_SOURCE" rev-parse HEAD)" = "$FVS_SHA" || exit 1
    FVS_SOURCE_STATUS=$(git -C "$FVS_SOURCE" status --porcelain=v1 --untracked-files=all) || exit 1
    test -z "$FVS_SOURCE_STATUS" || exit 1
-   test "$(node -p 'require(process.argv[1]).version' "$FVS_SOURCE/package.json")" = "3.0.0-rc3" || exit 1
-   test "$(cat "$FVS_SOURCE/fv-skills/VERSION")" = "3.0.0-rc3" || exit 1
+   test "$(node -p 'require(process.argv[1]).version' "$FVS_SOURCE/package.json")" = "$FVS_VERSION" || exit 1
+   test "$(cat "$FVS_SOURCE/fv-skills/VERSION")" = "$FVS_VERSION" || exit 1
    ```
 
 3. **Install only in the agreed scope.** Inspect existing FVS installations/local patches first and
@@ -64,7 +67,7 @@ extraction and a full pilot are separate from preparing this installation.
    retain that exact source snapshot. The unified `--pi` installer delegates to npm, so it cannot
    install an unpublished source pin. Exact registry prereleases are accepted by `--pi-version`
    only when the requested version is actually published. Plugin users need the actual plugin root
-   and runtime role/capability checks; a stable catalog entry is not an rc3 pin.
+   and runtime role/capability checks; a catalog entry names a version, not a source snapshot.
 
    **Install FVS where the agents run.** The auto commands run FVS's scripts from the folder the installer
    wrote for the runtime: the user's home folder for a global install, the worktree for a local one. An
@@ -94,9 +97,9 @@ extraction and a full pilot are separate from preparing this installation.
    Dependencies must be available before its first Lean diagnostic; installation alone proves neither.
 5. **Initialize project choices through `/fvs:auto-init`.** Reuse the existing initial agreement.
    Select source/features, roots, worker/resource limits and execution authority only where missing.
-   Recommend local markdown issues for a new preview; preserve any existing tracker choice and use
+   Recommend local markdown issues for a new project; preserve any existing tracker choice and use
    `/fvs:issues-setup` for an explicit change. Beads memory does not duplicate that task queue.
-   Fresh rc3 setup requires the declared Aeneas and Charon executables locally even when resuming an
+   Fresh setup requires the declared Aeneas and Charon executables locally even when resuming an
    externally prepared, validated extraction. Missing executables still produce `profile-blocked`;
    the retained witness does not bypass that presence check. Installing them does not qualify the
    tuple or replace the extraction's identity, correspondence and eligibility checks. Rerun the profile,
@@ -108,7 +111,7 @@ extraction and a full pilot are separate from preparing this installation.
    It holds decisions and pointers only. It is never a task queue and never decides whether a proof is accepted.
    FVS never runs `bd init`; set the store up yourself, with its own explained permission.
    Without Beads nothing in the auto track changes.
-7. **Run only the granted preview.** Initial scope/permissions and the final human decision remain
+7. **Run only what the owner granted.** Initial scope/permissions and the final human decision remain
    explicit; routine stage transitions use the existing grants. Missing real provider access,
    unavailable extraction tuples or unsupported target shapes remain named partial/blocked outcomes.
    Report which checks used real tools and which used doubles. This setup grants neither publication
@@ -156,8 +159,7 @@ example above is an explicit owner-run step after permission for its local write
 
 | Prerequisite | Official source | Version check | What the profile reads |
 |---|---|---|---|
-| Agent Orchestrator (one example of a development environment) | https://github.com/OrchestratorInc/agent-orchestrator/releases and https://docs.orchestrator.inc/installation | `ao --version` | Nothing: the profile checks no development environment. FVS records no tested Agent Orchestrator version, so a version line shows that the CLI runs and nothing more. In the macOS app bundle the CLI is `Contents/Resources/daemon/ao`: put its directory on PATH. |
-| Orca (another example, not tested) | Orca's own installation documentation | `orca --version` | Nothing: the profile checks no development environment. FVS records no run in Orca. On Linux outside an Orca terminal the CLI is `orca-ide`, because a bare `orca` there can be the GNOME screen reader. |
+| A development environment that starts workers in their own git worktrees | Its own installation documentation | Its own version command | Nothing: the profile checks no development environment, and FVS records no tested version of any. Optional examples and their install notes are in "Agent Orchestrator setup", "Orca setup" and "Herdr, T3-code and other environments". |
 | Rust toolchain | https://rustup.rs | `rustup --version`, `cargo --version`, `rustc -vV` | `cargo` and `rustc` on PATH, any `rust-toolchain` pin, and `rustc -vV` run in the crate directory, where a pinned toolchain applies. |
 | Lean through elan | https://github.com/leanprover/elan | `elan --version`, `lake --version` | `lean-toolchain`, a `lakefile.toml` or `lakefile.lean`, and `lake --version` run in the project root. |
 | Aeneas and Charon | https://github.com/AeneasVerif/aeneas/releases | `aeneas -version`, `charon version` | The Aeneas revision your project pins, and the `aeneas` and `charon` executables for this host. |
@@ -332,6 +334,63 @@ revision. The `aeneas` item prints both as `available-but-unverified` with a `wa
 the recorded extraction builds against the pinned Lean library, and a failed build stops at
 `record-extraction`.
 
+## A minimal Lean project for a Rust-only repository
+
+A Rust repository with no Lean project needs one before `/fvs:auto-init`. FVS has no command that creates
+it. Copy the files below, then change the names and the pin. The Lean version must be the one that your
+Aeneas revision builds on; the run tuple of this release uses Lean 4.35.0 with Aeneas
+`nightly-2026.11.09-5a392f4` ("Tested matrix").
+
+```bash
+printf 'leanprover/lean4:v4.35.0\n' > lean-toolchain
+mkdir -p MyProject
+cat > lakefile.toml <<'TOML'
+name = "myproject"
+defaultTargets = ["MyProject"]
+
+[[require]]
+name = "aeneas"
+git = "https://github.com/AeneasVerif/aeneas.git"
+subDir = "backends/lean"
+rev = "<the Aeneas revision your project pins>"
+
+[[lean_lib]]
+name = "MyProject"
+globs = ["MyProject.+"]
+TOML
+printf '%s\n' /.formalising /.lake /.aeneas >> "$(git rev-parse --git-path info/exclude)"
+```
+
+Run `lake update` once to create `lake-manifest.json`. Commit `lean-toolchain`, `lakefile.toml` and
+`lake-manifest.json`. The exclude entries keep local state and caches out of git. They leave `.claude` alone,
+because a shared permission file there may be committed. A build must also reach the spec and proof folders:
+step 2 of `auto-top-specs.md` shows how to widen the module globs.
+
+## Where FVS writes large files
+
+Two settings move large files to a bigger volume. Set them in the environment that runs the commands.
+
+- `FVS_EVIDENCE_DIR` is the folder for extraction evidence: the copy of the crate, the logs and the records
+  of each attempt. The extraction recipe in `aeneas-extract.md` reads it, and falls back to
+  `$HOME/.fvs/extractions`. The patch engine's `--out`
+  option names the folder of one attempt (`auto-extract.md`).
+- `FVS_WORKDIR` is the folder where `fvs-build-check.mjs` makes its clean copy of the project and of the
+  prebuilt packages. The default is the system temporary folder, and `--workdir DIR` overrides it. The folder
+  must be apart from the checkout, the packages and the receipts. The check first exports the committed
+  project into that folder and checks the revisions of the packages. Only then, before it copies any package,
+  it checks the space: it refuses when the free space is less than the size of the packages times the number
+  of copies (one, or two when it compares with a spec base) plus 2 GiB. If the file system cannot say how much
+  is free, the check does not stop there: it goes on, and a copy that runs out of room is refused when it happens. On Linux it first tries to clone one
+  package file with the file system's block sharing (`FICLONE`) and does not skip the space check unless that
+  clone works. It checks again before a full copy if a later clone fails. On macOS it cannot confirm a
+  clone, because a copy-on-write copy can quietly fall back to a full one, so it always requires the full
+  room. The lock that allows one build at a time stays in the system temporary folder in every case.
+
+**Worktrees on another volume.** Each worktree needs its own copy of the primary checkout's
+`.lake/packages`, and never a shared folder. A copy made with hard links (`cp -al`) fails with `EXDEV`
+when the worktree is on another file system. Use a plain recursive copy there, after you check the free
+space, because the packages folder is large.
+
 ## Keep `.formalising/` out of git
 
 FVS keeps its local notes and auto-track state under `.formalising/` in your project. Nothing in this
@@ -398,6 +457,11 @@ capabilities in `auto-seats.md`, and checks for none. The settings below belong 
 project. Run `ao <command> --help` on your version: it is the authority, and this section can lag behind
 it.
 
+**Install and check.** Install AO from https://github.com/OrchestratorInc/agent-orchestrator/releases (see also
+https://docs.orchestrator.inc/installation) and check it with `ao --version`. FVS records no tested AO
+version, so a version line shows that the CLI runs and nothing more. In the macOS app bundle the CLI is
+`Contents/Resources/daemon/ao`: put its directory on PATH.
+
 **Worktrees.** Every worker runs in its own linked git worktree. Ignored local files do not follow it: a
 project-level FVS install (the `.claude` or `.codex` folder), `.formalising/` and local settings live
 only in the checkout where they were made. Choose one route per runtime and keep one trusted engine
@@ -444,6 +508,10 @@ no run in Orca, and these commands are read from Orca's own guides (`orca skills
 `orca skills get orca-cli`) and from `orca orchestration worker-start --help`; they were not run for this
 guide. Run `orca <command> --help` on your version: it is the authority.
 
+**Install and check.** Install Orca from its own documentation and check it with `orca --version`. On Linux
+outside an Orca terminal the CLI is `orca-ide`, because a bare `orca` there can start the GNOME screen
+reader, which is a different program and no use here.
+
 **Worktrees.** Orca gives each worker its own git worktree. `orca worktree show
 --worktree SELECTOR --json` and `orca worktree ps --json` give each path. A project-level FVS install and
 `.formalising/` live only in the worktree where they were made, as in any environment: install FVS once
@@ -470,6 +538,14 @@ in the sandbox's home folder with the global install ("Install FVS where the age
 worktree in the sandbox finds it. If your workers run apart from the orchestrator's filesystem, see
 `auto-seats.md`, "Reports".
 
+## Herdr, T3-code and other environments
+
+SWVF works in any multi-agent IDE or ADE that coordinates agents in git worktrees. Herdr and T3-code are two
+more examples. This guide records no run in either and gives no commands for them: read their own
+documentation, and check that they offer the capabilities that `auto-seats.md` lists. A sandbox, such as
+Docker sandboxes, is optional. If you use one, install FVS inside it ("Install FVS where the agents run"
+above). Beads memory is optional too (step 6 of the installation checklist).
+
 ## Codex trust
 
 This applies when a seat runs Codex. What follows was seen in one setup; re-check it on your version.
@@ -483,6 +559,10 @@ This applies when a seat runs Codex. What follows was seen in one setup; re-chec
 - A project hook also needs its own trusted hash: a
   `[hooks.state."<clone>/.codex/hooks.json:session_start:0:0"]` table holding `trusted_hash`. A reinstall
   at another path changes both the key and the hash, so trust it again after any move.
+- Until the hooks are trusted, a Codex worker stops at the hooks review prompt: its start fails with
+  `agent-hooks-review-prompt`. Before the run, the owner starts Codex once in the project checkout, in the
+  environment the workers use (a sandbox has its own Codex configuration), reviews the hooks and approves
+  the prompt. Codex then holds the `trusted_hash` above.
 - Check without a model call: `codex debug prompt-input` prints what a session would load.
 
 ## Owner-run steps
@@ -517,6 +597,37 @@ gate, reported once in plain chat, counts as done for now.
 Add a standing rule next to it: at an owner gate, say so once in plain chat and stop. If the session has
 already started repeating itself, clear the goal and set it again with this wording.
 
+## Optional: a council for tactical choices
+
+A long unattended run meets small choices that are not the owner's, such as which of two proof strategies
+to try first. A multi-model council skill can settle them without a pause. It asks several models the same
+question and tallies the answers. One optional example is `tstack-council`
+(https://github.com/t3dotgg/tstack), a generic multi-model council skill. FVS ships no council and needs
+none: install one yourself if you want this pattern. Five rules bound it.
+
+1. **Docs only.** No engine state field, command or script reads a council result. A run with one
+   model works as it did before.
+2. **The owner's boundaries stay closed.** A council never decides any of these, and no majority changes
+   that. Only the owner decides:
+   - an edit of upstream Rust source outside the recorded patches;
+   - a Category-B semantic patch;
+   - accepting, weakening or retiring a record in `externals.json` or a `Trusted/` axiom;
+   - weakening a theorem or shrinking the scope;
+   - a change to the agreement or to the crates;
+   - `record-override`;
+   - merging a pull request, reviewing it or commenting on it;
+   - pushing a branch, and publishing anything (a pull request, a release, a package, a tag);
+   - permissions, credentials and spend.
+3. **Two of three, from three model families.** Proceed only when the council has three models from three
+   genuinely distinct model families, every model gives an answer, and at least two of them pick the same
+   concrete option inside the scope that the owner approved. A split, any abstention, or fewer than three
+   distinct families is a human gate: ask the human directly.
+4. **Write it down.** Record the question, the model families, the tally and the reason in the run notes or
+   in the pull request description. Never record it in `decision.by`, which names the person who decided.
+5. **Pause once.** If two of three agree that a human must decide, or the question reaches an owner
+   boundary, pause once with the distilled options and treat the `/goal` turn as done. That ends the turn
+   only. `read-state` stays open, and the run is not complete.
+
 ## Reports, links and owner questions
 
 - **Links and paths.** A link that only one app opens, for example an in-app link of your development environment, is always
@@ -536,13 +647,14 @@ silently change an extraction input. Making Cargo fail instead of changing the l
 ## Tested matrix
 
 This table mirrors `TESTED_TUPLES`; the code is the authority. The only tested operation is the confined
-probe-aeneas inventory, on the rows below. No other auto-track operation has a recorded run on any host.
+probe-aeneas inventory, on the rows below. The release run tuple has build-level evidence only. The paragraph
+after the table describes it, and it is not a test of an auto-track operation.
 
 | Operation | Tuple | Platform | Isolation | Evidence |
 |---|---|---|---|---|
 | confined probe-aeneas inventory | aeneas-6e167c9b-charon-0.1.225-lean-v4.31.0 | aarch64-apple-darwin | sandbox-exec | recorded confined run |
 | confined probe-aeneas inventory | aeneas-6e167c9b-charon-0.1.225-lean-v4.31.0 | x86_64-unknown-linux-gnu | bubblewrap | recorded confined run |
-| Rc3 run tuple, any operation | Aeneas nightly-2026.11.09-5a392f4, Charon 0.1.315, Lean 4.35.0 | any | none | unverified until a recorded confined run; build-level evidence only |
+| Release run tuple, any operation | Aeneas nightly-2026.11.09-5a392f4, Charon 0.1.315, Lean 4.35.0 | any | none | unverified until a recorded confined run; build-level evidence only |
 
 The tuple is Aeneas 6e167c9b, Charon 0.1.225 and Lean 4.31.0, run with probe-aeneas v0.20.0 and tested with Beneficial-AI-Foundation/curve25519-dalek-lean-verify@0a22c281a9a14b6465a5473c200c7d3f1ac92df8.
 
@@ -550,14 +662,15 @@ Recorded helpers for the confined probe-aeneas inventory on aarch64-apple-darwin
 
 Recorded helpers for the confined probe-aeneas inventory on x86_64-unknown-linux-gnu: probe-rust 0.11.0, scip version v0.10.0, probe-lean 0.14.0, rust-analyzer 1.98.1 (48a229c 2026-09-01), with the rust-analyzer and rust-src components.
 
-The rc3 run tuple is Aeneas `nightly-2026.11.09-5a392f4` (commit `5a392f4b80a4d0d05abc240eb2a7fa70622a9a35`),
+The run tuple of this release is Aeneas `nightly-2026.11.09-5a392f4` (commit `5a392f4b80a4d0d05abc240eb2a7fa70622a9a35`),
 Charon 0.1.315 and Lean 4.35.0, on Rust `nightly-2026-09-17`. It is the tuple that the libcrux-verify project
 pins, and the project's recorded extraction names it (Aeneas `nightly-2026.11.09-5a392f4`, Charon 0.1.315, run
 on `aarch64-apple-darwin`). It is also the newest Aeneas revision on Lean 4.35.x: the next Aeneas commit moves
-to Lean 4.36. What is recorded against it is that extraction and three clean-copy `lake build --wfail` runs on
-Lean 4.35.0. No confined probe-aeneas inventory and no probe run is recorded for it, so it
+to Lean 4.36. What is recorded against it is that project's extraction and three clean-copy `lake build --wfail` runs on
+Lean 4.35.0. They show that the project builds. They are not a test of any auto-track operation, and not of
+another project, host or tuple. No confined probe-aeneas inventory and no probe run is recorded for it, so it
 stays unverified until a confined run is recorded against it and it is added to `TESTED_TUPLES` in a reviewed
 change. The earlier pilot tuple (Aeneas `nightly-2026.09.30-0855ce1`, Charon 0.1.274, Lean 4.31.0) is not the
-rc3 tuple and is no longer listed.
+tuple of this release and is no longer listed.
 
-Linux x86_64 is not validated for FVS extraction or acceptance, even though official binaries exist and the confined probe-aeneas inventory has a recorded run there. One probe run never qualifies the whole auto track. FVS does not choose your tools: your project pins its own Aeneas, Charon and Lean. A combination that is not listed here shows as `available-but-unverified`, and setup and extraction go on. The extraction engine's path parser was written against real Charon 0.1.315 output. No other platform, tuple or operation has a recorded run.
+Linux x86_64 is not validated for FVS extraction or acceptance, even though official binaries exist and the confined probe-aeneas inventory has a recorded run there. One probe run never qualifies the whole auto track. FVS does not choose your tools: your project pins its own Aeneas, Charon and Lean. A combination that is not listed here shows as `available-but-unverified`, and setup and extraction go on. The extraction engine's path parser was written against real Charon 0.1.315 output. No other platform, tuple or operation has a recorded run of the confined probe-aeneas inventory, and the build-level evidence above qualifies nothing.

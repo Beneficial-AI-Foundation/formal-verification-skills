@@ -36,14 +36,28 @@ Resolve the crate root (`CRATE_ROOT`) from the argument, or ask for it. Quote ev
 one with shell metacharacters. Then:
 
 ```bash
-REVISION="<state.choices.source.revision>"
-[ "$(git -C "$CRATE_ROOT" rev-parse HEAD)" = "$(git -C "$CRATE_ROOT" rev-parse --verify --quiet "$REVISION^{commit}")" ] \
-  || echo "FVS >> the checkout is not at the recorded revision $REVISION"
 node "$PATCH_ENGINE" check --project-root "$CRATE_ROOT" --format json
 ```
 
-- Not at the recorded revision: stop and ask the owner to check it out (or to change the revision
-  through `/fvs:auto-init`). Never check out, reset or stash anything yourself.
+The checkout does not have to sit at the recorded revision. A later commit, such as one that holds the Lean
+output and the translation patches, may stand in for it. `record-extraction` (Step 4) compares the two whole
+trees by path, mode and content, and records both commits. A difference counts only in these places:
+
+- a file under one of the extraction inputs (the files the Rust build reads);
+- a build file anywhere in the repository, a sibling workspace member's included: `Cargo.toml`,
+  `Cargo.lock`, `build.rs`, `rust-toolchain` or `rust-toolchain.toml`, and `.cargo/config` or
+  `.cargo/config.toml`.
+
+The crate's own `translation-patches/` folder is left out, because the manifest binds each patch by its
+hash. The lock gets its own rule. If the recorded revision tracks a `Cargo.lock`, the copy must have started
+from that exact file. If the revision tracks none and a later commit stands in for it, the extraction itself
+must have generated the lock, or have run without one: a lock that sat in the working tree but in no commit
+is in neither tree, so equal trees say nothing about it. When the inputs differ, or the lock rule fails, the
+extraction is recorded as failed, and the record names the files or the reason. When git cannot compare the
+trees, the exact-commit rule stays: the checkout must sit at the recorded revision. Never check out, reset
+or stash anything yourself. If the inputs differ, ask the owner to bring them back to the recorded revision,
+or to change the revision through `/fvs:auto-init`.
+
 - `check` code `ok`: translation-patch mode; continue.
 - `legacy-mode`: stop. The auto track extracts through translation patches only; the owner
   migrates explicitly as `extraction-patch-migration.md` describes. Never migrate here.
@@ -88,6 +102,11 @@ spec (`aeneas-extract.md`, "A workspace larger than the verification targets").
 
 ## Step 3: Hand off to the shared extractor
 
+**Where the evidence goes.** Every attempt writes its copy, logs and records under `$HOME/.fvs/extractions`, or
+under the folder that `FVS_EVIDENCE_DIR` names. On a machine with a small home volume, set `FVS_EVIDENCE_DIR`
+before the extraction. The patch engine's `--out` option names the attempt's own folder. Keep it outside the
+checkout, and keep it for as long as the extraction record cites it.
+
 Run `/fvs:aeneas-extract "$CRATE_ROOT"` with the recorded configuration (features, target and
 extraction options) and scope. It keeps all of its own pre-flight, gates, human ratification and
 success oracle; nothing here relaxes them. Take three facts from its run-end summary: from the `Copy:`
@@ -115,6 +134,31 @@ axiom, the name or type of a definition, or a Trusted file. The extractor runs t
 the `order` the attempt records, and the run-end summary still names one copy, `OUT`. A crate whose chain
 fails fails the whole extraction; the others stay on disk as evidence.
 
+Each `crates` entry names its Cargo package in its own `package` field, as `Cargo.toml` spells it (a hyphen is
+fine there), and `crate` is the underscored name that Charon uses. The engine adds `--package` itself.
+
+The multi-crate spec may also carry `cargoArgs`, `charonArgs` and `aeneasArgs` at its top level. Each crate
+inherits them. A crate that has its own array of the same name uses that array alone: the two are not merged,
+so repeat any shared argument in the crate's own array. `--package` is refused in either place, whether the
+crate's own `cargoArgs` or the inherited top-level one, and the refusal names the field that carries it and
+points to the `package` field.
+
+Each tool takes a closed list of arguments, and the engine refuses any other. A flag that takes a value is two
+separate entries of the array, as in `"--features", "std"`; the joined form `--features=std` is refused. The
+refusal names the position and the class of the argument (override, url, key=value, path-override or
+unsupported), never its value.
+
+- `charonArgs` accepts `--no-code-duplication`, and `--sysroot` with the value `default` only. It also accepts
+  `--opaque`, `--exclude`, `--include` and `--start-from`, each followed by an item path such as
+  `my_crate::module::function` (names joined by `::`, with `*` allowed for the last one).
+- `cargoArgs` accepts `--locked`, `--no-default-features`, `--all-features`, `--lib` and `--features` followed
+  by a feature list. A spec for a single crate, with no `crates` list, may also carry `--package` followed by
+  a package name.
+- `aeneasArgs` accepts `-filter-trait-methods` and nothing else. Other flags, such as `-split-files`, are
+  refused.
+
+To read every error of a long extracted file, see "Reading a long output" in `aeneas-extract.md`.
+
 ## Step 4: Record the extraction
 
 Record every attempt, success or failure:
@@ -127,8 +171,8 @@ Add `--oracle-reason "<reason>"` only when the summary gives a reason for a `ref
 verdict; leave the flag out otherwise. A blank reason is recorded as no reason.
 
 - `recorded`: the script found a zero build exit, a `complete` oracle verdict, a prepared copy whose
-  tree and restored source pass the engine's checks, the recorded revision and no uncommitted input
-  changes. The two declared inputs (build exit and oracle verdict) can only block success, never
+  tree and restored source pass the engine's checks, extraction inputs equal to those of the recorded
+  revision and no uncommitted input changes. The two declared inputs (build exit and oracle verdict) can only block success, never
   create it.
 - `extraction-failed`: the attempt is recorded as failed with its `reasons`. Report them as the
   state; never retry by editing the record. An extraction over several crates also fails when crates
@@ -199,10 +243,21 @@ correspondence evidence, and checked correspondence receipt validation is not im
 file path, hash, ratification packet or review link stands in for it, so keep such a boundary
 `open`, `assumption-accepted` or `blocked`. A replacement model never closes an open obligation.
 
+Run this as one command. A shell variable or a `trap` does not survive from one call to the next, so the
+subshell below holds both. With `set -e`, a failing `mktemp` or `cat` stops the subshell at once, before
+`record-externals` reads empty or cut-off input. Its `trap` removes the file when the subshell ends, also
+when a step fails, and the exit status is the one of `record-externals`:
+
 ```bash
-RECORDS="$(mktemp)"
-# write the JSON array of every record to "$RECORDS", then:
-node "$AUTO" record-externals --project-root . --input "$RECORDS"
+(
+  set -e
+  RECORDS="$(mktemp)"
+  trap 'rm -f "$RECORDS"' EXIT
+  cat > "$RECORDS" <<'JSON'
+[ ...the JSON array of every record... ]
+JSON
+  node "$AUTO" record-externals --project-root . --input "$RECORDS"
+)
 ```
 
 - `recorded`: written.

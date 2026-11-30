@@ -138,9 +138,10 @@ that last prompted.
 <context>
 Run from the project root (the Lean project that holds `lakefile.toml` and `lean-toolchain`).
 State lives under `.formalising/auto-fv/`; `auto-setup.md` explains how to keep `.formalising/`
-out of git. Fresh rc3 setup requires the declared Aeneas/Charon executables locally even for an
+out of git. Fresh setup requires the declared Aeneas/Charon executables locally even for an
 externally prepared, validated extraction. A retained witness does not bypass `profile-blocked`;
-see the prerequisite and exact-source installation steps in `auto-setup.md`.
+see the prerequisite and exact-source installation steps in `auto-setup.md`. For a Rust repository with no
+Lean project, the same page has a minimal Lean starter.
 </context>
 
 <process>

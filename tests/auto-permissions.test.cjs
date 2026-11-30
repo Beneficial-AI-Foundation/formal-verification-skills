@@ -1782,7 +1782,7 @@ describe('the permissions page', () => {
     const end = raw.indexOf('\n## ', start + 1) + 1;
     assert.equal(raw.indexOf('## Where the file goes'), end, 'it ends where "Where the file goes" starts');
     const section = raw.slice(start, end).replace(/`/g, '').replace(/\s+/g, ' ');
-    assert.ok(section.split(' ').length < 400, 'it stays short');
+    assert.ok(section.split(' ').length < 450, 'it stays short');
     assert.match(section, /skip-permissions/);
     assert.match(section, /only inside an isolated sandbox or on a cloud machine/);
     assert.match(section, /Never use it on a personal machine with broad access/);

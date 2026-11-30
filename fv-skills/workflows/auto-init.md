@@ -81,13 +81,14 @@ Its `stages:` lines say up front whether each stage has a route and what is miss
 learns of a gap before answering anything (`auto-setup.md`, "Probes and stage lines", explains them).
 No probe is needed for setup or extraction, and a missing probe never stops it.
 
-Fresh rc3 setup requires the declared Aeneas and Charon executables locally even for an externally
+Fresh setup requires the declared Aeneas and Charon executables locally even for an externally
 prepared, validated extraction. A missing executable still blocks `init-state`; preserve and report
 its `profile-blocked` next step. After separately authorized prerequisite setup, rerun the profile and
 resume this workflow. Executable presence does not qualify a tuple or replace the bound extraction's
 identity, correspondence and eligibility checks; it does not require repeating a valid extraction.
 Once a recorded extraction has succeeded, a missing Aeneas or Charon is a warning, and the run goes on to the
-spec phase.
+spec phase. A Rust repository with no Lean project yet needs one first: `auto-setup.md`, "A minimal Lean
+project for a Rust-only repository", gives a starter.
 
 Keep the conversation short. Read the repository first, then propose a default for every choice and let
 the owner confirm or change it, instead of interviewing from scratch. Use
@@ -105,7 +106,9 @@ Record only the missing owner choices, using the current applicable evidence for
   targets and the symbolic links the build does not read. Take both from the patch engine's `crates
   --project-root` answer, run with the release of the recorded Aeneas/Charon setup (`auto-extract.md`,
   "The crates of the repository, and the lock"): every in-repo crate is offered as a target and each
-  non-target is the owner's explicit decision with a reason; its `proposedUnreadLinks` lists each link
+  non-target is the owner's explicit decision with a reason. When several crates wait for that decision,
+  `read-state` shows them in one grouped notice that names every crate; ask the owner about all of them in
+  one question. Its `proposedUnreadLinks` lists each link
   with its target and a reason to adopt. When the owner cuts the workspace down to the targets with
   `trim-workspace`, take the links from that answer instead, because a listed link outside the copy's
   inputs is refused as stale. Show the whole proposal and write the links to `extraction.unreadLinks`
@@ -293,8 +296,10 @@ node "$PERM" plan --project-root . --repo "$DRAFT_REPO" --remote origin --branch
 ```
 
 - `record.present` true: print its `summary` for the report line, say nothing more, and go to Step 6 (after
-  "Where pushes go" below, unless `pushDestination.status` is `matches`). The one exception is the owner's request to
-  check permissions again: see "Recheck on request" below.
+  "Where pushes go" below, unless `pushDestination.status` is `matches` or the summary says the owner skipped the
+  push destination). After a skip, a local branch handoff, do not ask for a destination (see "Skipping the
+  destination" below). The one exception is the owner's request to check permissions again: see "Recheck on request"
+  below.
 - `legacyPushRules` present (Claude Code): a project settings file already has a push allow rule. Show the
   owner the listed entries before you probe. FVS deletes none of them, and a Claude `write-allowlist` refuses
   until the owner has removed those entries; the push probe may also be quiet because of them, not because of
@@ -313,7 +318,8 @@ node "$PERM" plan --project-root . --repo "$DRAFT_REPO" --remote origin --branch
 
 **Where pushes go.** The push command (`fvs-auto-push.mjs`) pushes to the destination that init records, so
 record it whatever the check finds: also when the owner skips the check, and also for a project whose check was
-recorded earlier (`pushDestination.status` is not `matches`). It is a separate yes. Run `write-destination` without
+recorded earlier (`pushDestination.status` is not `matches`). The one exception is a local branch handoff (see
+"Skipping the destination" below). It is a separate yes. Run `write-destination` without
 `--confirm`:
 
 ```bash
@@ -333,7 +339,8 @@ it and the record keeps only a hash, for information. A variable that is not set
 untrusted: if one holds a token the owner does not want trusted, the owner unsets it and runs this step again. Run
 this step in the environment the workers will have. Only on the yes, rerun the same command with `--confirm <digest>`. On a no,
 nothing is recorded: the push command then refuses to run (`no-destination-recorded`), workers stop and report that
-refusal instead of falling back to `git push`, and the owner pushes branches by hand. If
+refusal instead of falling back to `git push`, and the owner pushes branches by hand. (A
+local branch handoff is a deliberate skip: see "Skipping the destination" below.) If
 `pushDestination.status` is already `matches` there is nothing to do (`unchanged`): a value that rotated since the
 record was written is no difference. With `confirmation-required` and a `replaces` field, the record exists with the
 same destination and another set of trusted names: show `replaces` (the old record), `record` (the new one),
@@ -347,16 +354,29 @@ init again.
 Otherwise ask the owner whether to run the check or skip it. A skip is recorded with every step as
 `unknown` (below) so that a resume does not ask again. If this session runs with permission prompts off (for
 example skip-permissions inside a sandbox), say that the check is optional, because no step can stop and
-ask, and offer the skip. The push destination above is recorded either way.
+ask, and offer the skip. The push destination above is recorded either way, unless the owner chose a local
+branch handoff.
+
+**Skipping the destination.** A destination is for a project whose branches this machine pushes. Sometimes the
+sandbox holds no credentials and another party opens the pull request from a local branch. This is a local
+branch handoff. The owner skips `write-destination`, and nothing more is asked. Record it with the
+answers as `"pushDestination":"skipped"`. Then:
+
+- Leave `git-push` out of the `--steps` of `write-allowlist`. With the skip recorded, that step refuses with
+  `destination-skipped`, and no push rule is written.
+- Do not ask for the destination again at a resume or a recheck, and do not report the skip as a problem.
+- Workers name each branch and its head commit instead of pushing (`auto-top-specs.md`, "Direct push or local
+  branch handoff").
+- To push from this machine later, run `write-destination` and record `"pushDestination":"wanted"`.
 
 **Tell the owner first**, in these words or close to them: some of the next commands may stop and ask you
 to approve them; please approve each one when it appears, that is what the check is for. None of them posts
 to GitHub or pushes anything. They write one scratch file under `.formalising/`, compile it (only when the
 project's dependencies are already downloaded), read pull requests, fetch, and run the push command with a branch name that cannot exist, which it refuses before it
-contacts anything. Say also that "low-risk" is not "inert": Lake evaluates the project's own lakefile and can write
+contacts anything. Leave out of this what "First check after a skip" below does not run. Say also that "low-risk" is not "inert": Lake evaluates the project's own lakefile and can write
 build caches, and git runs any hook configured for a fetch.
 
-Then run every probe of the `plan` output as its own plain call: one `Bash` call per command exactly as
+Then run every probe of the `plan` output, except the ones that "First check after a skip" below leaves out, as its own plain call: one `Bash` call per command exactly as
 printed, with no `&&`, `;`, pipe, `cd` or wrapper, and the scratch file with the `Write` tool (its `path` and
 `content` are in the plan; if the file already exists from an earlier run, `Read` it first, because `Write`
 refuses to replace a file it has not read). A command that fails is fine; the question is only whether it
@@ -364,22 +384,31 @@ stopped and asked. Do not retry or reshape a command that was refused outright. 
 plan has no probe (Lake would download a missing dependency): do not ask about it, tell the owner why, and
 record it as `unknown`.
 
+**First check after a skip.** The skip is written to the record together with the answers, so on a first
+check `plan` still lists the `git-push` probe. When the owner has already skipped the destination, do not
+run that probe, and do not tell the owner that the push command will run. Record `git-push` as `unknown` and
+add `"pushDestination":"skipped"` to the answers file below. The next `plan` then shows `git-push` as not
+probed. Treat a probe that cannot run without credentials, such as `gh-read` in a sandbox with no `gh`
+login, the same way: do not run it, and record it as `unknown`.
+
 **You cannot see prompts**, so ask. Two multi-select questions with at most four options each, each with a
-"none of these" option: first `author-edit`, `lake-build`; then `gh-read`, `git-read`, `git-push`. The owner's answer is the result. Write it to a temporary file outside the project and record it:
+"none of these" option: first `author-edit`, `lake-build`; then `gh-read`, `git-read`, `git-push` (leave out `git-push` after a skip, and `gh-read` when you recorded it as
+`unknown` for lack of a `gh` login). The owner's answer is the result. Write it to a temporary file outside the project and record it:
 
 ```bash
 node "$PERM" record --project-root . --repo "$DRAFT_REPO" --remote origin --branch-prefix fvs --input "$ANSWER"
 ```
 
 `$ANSWER` is `{"runtime":"claude","kind":"check","results":{"<step>":"prompted"|"quiet"|"unknown"}}`
-with one entry for each probed step (`"runtime":"codex"` on Codex).
+with one entry for each probed step (`"runtime":"codex"` on Codex). After a skip, add
+`"pushDestination":"skipped"` to the same object.
 
 If nothing prompted, say so and write nothing. If some steps prompted:
 
 1. Show the owner `auto-permissions.md` in plain words: the rules for those steps and why each exists; what
    FVS never allows (GitHub comments, reviews, merges, and every push that is not made with the push command);
    and that an unanswered prompt aborts after about 30 minutes. A `git push` never gets an allow rule. If
-   `git-push` prompted, explain the push rule: it names the FVS push command
+   `git-push` prompted and a destination is recorded (not after a local branch handoff skip), explain the push rule: it names the FVS push command
    (`node <scripts folder>/fvs-auto-push.mjs --branch fvs/<name>`), which pushes one branch under the namespace
    to the recorded destination. A `*` in a rule matches the rest of the command text, so the rule cannot check
    arguments and the command does. Say what the command is as the helper prints it (`pushContract` in the `plan`

@@ -14,7 +14,7 @@ description: Write and adversarially review Lean statements for every public API
 <objective>
 For the orchestrator session: after extraction, list every public API item in the agreed scope. Per Rust
 file, an author writes the statements and a fresh adversarial reviewer checks them (at most three
-rounds). Statements go in `formal/specs/Defs` and `formal/specs/Specs`, one file per Rust file, each
+rounds). Statements go in `formal/specs/Specs/Defs` (definitions) and `formal/specs/Specs`, one file per Rust file, each
 restated with `recall` and a guarded `#print axioms` list; hand-written axioms go in `formal/trusted`.
 Open the spec pull request as a draft on the project's own repository, then stop for the owner.
 The goal and the pipeline are fixed; how the agents get there is theirs to decide.

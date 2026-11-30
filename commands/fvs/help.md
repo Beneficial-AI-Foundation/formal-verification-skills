@@ -103,7 +103,9 @@ Usage: `/fvs:sync-aeneas-verif`
 ### Auto (`/fvs:auto`)
 
 The FVS auto track, coordinated by an orchestrator session of your development environment (any
-environment that starts workers in their own worktrees; FVS requires no particular one). Every command reports
+environment that starts workers in their own worktrees; FVS requires no particular one). Herdr and T3-code
+are examples of multi-agent IDEs that fit; `auto-seats.md` lists what the orchestrator needs. A sandbox is
+optional. Every command reports
 the recorded state, the next action and any pending decision. State lives in `.formalising/auto-fv/`
 and changes through the shipped FVS helpers.
 
@@ -111,7 +113,7 @@ and changes through the shipped FVS helpers.
 Run the compatibility profile and reuse or record the initial roadmap agreement, source revision,
 configuration, bounded scope and worker limit. V2 supports an optional total budget; legacy per-node
 hours are recorded but not enforced, as there is no arbitrary per-node proof timeout. Reuse current
-owner choices without repeated interviewing; material changes need confirmation. Fresh rc3 setup
+owner choices without repeated interviewing; material changes need confirmation. Fresh setup
 requires the declared Aeneas/Charon locally even for a prepared extraction; see `auto-setup.md`. No
 probe is needed for setup or extraction, and a missing probe never stops it.
 
@@ -123,8 +125,8 @@ Extraction success is not a proof.
 
 **`/fvs:auto-top-specs`**
 List every public API item in the agreed scope. Per Rust file, an author writes the statements and a
-fresh adversarial reviewer checks them (at most three rounds). They go in `formal/specs/Defs` and
-`formal/specs/Specs`, one file per Rust file, each restated with `recall` and a guarded
+fresh adversarial reviewer checks them (at most three rounds). They go in `formal/specs/Specs/Defs`
+(definitions) and `formal/specs/Specs`, one file per Rust file, each restated with `recall` and a guarded
 `#print axioms` list; hand-written axioms go in `formal/trusted`. Opens the spec pull request as a
 draft on the project's own repository and stops: the owner reviews, prunes, marks it ready and merges.
 
@@ -514,59 +516,106 @@ Show this command reference.
 ├── auto-fv/                 # Auto-track state: state.json, externals.json, regenerate.md
 └── model-external/          # Immutable source/review evidence and reversible candidates
 
-~/.claude/                   # Installed FVS content (global)
-├── agents/
-│   ├── fvs-researcher.md
+formal-verification-skills/  # Source repository layout (the npm installer copies it into your runtime's folder)
+├── agents/                  # 14 agents
+│   ├── fvs-axiom-auditor.md
+│   ├── fvs-crypto-executor.md
+│   ├── fvs-crypto-thinker.md
+│   ├── fvs-doc-syncer.md
+│   ├── fvs-draft-investigator.md
+│   ├── fvs-equivalence-assessor.md
 │   ├── fvs-executor.md
 │   ├── fvs-explainer.md
-│   ├── fvs-lean-refactorer.md
-│   ├── fvs-extract-classifier.md
+│   ├── fvs-external-modeler.md
 │   ├── fvs-extract-applier.md
 │   ├── fvs-extract-bisector.md
-│   ├── fvs-equivalence-assessor.md
-│   ├── fvs-draft-investigator.md
-│   ├── fvs-doc-syncer.md
-│   └── fvs-external-modeler.md
-├── commands/fvs/          # flat router and command siblings
-│   ├── aeneas.md          # router
-│   ├── context.md         # router
-│   ├── fc.md              # router
-│   ├── formalise.md       # router
-│   ├── manage.md          # router
+│   ├── fvs-extract-classifier.md
+│   ├── fvs-lean-refactorer.md
+│   └── fvs-researcher.md
+├── commands/fvs/            # 41 commands: six routers and their member commands
 │   ├── aeneas-extract.md
-│   ├── model-external.md
-│   ├── map-code.md
+│   ├── aeneas.md  # router
+│   ├── ask-baif.md
+│   ├── auto-execute.md
+│   ├── auto-extract.md
+│   ├── auto-init.md
+│   ├── auto-top-specs.md
+│   ├── auto.md  # router
+│   ├── checkpoint.md
+│   ├── configure.md
+│   ├── context.md  # router
+│   ├── crypto-eval.md
+│   ├── crypto-execute.md
+│   ├── crypto-followup.md
+│   ├── crypto-plan.md
+│   ├── crypto-review.md
 │   ├── fc-plan.md
+│   ├── fc.md  # router
+│   ├── formalise.md  # router
+│   ├── help.md
+│   ├── issues-setup.md
+│   ├── kb-setup.md
+│   ├── lean-formalise.md
+│   ├── lean-refactor.md
+│   ├── lean-spec-review.md
 │   ├── lean-specify.md
 │   ├── lean-verify.md
-│   ├── lean-refactor.md
+│   ├── loop-me-in.md
+│   ├── manage.md  # router
+│   ├── map-code.md
+│   ├── model-external.md
 │   ├── natural-language.md
-│   ├── protocol-prose.md
-│   ├── lean-formalise.md
-│   ├── kb-setup.md
-│   ├── checkpoint.md
 │   ├── pause-work.md
-│   ├── resume-work.md
-│   ├── configure.md
-│   ├── update.md
+│   ├── protocol-prose.md
 │   ├── reapply-patches.md
+│   ├── resume-work.md
+│   ├── roadmap.md
 │   ├── sync-aeneas-verif.md
-│   └── help.md
-├── scripts/
-│   ├── fvs-kb-query.py           # NotebookLM query tool (Python)
-│   ├── fvs-model-external.mjs    # Locked source + candidate transaction helper
-│   └── fvs-model-review.mjs      # Two-mode immutable review adapter
+│   ├── to-issues.md
+│   ├── trust-audit.md
+│   └── update.md
+├── scripts/                 # 21 helper scripts
+│   ├── FvsKernelAudit.lean
+│   ├── fvs-auto-agreement.mjs
+│   ├── fvs-auto-bundle.mjs
+│   ├── fvs-auto-permissions.mjs
+│   ├── fvs-auto-push.mjs
+│   ├── fvs-auto.mjs
+│   ├── fvs-build-check.mjs
+│   ├── fvs-checker-build.mjs
+│   ├── fvs-checker.mjs
+│   ├── fvs-codex-think.mjs
+│   ├── fvs-execution.mjs
+│   ├── fvs-extract-patches.mjs
+│   ├── fvs-kb-query.py
+│   ├── fvs-lean-style-check.mjs
+│   ├── fvs-model-external.mjs
+│   ├── fvs-model-review.mjs
+│   ├── fvs-probe-inventory.mjs
+│   ├── fvs-probe-linux.mjs
+│   ├── fvs-refactor-report.mjs
+│   ├── fvs-review-grounding.mjs
+│   └── fvs-spec-review.mjs
 └── fv-skills/
     ├── references/          # Domain knowledge
     ├── templates/           # Spec, config, stub templates
     ├── upstream/aeneas/     # Pinned upstream documentation snapshot
     │   └── _sync-meta.json  # Mapping table for sync-aeneas-verif
     └── workflows/           # Command orchestration logic
-        ├── aeneas-extract.md
-        ├── model-external.md
-        ├── lean-formalise.md
-        └── sync-aeneas-verif.md
+
+plugins/fvs/                 # Packaged plugin, generated by scripts/build-plugin.cjs
+├── .claude-plugin/plugin.json
+├── .codex-plugin/plugin.json
+├── skills/<name>/SKILL.md   # One skill for each of the 41 commands
+├── agents/                  # The same 14 agents
+├── scripts/                 # The same 21 helper scripts
+└── fv-skills/               # The same references, templates, upstream docs and workflows
 ```
+
+A plugin install has no `commands/fvs/` folder: each command is the skill of the same name under `skills/`.
+The FVS repository ships the plugin in `plugins/fvs/` and has no repository-level marketplace catalog: the
+catalogs live in `Beneficial-AI-Foundation/plugins` (`README.md` lists the install commands). The tuples that
+have a recorded run are in the "Tested matrix" of `fv-skills/references/auto-setup.md`.
 
 ## Status Symbols
 

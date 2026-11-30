@@ -32,7 +32,7 @@ merge and the proof pull request").
    through is the owner's ruling: if the owner accepts the assumption, mark it `assumption-accepted` in
    the externals record, and put the axiom in a new file under `formal/trusted`, with the record id in
    backticks in the axiom's docstring (one axiom for each record). The axiom's type must be exactly one
-   proposition, a `Prop` definition in `formal/specs/Defs` of the merged spec whose docstring cites the same
+   proposition, a `Prop` definition in a `Specs.Defs` module of the merged spec whose docstring cites the same
    record id in backticks; the spec pull request is where that definition is written. The docstring
    citation is how the record and its proposition are tied in this release; an explicit field on the
    record that names the proposition is the planned stronger form, for runs after this release. The
@@ -41,25 +41,33 @@ merge and the proof pull request").
    `formal/trusted`, cite one accepted record, and state exactly that record's proposition. An
    assumption axiom of the merged spec whose record is tied to no frozen proposition (one record may
    cover several contract axioms) is approved by the spec merge: it stays if it is in `formal/trusted`,
-   cites one accepted record and is unchanged, and a new axiom citing that record is refused.
+   cites one accepted record and its closure (its type and the definitions behind it) is unchanged, and a new
+   axiom citing that record is refused.
    `native_decide` and `bv_decide` are fine in scratch work, but the check refuses a statement that
    now rests on an axiom they add (their generated axioms, or Lean's `ofReduceBool` and `trustCompiler`)
    and did not rest on it at the merged spec, so remove them before it runs. A statement that already
    rested on one at the merged spec keeps it, and the receipt flags it (`flags`) instead of refusing:
-   the owner accepted that spec as it was.
+   the owner accepted that spec as it was. `auto-top-specs.md`, "Assumptions and Trusted axioms", states
+   the same rules for the spec author.
 3. **FVS's build check decides accepted.** It runs in a fresh clean copy of the commit, never in a
    worker's checkout. Run it on the integration tree's head, and pass the spec merge commit you
-   recorded as the spec base:
+   recorded as the spec base (`ROOT` is the project root, `SHA` the head and `SPEC_MERGE` the spec merge):
 
    ```bash
-   node "$HOME/.claude/scripts/fvs-build-check.mjs" --project-root <root> --commit <SHA> --spec-base <SPEC-MERGE-SHA>
+   node "$HOME/.claude/scripts/fvs-build-check.mjs" --project-root "$ROOT" --commit "$SHA" --spec-base "$SPEC_MERGE"
    ```
+
+   The check copies the prebuilt packages into a work folder, by default the system temporary folder. On
+   a small volume, point `--workdir DIR` or the `FVS_WORKDIR` variable at a folder on a larger volume
+   (`--workdir` wins). The lock that allows one build at a time stays in the system temporary folder in
+   every case. A worker worktree on another volume than the primary checkout needs its own plain copy of
+   the packages, because a hard-link copy fails across volumes (`auto-top-specs.md`, step 2).
 
    Before it builds anything, it compares the commit with the merged spec. It does not accept, and
    no build runs, when:
    - a recalled statement (its binders, hypotheses or conclusion) differs in more than spaces and
      comments, or is removed or added;
-   - the lakefile, the manifest, `lean-toolchain`, `formal/specs/Defs`, `formal/trusted` or an extraction folder (every
+   - the lakefile, the manifest, `lean-toolchain`, a `Specs/Defs` folder, `formal/trusted` or an extraction folder (every
      crate's folder in a multi-crate extraction) changed in more than comments, docstrings and axiom
      guards (spacing and indentation count there, because Lean reads blocks from columns), or a file
      was added to them (a new Trusted file is allowed only as step 2 says), or a lakefile appeared
@@ -103,8 +111,11 @@ merge and the proof pull request").
 
    Each refusal names the file, the statement and the kind of change. A statement that is wrong or too
    weak is not fixed in a proof: it becomes a refactor pull request (step 5), and once the owner
-   merges it and you record the merge, that merge commit is the new spec base. The check reads the
-   recorded spec merge itself and refuses a `--spec-base` that differs from it.
+   merges it and you record the merge, that merge commit is the new spec base. The check holds the
+   commit to the spec merge that the run state records. A `--spec-base` that names another commit gives
+   a preliminary look: the same checks run, and the receipt is never an acceptance, because `fvs-auto.mjs`
+   counts a receipt only when it was built against the recorded spec merge. A preliminary run will not
+   replace an accepting receipt of the same commit, so give it its own `--receipt-dir`.
 
    Then the whole project builds with warnings as errors, so any `sorry` fails, and each statement's
    guarded `#print axioms` list must still match. Every spec, proof and extraction file must also have
@@ -130,7 +141,8 @@ merge and the proof pull request").
    acceptance relied on changes, and an acceptance from an older build check (a receipt before version
    2, or one with no Lean-level comparison) does not count either: run the check again. A check that is refused or does not finish leaves a receipt that is
    not an acceptance, so an earlier acceptance of the same commit does not stand. Do not redirect
-   the receipt: the state reads it only from the build check's default location. A worker's report,
+   the receipt: the state reads it only from the build check's default location. A preliminary run is the one
+   exception, because the state never reads its receipt as an acceptance. A worker's report,
    or a green build in its own checkout, is not acceptance.
 
    An acceptance is the result of these checks and no more. What it does not establish:
@@ -140,28 +152,37 @@ merge and the proof pull request").
      this release is to replay the compiled environment with an independent checker such as `lean4checker`.
    - A hand-written axiom is bound to its accepted record by the docstring that cites the record id. An
      explicit field on the record that names the proposition is the planned stronger form, after this
-     release. An axiom whose type is a proposition and that the merged spec already had is taken as the
-     spec's own, and an axiom whose type is data is held only by the allowed list.
+     release. A new axiom must assert exactly the one `Prop` that its record is tied to. An axiom of the
+     merged spec whose record is tied to no `Prop` is kept while its closure is unchanged, and the receipt
+     records it with no proposition. An axiom whose type is data is held only by the allowed list.
    - The build and the Lean program run code that comes from the commit (elaborators, `run_cmd`, build
      scripts) with the permissions of the user, in a clean copy but not in a sandbox. The prebuilt
      dependencies and the installed toolchain are trusted as they are.
    - Lean proves that a statement holds of the extraction's logical model. For an item that is `opaque`,
      `partial` or `extern`, that model need not say what the compiled Rust does at run time.
 4. **Open the PROOF PR as a draft** on the project's own repository: the destination recorded in the
-   agreement at `/fvs:auto-init`, never an upstream. Put in the body which statements are accepted,
+   agreement at `/fvs:auto-init`, never an upstream. In a local branch handoff you open nothing: name the
+   branch and its head commit, save the body in a file, and the owner, or a publisher with credentials, opens
+   the draft pull request (`auto-top-specs.md`, "Direct push or local branch handoff"). Put in the body
+   which statements are accepted,
    which are not and why, and what each unproved one is missing. Nothing leaves the scope silently.
    Generate the trust section of the body, never write it by hand. Once the build check has written its
    receipt for the commit, save a notes file with, for each spec file, the owner questions still open
    and each change you made to a reviewer's brief (an empty list says there is none), then run
-   `node "$HOME/.claude/scripts/fvs-auto-bundle.mjs" trust --project-root . --commit SHA --notes FILE`
-   and paste its markdown unchanged (`auto-review-bundle.md`, "Pull request trust section"). If it
+   `node "$HOME/.claude/scripts/fvs-auto-bundle.mjs" trust --project-root . --commit "$SHA" --notes "$NOTES"`
+   and paste its markdown unchanged (`auto-review-bundle.md`, "Pull request trust section"). The default text
+   stays within 45 KB. `--full-out FILE` writes the complete text to a new file, and `--full` prints it all.
+   A record with status `retired` shows as retired, and as unresolved while a statement still rests on it. If it
    exits with a refusal, fix what it names; do not write the section yourself. Do not turn a pass
    that the section shows as qualified, or as NOT STATED, into a plain pass in your own text.
    Then record it (see "Recording the merge and the proof pull request").
 5. **Refactors.** A spec refactor found while proving arrives as a new draft pull request, either
    one per refactor or one cumulative pull request. The owner reviews and merges it like the first.
-   Record its review rounds and the pull request as for the first, and record its merge once the owner
-   merges it; until then the state warns that a spec pull request is still open.
+   Run the spec check on its head before you open it: `fvs-build-check.mjs --project-root "$ROOT" --commit
+   "$SHA" --spec-only` builds the commit in a clean copy on the prebuilt packages, writes no receipt and no
+   log, and exits 0 only when the spec stage passes (`auto-top-specs.md`). Record its review rounds and
+   the pull request as for the first, and record its merge once the owner merges it; until then the state
+   warns that a spec pull request is still open.
 
 ## Several crates
 
@@ -173,8 +194,8 @@ whose spec file holds it, and refuses a statement that rests on an axiom its sec
 is in a spec file no section lists, naming the statement and the axiom:
 
 ```bash
-node "$AUTO" allowed-axioms --project-root . --commit <SHA>
-node "$HOME/.claude/scripts/fvs-build-check.mjs" --project-root <root> --commit <SHA> --spec-base <MERGE> \
+node "$AUTO" allowed-axioms --project-root . --commit "$SHA"
+node "$HOME/.claude/scripts/fvs-build-check.mjs" --project-root "$ROOT" --commit "$SHA" --spec-base "$SPEC_MERGE" \
   --allow-axioms .formalising/auto-fv/allowed-axioms.json
 ```
 
@@ -315,11 +336,13 @@ run keeps it.
 ## Recording the merge and the proof pull request
 
 If the state still says the spec phase, the merge is not recorded yet. When the owner has merged the
-spec pull request, read it yourself (`gh pr view` shows its merge commit), fetch the merged branch so
-that commit is in the checkout, and record the merge:
+spec pull request, and where you hold `gh` credentials, read it yourself (`gh pr view` shows its merge commit),
+fetch the merged branch so that commit is in the checkout, and record the merge. In a local branch handoff,
+ask the owner for the merge commit hash, fetch it or take a local ref that the owner gives you, and record
+the merge (`SHA` is the merge commit):
 
 ```bash
-node "$AUTO" record-pr --project-root . --kind spec --merged --merge-commit SHA
+node "$AUTO" record-pr --project-root . --kind spec --merged --merge-commit "$SHA"
 ```
 
 This moves the state to the proof phase. It refuses only a commit that is not in the checkout. It
@@ -327,15 +350,26 @@ warns when no open draft spec pull request was recorded, and for each spec file 
 edited in review; `node "$AUTO" spec-status --project-root .` then labels those files `pruned by owner` or
 `changed by owner in review`. Prove what the owner merged: a pruned file is out of scope.
 
-After you open the draft proof pull request, record it with the commit the build check accepted:
+After the draft proof pull request is open, record it with the commit the build check accepted (`URL` is its
+address, `BRANCH` its head branch and `SHA` its head commit):
 
 ```bash
-node "$AUTO" record-pr --project-root . --kind proof --url URL --branch BRANCH --head SHA
+node "$AUTO" record-pr --project-root . --kind proof --url "$URL" --branch "$BRANCH" --head "$SHA"
 ```
 
-This only records the pull request; it accepts nothing. The state stays in the proof phase until a
+When the pull request has no URL yet, because the branch is handed off locally and someone else opens the
+pull request (`auto-top-specs.md`, "Direct push or local branch handoff"), leave `--url` out. Run the same
+command again with `--url URL` once the pull request exists. This only records the pull request; it accepts nothing. The state stays in the proof phase until a
 passing build check exists for that head. After a new commit on the branch, record the new head the
 same way and run the build check on it again.
+
+## When the owner requests changes on an open draft PR
+
+Follow the section of this name in `auto-top-specs.md`. For a proof pull request the checks to rerun are
+the build check on the new head with the recorded spec merge as `--spec-base` (step 3), and the new
+head is recorded with `record-pr --kind proof`. Generate the trust section of the body again for the new
+commit (step 4); never edit it by hand. A change that the owner asks for in a statement is a spec
+refactor (step 5), not a proof edit.
 
 ## Step 3: Run the pipeline, then report
 
