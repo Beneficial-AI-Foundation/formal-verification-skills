@@ -6,6 +6,125 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-11-30
+
+This is the first stable release of the selected-target SWVF line: the automatic Rust-to-Lean
+verification workflow, which takes the Rust crates you select as targets at `/fvs:auto-init` through
+extraction, reviewed specifications and proofs accepted by the build check. It covers everything
+since 2.3.x, so the entries for 3.0.0-rc1, 3.0.0-rc2 and 3.0.0-rc3 below stay as the detailed record
+of each step. Identify the release by the tag `v3.0.0` and its full commit SHA. This entry does not
+claim catalog publication, complete runtime qualification or a whole-library verification result.
+
+### Highlights for 2.3.x users
+
+- **A standalone Lean proof checker.** `/fvs:lean-verify` now checks its work with
+  `scripts/fvs-checker.mjs`. The checker freezes the theorem statements, hashes a baseline, and
+  checks each proof against the Lean kernel in a closed build, with the project's own proofs
+  replayed against the baseline. Only Lean 4.31.0 is qualified for the checker's build; any other
+  version stops with `unsupported`.
+- **An automatic route from Rust to Lean.** The auto track extracts the crates you select with
+  Charon and Aeneas, has you review the specification, and accepts proofs only through the build
+  check. Start it with `/fvs:auto-init`. The guides do not depend on one development environment;
+  they name optional examples. The orchestrator needs an environment that starts workers in their own
+  git worktrees, lets it message them and gives it control over their lifecycle (see
+  `fv-skills/references/auto-seats.md`). Multi-crate extraction, import stitching between target
+  crates and workspace trimming came in 3.0.0-rc3 and are part of this workflow. The 3.0.0-rc1 to
+  3.0.0-rc3 entries describe each part.
+
+### Breaking changes and upgrade notes
+
+- **The optional strict verification lane is gone.** The auto track has one route and needs no
+  particular development environment. On the installer's file-copy routes, the installer now removes
+  `fvs-*` scripts that a release no longer ships, from disk and from `fvs-file-manifest.json`. It
+  installs exactly 21 scripts and records each in the manifest. A script you edited is saved to a
+  timestamped backup first. Files that are not FVS scripts stay. Pi installs the npm package with its
+  own package installer, so this copy and cleanup do not apply to it.
+- **A baseline frozen by an earlier checker needs that checker.** Finish a standalone
+  `/fvs:lean-verify` run with the version that froze its baseline.
+- **Extraction defaults to translation patch mode.** A project that already uses the legacy source
+  ledger keeps working unchanged until you migrate it. The migration steps are in
+  `fv-skills/references/extraction-patch-migration.md`.
+- **npm users** run `npx fv-skills-baif@latest ...`. The runtime and the `--local` and
+  `--global` flags are the same as before.
+- **Pi users** who upgrade from 3.0.0-rc3 run the installer with `--pi --pi-version 3.0.0` and
+  their existing scope, `--local` or `--global`. Or they run `pi install npm:fv-skills-baif@3.0.0`
+  and add `--local` for a project install.
+
+### Added since 3.0.0-rc3
+
+- **Extraction** (`scripts/fvs-extract-patches.mjs`).
+  - It reads the virtual `/cargo` paths that Charon writes and maps them onto the recorded
+    `CARGO_HOME` for the file, archive and source-byte checks.
+  - A registry package that the project lock does not list is looked up in the toolchain's own
+    standard-library `Cargo.lock`, with the same checksum, archive and source checks. Two versions
+    of one crate can coexist, and the lock that was read is recorded.
+  - Charon `--no-code-duplication` and Aeneas `-filter-trait-methods` pass through.
+- **Build checks** (`scripts/fvs-build-check.mjs`).
+  - `--spec-only` is a stateless check of a spec before any proof exists. It writes no receipt and
+    fails every Lean warning or error except the `sorry` warning at a theorem that a `recall`
+    resolves to. Its text reader reads opens, namespace and section scopes and recalls by the rules
+    of Lean 4.35, and refuses a name it cannot read instead of dropping it. It recognizes
+    `open ... renaming` and refuses a recall that uses a name the clause introduces. The message
+    tells you to write that recall with its full name, `_root_.` first.
+  - `--spec-base` accepts any ancestor commit as the base of a comparison. A receipt counts as
+    acceptance in a run only when it is tied to the recorded spec merge, and `read-state`, the proof
+    acceptance and `fvs-auto-bundle.mjs trust` apply the same rule.
+  - `--workdir` and `FVS_WORKDIR` choose the folder for the clean copy. The folder must lie
+    apart from the checkout, the receipts and the packages folders. Before a full copy of the
+    prebuilt packages, the check compares the free space with the size of the copies plus a reserve
+    of 2 GiB for the build output, and stops with a message if it is short. The copy of the head and
+    the copy of the spec base both count. Nothing is checked when the copy shares disk blocks with the
+    packages, or when the filesystem cannot report its free space; a copy that then runs out of room
+    is refused when it happens.
+  - A new `Trusted` axiom that a statement rests on, and any binding to a frozen proposition, must
+    cite exactly one accepted record and state exactly that record's proposition. The check ties one
+    record to one `Prop`; it has no binding from a record to a family of them. An unchanged
+    `Trusted` axiom that the merged spec approved stays allowed when its record is tied to no frozen
+    proposition, so several such axioms can share one accepted record.
+- **Pull request summaries** (`scripts/fvs-auto-bundle.mjs`).
+  - The default Markdown of the trust section and the ruling list stays within 45,000 bytes. Optional
+    detail is shortened and the text says how many items it cut. The rows an owner must see stay in
+    the paste-ready output: open, blocked and reached retired records, axioms no record names, unbuilt
+    or flagged statements, changed-since-review markers and not-stated markers. If those rows alone
+    are over 45,000 bytes, the command fails. With `--full-out FILE` it instead writes the complete text to a new file and
+    prints a notice that its own output is incomplete. `--full` prints the complete text.
+  - A boundary can be `retired`. A retired record is blocking while any built statement still
+    rests on it.
+  - An empty list of claims shows as none stated by the caller, which differs from
+    `NOT STATED`.
+  - An axiom joins to its record by the match that removes the fewest leading segments, at most
+    three. At the same depth an exact name beats a glob. A shortened form must keep a literal first
+    segment and at least two literal segments, and every removed segment must be literal.
+- **Run lifecycle** (`scripts/fvs-auto.mjs`, `scripts/fvs-probe-linux.mjs`).
+  - `record-extraction` compares the commit recorded in the extraction copy with the selected
+    revision. It accepts a different commit only when the two trees agree on every extraction input
+    and on every Cargo manifest, lock file, build script, toolchain pin and cargo configuration in
+    the repository. The crate's `translation-patches/` folder is left out of that comparison, because
+    the manifest binds each patch by its digest, and the starting `Cargo.lock` is checked
+    separately. When git cannot compare the trees, the exact commit is still required.
+  - The engine checks a `retired` boundary against the whole extraction inventory and keeps an
+    append-only history of every move into or out of `retired`.
+  - A spec file that is missing counts as superseded when one or more present files cover each of its
+    items, as an item or as out of scope. Those files must have exactly their reviewed bytes and a
+    passing review. A missing file that states no items is superseded too. An item that nothing covers
+    is listed as dropped. This is worked out again at each judgement. A file that the owner recorded
+    as pruned stays pruned while it is absent; these rules apply to the other missing spec files.
+  - Pending notices about crates that are not targets are grouped. `list-items` reads a leading
+    `crate::` as the extracted crate.
+  - `record-pr` takes a branch and head without a URL. A push destination that you skipped on
+    purpose is recorded as `pushDestination: skipped` and no longer asked about again. The push
+    command still refuses to push without one, so a local branch handoff needs no credentials.
+  - A native Linux `aarch64` host has a profile that downloads nothing. It looks up the pinned
+    toolchain's `lake` first.
+- **Tests and documents.**
+  - Tests remove their own temporary fixtures. `scripts/run-tests.cjs` removes its own manifest
+    folder and fails the run when a new `fvs-*` entry is left in the temporary folder, unless a test
+    kept it as evidence.
+  - The guides do not depend on one development environment and name only optional examples of one.
+    They add an optional multi-model council for tactical choices with its guardrails
+    (`tstack-council` is one example) and a minimal Lean starter.
+  - `/fvs:help` lists the current inventory: 41 commands and skills, 14 agents and 21 scripts.
+
 ## [3.0.0-rc3] - 2026-11-21
 
 This is prerelease source metadata for the selected-target SWVF candidate. It is meant for the

@@ -15,7 +15,7 @@ after(cleanup);
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const RELEASE = '3.0.0-rc3';
+const RELEASE = '3.0.0';
 const HOOKS = ['fvs-check-update.js', 'fvs-statusline.js'];
 const ALLOWLIST = ['bin', 'commands', 'pi', 'fv-skills', 'agents', 'hooks/dist', 'scripts', 'CHANGELOG.md', 'assets/terminal.svg'];
 const ALWAYS_SHIPPED = ['package.json', 'README.md', 'LICENSE'];
@@ -291,7 +291,7 @@ function archiveGate(qualificationFile, run = spawnSync) {
   return result;
 }
 
-describe('3.0.0-rc3 release surfaces', () => {
+describe('3.0.0 release surfaces', () => {
   it('agrees on one version across all six surfaces and the copied payload', () => {
     assert.equal(json('package.json').version, RELEASE);
     assert.deepEqual(read('fv-skills/VERSION'), Buffer.from(RELEASE), 'VERSION is exactly the version bytes');
