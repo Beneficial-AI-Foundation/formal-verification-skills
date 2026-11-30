@@ -3283,7 +3283,7 @@ describe('the spec-stage text reader: recalls and statements', () => {
     const opened = { 'Proofs/P.lean': 'namespace A\n' + SORRY('foo') + 'end A\n\nnamespace B\n' + SORRY('foo') + 'end B\n' };
     assert.ok(kinds(await read({ ...opened, 'Specs/A.lean': 'open A B\nrecall foo : True\n' })).includes('recall-ambiguous'), 'A.foo and B.foo, both open');
     assert.ok(!kinds(await read({ ...opened, 'Specs/A.lean': 'open A\nrecall foo : True\n' })).includes('recall-ambiguous'));
-    assert.ok(kinds(await read({ ...opened, 'Specs/A.lean': 'open A renaming foo -> baz\nrecall foo : True\n' })).includes('spec-open-unreadable'), 'a renaming');
+    assert.ok(kinds(await read({ ...opened, 'Specs/A.lean': 'open A B renaming foo -> baz\nrecall foo : True\n' })).includes('spec-open-unreadable'), 'a renaming that the text cannot read');
     // A list of names or a hiding clause is read as the namespace opened whole: it only adds candidates.
     for (const open of ['open A hiding bar', 'open A (foo)', 'open A (\n    foo\n    bar)']) {
       const result = await read({ ...opened, 'Specs/A.lean': open + '\nrecall foo : True\n' });
@@ -3292,6 +3292,567 @@ describe('the spec-stage text reader: recalls and statements', () => {
       assert.deepEqual(result.recalled, ['A.foo'], open);
     }
     assert.ok(kinds(await read({ ...opened, 'Specs/A.lean': 'open A (foo)\nopen B (foo)\nrecall foo : True\n' })).includes('recall-ambiguous'), 'both opened, so the recall may be either');
+  });
+
+  // The names an open with renaming introduces are the only thing it adds, and a recall that uses one is not resolved: Lean can reach
+  // a declaration that a namespace only exports, or one in the root, under the same name.
+  test('a recall that uses a name an open with renaming introduces is refused, and no other recall is affected', async () => {
+    const proof = { 'Proofs/P.lean': 'namespace B\n' + SORRY('foo') + 'end B\n\nnamespace A\nexport B (foo)\n' + SORRY('bar') + 'end A\n\n' + SORRY('x') };
+    const run = (spec) => read({ ...proof, 'Specs/S.lean': spec });
+    const refused = async (spec) => kinds(await run(spec)).filter((kind) => kind === 'recall-uses-renamed-open');
+    // The exported name and a root theorem of the same name: refused, and the recall restates neither.
+    const exploit = await run('open A renaming foo → x\nrecall x : True\n');
+    assert.deepEqual(kinds(exploit).filter((kind) => kind !== 'sorry-not-recalled'), ['recall-uses-renamed-open']);
+    assert.equal(exploit.stubs.size, 0, 'a refused recall earns no stub');
+    assert.match(exploit.problems.find((problem) => problem.kind === 'recall-uses-renamed-open').detail, /recall at line 2/);
+    assert.equal(exploit.problems.find((problem) => problem.kind === 'recall-uses-renamed-open').line, 1, 'at the open');
+    for (const spec of ['open A renaming foo -> x\nrecall x : True\n', 'open A renaming bar → y, foo → x\nrecall x : True\n', 'open A renaming\n  foo → x\nrecall x : True\n', 'open A renaming foo → x\nrecall x.y : True\n', 'open A renaming foo → B.y\nrecall B.y : True\n', 'open A renaming foo → B.y\nrecall B.y.z : True\n', 'open A renaming foo → «x»\nrecall x : True\n', 'open A renaming foo → x\nrecall «x» : True\n']) {
+      assert.deepEqual(await refused(spec), ['recall-uses-renamed-open'], spec);
+    }
+    // A recall that does not use a new name is not affected, in the scope of the open or out of it.
+    for (const spec of ['open A renaming foo → x\nrecall A.bar : True\n', 'open A renaming foo → xx\nrecall x : True\n', 'open A renaming foo → B.y\nrecall B.foo : True\n', 'open A renaming foo → x\nrecall _root_.x : True\n', 'section\nopen A renaming foo → x\nend\nrecall x : True\n', 'namespace N\nopen A renaming foo → x\nend N\nrecall x : True\n', 'recall x : True\nopen A renaming foo → x\n', 'open A renaming foo → x in\ntheorem t : True := trivial\nrecall x : True\n']) {
+      assert.deepEqual(await refused(spec), [], spec);
+    }
+    assert.deepEqual((await run('open A renaming foo → x\nrecall A.bar : True\n')).recalled, ['A.bar']);
+    assert.deepEqual((await run('open A renaming foo → x\nrecall _root_.x : True\n')).recalled, ['x']);
+    // The refusal is once for the open, whatever the recalls.
+    const many = (await run('open A renaming foo → x\nrecall x : True\nrecall x : True\nrecall x.y : True\n')).problems.filter((problem) => problem.kind === 'recall-uses-renamed-open');
+    assert.equal(many.length, 1);
+  });
+
+  test('an open with renaming that the text cannot read refuses the recalls it reaches, once, and no others', async () => {
+    const proof = { 'Proofs/P.lean': 'namespace A\n' + SORRY('foo') + 'end A\n' };
+    const problems = async (spec) => (await read({ ...proof, 'Specs/S.lean': spec })).problems.filter((problem) => problem.kind === 'spec-open-unreadable');
+    // Two namespaces, no arrow, a pair that does not end, a comma with no pair, a quoted name with a dot, a space or a line break, text left on the line
+    // or below it (a hiding clause), scoped (Lean has no scoped renaming), no pair at all.
+    for (const open of ['open A B renaming foo → baz', 'open A renaming foo baz', 'open A renaming foo →', 'open A renaming foo → baz,', 'open A renaming foo → baz , → qux', 'open A renaming «a.b» → baz', 'open A renaming «a b» → baz', 'open A renaming foo → «b c»', 'open A renaming foo → baz qux', 'open A renaming', 'open A renaming (foo) → baz', 'open «A B» renaming foo → baz', 'open scoped A renaming foo → baz', 'open A renaming foo → baz\n  hiding bar', 'open A renaming foo → baz hiding bar', 'open A hiding bar renaming foo → baz', 'open A renaming foo → baz\n  → qux', 'open A renaming «x\ny» → baz']) {
+      const found = await problems(open + '\nrecall foo : True\n');
+      assert.equal(found.length, 1, open);
+      assert.equal(found[0].line, 1, open);
+      assert.match(found[0].detail, /recall at line \d/);
+    }
+    // Once for the open, however many recalls it reaches.
+    const many = await problems('open A B renaming foo → baz\nrecall foo : True\nrecall foo : True\nrecall A.foo : True\n');
+    assert.deepEqual(many.map((problem) => problem.line), [1]);
+    // A root name bypasses every open; a recall outside the scope of the open is not reached.
+    assert.deepEqual(await problems('open A B renaming foo → baz\nrecall _root_.A.foo : True\n'), []);
+    assert.deepEqual(await problems('section\nopen A B renaming foo → baz\nend\nrecall foo : True\n'), []);
+    assert.deepEqual(await problems('namespace N\nopen A B renaming foo → baz\nend N\nrecall foo : True\n'), []);
+    assert.deepEqual(await problems('recall foo : True\nopen A B renaming foo → baz\n'), [], 'a recall before the open');
+    assert.equal((await problems('section\nopen A B renaming foo → baz\nrecall foo : True\nend\n')).length, 1);
+    assert.equal((await problems('namespace N\nopen A B renaming foo → baz\nrecall foo : True\nend N\n')).length, 1);
+    // A refused recall restates nothing.
+    const refusedRecall = await read({ ...proof, 'Specs/S.lean': 'open A B renaming foo → baz\nrecall A.foo : True\n' });
+    assert.equal(refusedRecall.stubs.size, 0);
+    // With in: the next command only, and on through another in.
+    assert.equal((await problems('open A B renaming foo → baz in\nrecall foo : True\n')).length, 1);
+    assert.deepEqual(await problems('open A B renaming foo → baz in\nrecall _root_.A.foo : True\nrecall foo : True\n'), []);
+    assert.equal((await problems('open A B renaming foo → baz in\nset_option autoImplicit false in\nrecall foo : True\n')).length, 1);
+    assert.equal((await problems('open A B renaming foo → baz in\nopen A in\nrecall foo : True\n')).length, 1);
+    // A readable renaming beside an unreadable one does not hide it.
+    assert.equal((await problems('open A renaming foo → baz\nopen A B renaming foo → qux\nrecall baz : True\n')).length, 1);
+    // A file with no recall is not judged on its opens, a Specs/Defs file included.
+    for (const [rel, spec] of [['Specs/Defs/D.lean', 'open A B renaming foo → baz\n'], ['Specs/Defs/D.lean', 'open «a.b» renaming foo → baz in\ndef x := 1\n'], ['Specs/S.lean', 'open A renaming foo baz\n']]) {
+      assert.ok(!kinds(await read({ ...proof, [rel]: spec })).includes('spec-open-unreadable'), spec);
+    }
+    // A readable renaming passes with no problem when the recall names its theorem in full, and so does a plain open that is followed by a command this reader does not know.
+    for (const spec of ['open A renaming foo → baz\nrecall A.foo : True\n', 'open A\nopen Sub renaming «from» → frm, «name» → nm\nopen I32.Insts renaming eq → i32Eq in\nrecall A.foo : True\n', 'open A\nnotation3 x => 1\nrecall foo : True\n', 'open scoped A\nrecall foo : True\n']) {
+      assert.deepEqual((await read({ ...proof, 'Specs/S.lean': spec })).problems, [], spec);
+    }
+  });
+
+  test('an inline command after in ends what the in-command gave, and an unreadable open reaches an inline recall', async () => {
+    const proof = { 'Proofs/P.lean': 'namespace A\n' + SORRY('foo') + 'end A\n\n' + SORRY('x') };
+    const run = (spec) => read({ ...proof, 'Specs/S.lean': spec });
+    const refused = async (spec) => kinds(await run(spec)).filter((kind) => kind === 'recall-uses-renamed-open' || kind === 'spec-open-unreadable').length;
+    // The recall stands on the same line as the open, after in.
+    assert.equal(await refused('open A renaming «a.b» → x in recall x : True\n'), 1, 'an unreadable open');
+    assert.equal(await refused('open A renaming foo → x in recall x : True\n'), 1, 'a renamed name');
+    assert.equal(await refused('open A renaming foo → x in open A in recall x : True\n'), 1, 'inline opens in a chain');
+    assert.equal(await refused('open A renaming foo → x in set_option autoImplicit false in recall x : True\n'), 1, 'set_option');
+    assert.equal(await refused('open A renaming foo → x in variable (n : Nat) in recall x : True\n'), 1, 'variable');
+    assert.equal(await refused('open A renaming foo → x in\nset_option autoImplicit false in recall x : True\n'), 1, 'the second in on a line of its own');
+    // A command after in that is not one this reader knows cannot be told from the open: refused.
+    assert.equal(await refused('open A renaming «a.b» → x in foo bar\nrecall x : True\n'), 1);
+    // The command that in governs consumes it: the alias does not reach the command after.
+    assert.equal(await refused('open A renaming foo → x in theorem t : True := trivial\nrecall x : True\n'), 0, 'an inline theorem');
+    assert.equal(await refused('open A renaming foo → x in set_option autoImplicit false in theorem t : True := trivial\nrecall x : True\n'), 0, 'an inline chain');
+    assert.equal(await refused('open A renaming foo → x in\nset_option autoImplicit false in\ntheorem t : True := trivial\nrecall x : True\n'), 0, 'a chain over lines');
+    assert.equal(await refused('open A renaming «a.b» → x in theorem t : True := trivial\nrecall x : True\n'), 0, 'an unreadable open, too');
+    assert.deepEqual((await run('open A renaming foo → x in theorem t : True := trivial\nrecall x : True\n')).recalled, ['x']);
+    // An in in a command line that this reader does not know is not the in of the open above it.
+    const unsealed = { 'Proofs/P.lean': 'namespace A\n' + SORRY('foo') + 'end A\n\n' + SORRY('x') };
+    const below = (spec) => read({ ...unsealed, 'Specs/S.lean': spec });
+    assert.ok(kinds(await below('open A renaming foo → x\nunseal f in\ndef y := 1\nrecall x : True\n')).includes('spec-open-unreadable'), 'a renaming with a command line this reader does not know after it is refused for the file');
+    assert.ok(kinds(await below('open A B renaming foo → x\nunseal f in\ndef y := 1\nrecall foo : True\n')).includes('spec-open-unreadable'), 'an unreadable one too');
+    assert.ok(kinds(await below('open A B renaming foo → x\nrecall foo : True\nunseal f in\n')).includes('spec-open-unreadable'));
+    assert.deepEqual((await below('open A\nunseal f in\ndef y := 1\nrecall foo : True\n')).recalled, ['A.foo'], 'a plain open stays as well');
+    // A recall after a plain open in finds the namespace on the same line, and not the next recall.
+    assert.deepEqual((await run('open A in recall foo : True\n')).recalled, ['A.foo']);
+    assert.deepEqual((await run('open A in recall A.foo : True\nrecall foo : True\n')).recalled, ['A.foo', 'foo']);
+    // An in inside brackets is not a boundary.
+    assert.equal(await refused('variable (h : ∀ i in s, p i)\nrecall x : True\n'), 0);
+    assert.equal(await refused('open A renaming foo → x in variable (h : ∀ i in s, p i) in recall x : True\n'), 1);
+  });
+
+  test('a name is one name however it is spelled: declarations, namespaces, opens and recalls are read part by part', async () => {
+    const quoted = { 'Proofs/P.lean': 'namespace A\ntheorem «foo» : True := by\n  sorry\nend A\n' };
+    for (const spec of ['recall A.foo : True\n', 'recall A.«foo» : True\n', 'recall «A».foo : True\n', 'open A\nrecall «foo» : True\n', 'open «A»\nrecall foo : True\n', 'namespace «A»\nrecall foo : True\nend «A»\n']) {
+      const result = await read({ ...quoted, 'Specs/S.lean': spec });
+      assert.deepEqual(result.problems, [], spec);
+      assert.deepEqual(result.recalled, ['A.foo'], spec);
+    }
+    // The name handed to Lean is the one Lean has for the theorem, which is the plain one: A.«foo» is A.foo.
+    const spelled = await read({ ...quoted, 'Specs/S.lean': 'recall A.foo : True\n' });
+    assert.deepEqual([...spelled.stubs.values()].map((stub) => stub.name), ['A.foo']);
+    // A root theorem written with quotes and an alias of the same name: the recall is refused, not matched to the root theorem alone.
+    const alias = { 'Proofs/P.lean': 'namespace A\n' + SORRY('foo') + 'end A\n' + SORRY('«baz»') };
+    const result = await read({ ...alias, 'Specs/S.lean': 'open A renaming foo → baz\nrecall «baz» : True\n' });
+    assert.ok(kinds(result).includes('recall-uses-renamed-open'));
+    assert.equal(result.stubs.size, 0);
+    const plain = await read({ ...alias, 'Specs/S.lean': 'recall baz : True\n' });
+    assert.deepEqual(plain.recalled, ['baz'], 'a quoted declaration is the plain one');
+    assert.equal(plain.stubs.size, 1);
+    // A part that cannot be told (a dot, a space or a line break inside the quotes) is never matched, and a namespace with one is refused.
+    for (const name of ['«a b»', '«a.b»', '«a\nb»']) {
+      const result = await read({ 'Proofs/P.lean': 'theorem ' + name + ' : True := by\n  sorry\n', 'Specs/S.lean': 'recall ' + name + ' : True\n' });
+      assert.deepEqual(kinds(result), ['spec-recall-unreadable', 'sorry-not-recalled'], name);
+      assert.equal(result.stubs.size, 0, name);
+    }
+    const header = await read({ 'Proofs/P.lean': SORRY('foo'), 'Specs/S.lean': 'namespace «a.b»\nrecall foo : True\nend «a.b»\nrecall foo : True\n' });
+    assert.deepEqual(header.problems.filter((problem) => problem.kind === 'spec-open-unreadable').map((problem) => problem.line), [1], 'once, for the recall inside');
+  });
+
+  test('a long comment between an open and the next command that the reader knows costs time in proportion to its length', async () => {
+    const started = Date.now();
+    const result = await read({ 'Proofs/P.lean': SORRY('foo'), 'Specs/S.lean': 'open A\n-- ' + 'x'.repeat(200000) + '\nfoo.bar baz\nrecall foo : True\n' });
+    assert.deepEqual(result.recalled, ['foo']);
+    assert.ok(Date.now() - started < 5000, 'took ' + (Date.now() - started) + ' ms');
+  });
+
+  // The Lean source of a theorem in a namespace, and a recall file that opens with `before` and goes on with a recall of foo.
+  const inA = { 'Proofs/P.lean': 'namespace A\n' + SORRY('foo') + 'end A\n' };
+  const stubsOf = (result) => [...result.stubs.values()].map((stub) => stub.name + ':' + stub.line + ':' + stub.column);
+
+  test('a command word that is followed by a letter, a digit, a quote, a question mark, an exclamation mark or a letterlike symbol is a name, not that command', async () => {
+    for (const line of ["end'", 'end!', 'end?', 'endé := 1', 'end℀', 'end1', "section'", 'namespaceX']) {
+      const result = await read({ ...inA, 'Specs/S.lean': 'namespace A\n' + line + '\nrecall foo : True\nend A\n' });
+      assert.deepEqual(result.problems, [], line);
+      assert.deepEqual(stubsOf(result), ['A.foo:2:8'], line + ': the end did not leave namespace A');
+    }
+    // The same for a command that stands after an in, and for the open that would be unreadable.
+    const inline = await read({ ...inA, 'Specs/S.lean': "namespace A\nset_option pp.all true in end'\nrecall foo : True\nend A\n" });
+    assert.deepEqual(inline.problems, []);
+    assert.deepEqual(stubsOf(inline), ['A.foo:2:8']);
+    const open = await read({ ...inA, 'Specs/S.lean': "namespace A\nopen' B renaming x → y\nrecall foo : True\nend A\n" });
+    assert.deepEqual(open.problems, [], "open' is a name");
+    // A command word that carries a ! or a ? (#eval!, variable?) is that command, so a sorry in it is not part of the theorem above.
+    for (const line of ['#eval! (sorry : Nat)', 'variable? (x : Nat)\n  sorry']) {
+      const result = await read({ 'Proofs/P.lean': SORRY('foo') + line + '\n', 'Specs/S.lean': 'recall foo : True\n' });
+      assert.deepEqual(kinds(result), ['sorry-outside-theorem'], line);
+    }
+    // The words themselves are still commands, also before a symbol that is not part of a name.
+    const real = await read({ ...inA, 'Specs/S.lean': 'namespace A\nend\nrecall foo : True\n' });
+    assert.deepEqual(stubsOf(real), [], 'a bare end leaves namespace A');
+    const spaced = await read({ ...inA, 'Specs/S.lean': 'namespace A\nend A\nrecall A.foo : True\n' });
+    assert.deepEqual(stubsOf(spaced), ['A.foo:2:8']);
+  });
+
+  test('a section, namespace or end header may continue on a line to the right of its keyword, with comments in between, and not on one at or left of it', async () => {
+    const two = { 'Proofs/P.lean': 'namespace Z.A\n' + SORRY('foo') + 'end Z.A\nnamespace Z\n' + SORRY('foo') + 'end Z\n' };
+    const only = { 'Proofs/P.lean': 'namespace Z\n' + SORRY('foo') + 'end Z\n' };
+    const at = async (files, spec) => stubsOf(await read({ ...files, 'Specs/S.lean': spec }));
+    // The end closes both scopes of A.B when its name is on the next line, more indented (with a comment or two between).
+    assert.deepEqual(await at(two, 'namespace Z\nnamespace A.B\nend\n  A.B\nrecall foo : True\n'), ['Z.foo:6:8']);
+    assert.deepEqual(await at(two, 'namespace Z\nnamespace A.B\nend -- c\n /- d -/\n  A.B\nrecall foo : True\n'), ['Z.foo:6:8']);
+    assert.deepEqual(await at(two, 'namespace Z\nnamespace A.B\n  end\n   A.B\nrecall foo : True\n'), ['Z.foo:6:8'], 'one column to the right of the end is enough');
+    // At or left of the keyword the line is not part of the header: the end closes the scope of B only, so foo is Z.A.foo or Z.foo.
+    for (const spec of ['namespace Z\nnamespace A.B\nend\nA.B\nrecall foo : True\n', 'namespace Z\nnamespace A.B\n  end\n  A.B\nrecall foo : True\n']) {
+      assert.deepEqual(kinds(await read({ ...two, 'Specs/S.lean': spec })).filter((kind) => kind === 'recall-ambiguous'), ['recall-ambiguous'], spec);
+    }
+    // A section with a dotted name on the next line makes two scopes, and the end with that name closes both.
+    assert.deepEqual(await at(only, 'namespace Z\nsection\n  X.Y\nend X.Y\nrecall foo : True\nend Z\n'), ['Z.foo:2:8']);
+    assert.deepEqual(await at(only, 'namespace Z\n  section\n   X.Y\n  end X.Y\n  recall foo : True\nend Z\n'), ['Z.foo:2:8']);
+    // A namespace whose name is on the next line is that namespace.
+    assert.deepEqual(await at(only, 'namespace\n  Z\nrecall foo : True\nend Z\n'), ['Z.foo:2:8']);
+  });
+
+  test('a name or a recall that the reader cannot read is refused and never dropped: not a namespace with a symbol in its name, not a recall of a quoted name with a dot, not a recall without a name', async () => {
+    // Letterlike symbols are letters of a name, so a namespace made of one keeps its scope and its end closes it.
+    const unicode = await read({ ...inA, 'Specs/S.lean': 'namespace A\nnamespace ℀\nend ℀\nrecall foo : True\nend A\n' });
+    assert.deepEqual(unicode.problems, []);
+    assert.deepEqual(stubsOf(unicode), ['A.foo:2:8']);
+    // A header with a part that is not read still counts as one scope, so the end that closes it does not close the one around it.
+    const header = await read({ ...inA, 'Specs/S.lean': 'namespace A\nnamespace «a.b»\nend «a.b»\nrecall foo : True\nend A\n' });
+    assert.deepEqual(header.problems, []);
+    assert.deepEqual(stubsOf(header), ['A.foo:2:8']);
+    const inside = await read({ ...inA, 'Specs/S.lean': 'namespace A\nnamespace «a.b»\nrecall foo : True\nend «a.b»\nend A\n' });
+    assert.deepEqual(inside.problems.map((problem) => [problem.kind, problem.line]), [['spec-open-unreadable', 2], ['sorry-not-recalled', 3]]);
+    // A recall whose name has a quoted part that cannot be told, or that has no name at all, is refused, once, at its own line.
+    for (const [recall, line] of [['recall x.«a.b» : True', 2], ['recall «a b» : True', 2], ['recall _root_.«a.b» : True', 2], ['recall «foo-bar» : True', 2], ['recall (', 2], ['recall «open', 2], ['recall', 2]]) {
+      const result = await read({ ...inA, 'Specs/S.lean': 'import Proofs.P\n' + recall + '\nrecall A.foo : True\n' });
+      assert.deepEqual(result.problems.map((problem) => [problem.kind, problem.file, problem.line]), [['spec-recall-unreadable', 'Specs/S.lean', line]], recall);
+      assert.deepEqual(stubsOf(result), ['A.foo:2:8'], recall + ': the recall after it is still read');
+      assert.deepEqual(result.recalled, ['A.foo'], recall + ': a refused recall restates nothing');
+    }
+    // An explicit universe list is not part of the name.
+    const universe = await read({ 'Proofs/P.lean': 'theorem foo.{u} : True := by\n  sorry\n', 'Specs/S.lean': 'recall foo.{u} : True\n' });
+    assert.deepEqual(universe.problems, []);
+    assert.deepEqual(stubsOf(universe), ['foo:1:8']);
+    assert.deepEqual(universe.recalled, ['foo']);
+    // A recall that is only refused is not a reason to leave the theorem unrestated: it stays unrestated.
+    const lone = await read({ ...inA, 'Specs/S.lean': 'recall A.«a.b» : True\n' });
+    assert.deepEqual(kinds(lone), ['spec-recall-unreadable', 'sorry-not-recalled']);
+    assert.equal(lone.stubs.size, 0);
+  });
+
+  test('an inline command after an in is found by the same indentation rule: a line that is more indented than its declaration belongs to it, and the in-chain is read to its end', async () => {
+    const p = { 'Proofs/P.lean': SORRY('foo') };
+    for (const spec of [
+      'open A in theorem t : True := by\n  open B renaming x → y in\n  trivial\nrecall foo : True\n',
+      'set_option pp.all true in\nopen A in theorem t : True := by\n  open B renaming x → y in\n  trivial\nrecall foo : True\n',
+      'set_option pp.all true in theorem t : True := by\n  open B renaming x → y\n  trivial\nrecall foo : True\n',
+      'open A in theorem t : True := by\n  open B renaming x → y in\n  set_option pp.all true in\n  trivial\nrecall foo : True\n',
+      'theorem t : True := by\n  open B renaming x → y in\n  trivial\nrecall foo : True\n',
+    ]) {
+      const result = await read({ ...p, 'Specs/S.lean': spec });
+      assert.deepEqual(result.problems, [], spec);
+      assert.deepEqual(stubsOf(result), ['foo:1:8'], spec);
+    }
+    // A declaration after an in-command is a declaration: its own theorem is found, with the line and column of its name.
+    const theorem = await read({ 'Proofs/P.lean': 'set_option pp.all true in\ntheorem foo : True := by\n  sorry\n', 'Specs/S.lean': 'recall foo : True\n' });
+    assert.deepEqual(stubsOf(theorem), ['foo:2:8']);
+    // A command line below a command that is not a declaration is not part of it, however indented it is not.
+    const below = await read({ ...p, 'Specs/S.lean': 'open B renaming x → y in\nopen A\nrecall foo : True\n' });
+    assert.deepEqual(stubsOf(below), ['foo:1:8']);
+  });
+
+  test('a name is the same name in the text and in what Lean prints back: the theorem handed to Lean and compared with its .ilean is the plain one', async () => {
+    const { confirmStubs } = await library();
+    const source = { 'Proofs/P.lean': 'namespace A\ntheorem «foo» : True := by\n  sorry\nend A\ntheorem A.«bar» : True := by\n  sorry\nnamespace «A»\ntheorem «A».«baz» : True := by\n  sorry\nend «A»\n', 'Specs/S.lean': 'recall A.foo : True\nrecall A.bar : True\nrecall A.A.baz : True\n' };
+    const stage = await read(source);
+    assert.deepEqual(stage.problems, []);
+    assert.deepEqual([...stage.stubs.values()].map((stub) => stub.name), ['A.foo', 'A.bar', 'A.A.baz']);
+    assert.deepEqual(stage.pairs.map((pair) => pair.theorem.qualified), ['A.foo', 'A.bar', 'A.A.baz']);
+    const ROOT = '/proj';
+    const uses = stage.pairs.map((pair) => ({ m: 'Proofs.P', n: pair.theorem.qualified, line: pair.recall.line0, col: pair.recall.col16 }));
+    const result = confirmStubs({
+      stage,
+      ileans: { modules: new Map([['Specs.S', { uses }], ['Proofs.P', { uses: [] }]]),
+        definitions: new Map(stage.pairs.map((pair) => [pair.theorem.qualified, [{ module: 'Proofs.P', m: 'Proofs.P', line: pair.theorem.line0, col: pair.theorem.col16 }]])), unreadable: [] },
+      leanRoot: ROOT,
+      sourceOf: (module) => ROOT + '/' + module.split('.').join('/') + '.lean',
+    });
+    assert.deepEqual(result.problems, []);
+    assert.equal(result.stubs.size, 3, 'each spelling is confirmed against the plain name Lean records');
+  });
+
+  test('an open with renaming whose names cannot be normalised still hands only the next command what it gives, when it ends in in', async () => {
+    const result = await read({ 'Proofs/P.lean': 'namespace Q\n' + SORRY('foo') + 'end Q\n', 'Specs/S.lean': 'open A renaming\n  x → «a.b»,\n  y → z in\nrecall Q.foo : True\nrecall Q.foo : True\n' });
+    assert.deepEqual(result.problems.map((problem) => [problem.kind, problem.line]), [['spec-open-unreadable', 1]], 'once, for the recall right after it');
+    assert.match(result.problems[0].detail, /recall at line 4/);
+    assert.deepEqual(stubsOf(result), ['Q.foo:2:8'], 'the second recall is outside the in, so it is read');
+    // Without the in it reaches to the end of the file, whatever its text.
+    const wide = await read({ 'Proofs/P.lean': 'namespace Q\n' + SORRY('foo') + 'end Q\n', 'Specs/S.lean': 'open A renaming\n  x → «a.b»,\n  y → z\nrecall Q.foo : True\nrecall Q.foo : True\n' });
+    assert.deepEqual(wide.problems.map((problem) => problem.kind), ['spec-open-unreadable', 'sorry-not-recalled']);
+    assert.equal(wide.stubs.size, 0);
+    // An open that is not written as a renaming at all and ends in in is scoped by its in only on its own line.
+    const plain = await read({ 'Proofs/P.lean': 'namespace Q\n' + SORRY('foo') + 'end Q\n', 'Specs/S.lean': 'open «a.b» in\nrecall Q.foo : True\nrecall Q.foo : True\n' });
+    assert.deepEqual(plain.problems.map((problem) => [problem.kind, problem.line]), [['spec-open-unreadable', 1]]);
+    assert.deepEqual(stubsOf(plain), ['Q.foo:2:8']);
+  });
+
+  test('a long file costs time in proportion to its length: many commands, many theorems and recalls, many opens', async () => {
+    const count = 4000;
+    const theorems = Array.from({ length: count }, (_, i) => 'theorem t' + i + ' : True := by\n  sorry\n').join('');
+    const recalls = Array.from({ length: count }, (_, i) => 'recall t' + i + ' : True\n').join('');
+    let started = Date.now();
+    const many = await read({ 'Proofs/P.lean': theorems, 'Specs/S.lean': recalls });
+    assert.deepEqual(many.problems, []);
+    assert.equal(many.stubs.size, count);
+    assert.ok(Date.now() - started < 8000, 'recalls: ' + (Date.now() - started) + ' ms');
+    started = Date.now();
+    const lines = Array.from({ length: 60000 }, (_, i) => 'def d' + i + ' := ' + i + '\n').join('');
+    const long = await read({ 'Proofs/P.lean': lines + SORRY('foo'), 'Specs/S.lean': 'recall foo : True\n' });
+    assert.deepEqual(long.problems, []);
+    assert.deepEqual(stubsOf(long), ['foo:' + (60001) + ':8']);
+    assert.ok(Date.now() - started < 8000, 'commands: ' + (Date.now() - started) + ' ms');
+    started = Date.now();
+    const opens = Array.from({ length: 1500 }, (_, i) => 'open N' + i + '\n').join('');
+    const namespaced = Array.from({ length: 1500 }, (_, i) => 'namespace N' + i + '\ntheorem u' + i + ' : True := by\n  sorry\nend N' + i + '\n').join('');
+    const chain = await read({ 'Proofs/P.lean': namespaced, 'Specs/S.lean': opens + Array.from({ length: 1500 }, (_, i) => 'recall u' + i + ' : True\n').join('') });
+    assert.deepEqual(chain.problems, []);
+    assert.equal(chain.stubs.size, 1500);
+    assert.ok(Date.now() - started < 15000, 'opens: ' + (Date.now() - started) + ' ms');
+    // Many theorems that share their last name, found through an open, are looked up by that name.
+    started = Date.now();
+    const shared = Array.from({ length: 1500 }, (_, i) => 'namespace M' + i + '\ntheorem spec : True := by\n  sorry\nend M' + i + '\n').join('');
+    const same = await read({ 'Proofs/P.lean': shared, 'Specs/S.lean': 'open M0\n' + 'recall spec : True\n'.repeat(1500) });
+    assert.deepEqual(same.problems.map((problem) => problem.kind), Array(1499).fill('sorry-not-recalled'), 'only M0.spec is restated');
+    assert.ok(Date.now() - started < 15000, 'shared names: ' + (Date.now() - started) + ' ms');
+  });
+
+  test('a quoted name ends its token: renaming, in and the next name may follow its » and the word open may stand before its «', async () => {
+    const root = { 'Proofs/P.lean': SORRY('x') };
+    for (const spec of ['open «A»renaming f → x\nrecall x : True\n', 'open«A» renaming f → x\nrecall x : True\n', 'open«A»renaming f → x\nrecall x : True\n', 'open «A» renaming f → «x»in\nrecall x : True\n', 'open «A»renaming\n  f → «g»,\n  h → x in\nrecall x : True\n']) {
+      const result = await read({ ...root, 'Specs/S.lean': spec });
+      assert.ok(kinds(result).includes('recall-uses-renamed-open'), spec + ': ' + kinds(result));
+      assert.ok(!kinds(result).includes('spec-open-unreadable'), spec);
+      assert.equal(result.stubs.size, 0, spec);
+    }
+    // A recall or a theorem may name a quoted name with no blank before it, and an open of a quoted name may end in in.
+    const near = await read({ ...root, 'Specs/S.lean': 'recall«x» : True\n' });
+    assert.deepEqual(stubsOf(near), ['x:1:8']);
+    const inA = await read({ 'Proofs/P.lean': 'namespace B\n' + SORRY('foo') + 'end B\n', 'Specs/S.lean': 'open «B»in\nrecall foo : True\n' });
+    assert.deepEqual(stubsOf(inA), ['B.foo:2:8']);
+    // A namespace header and its end have the same adjacency, and a dotted name goes on after the ».
+    const header = await read({ ...root, 'Specs/S.lean': 'namespace Keep\nopen A renaming f → x\nnamespace«B».C\nend«B».C\nrecall x : True\nend Keep\n' });
+    assert.ok(kinds(header).includes('recall-uses-renamed-open'), 'both scopes of «B».C were closed by the end, and Keep was not');
+    // The same names with a blank are read as before.
+    const apart = await read({ ...root, 'Specs/S.lean': 'open «A» renaming f → x\nrecall x : True\n' });
+    assert.ok(kinds(apart).includes('recall-uses-renamed-open'));
+  });
+
+  test("the characters of a name are those of Lean 4.35 (isIdFirst and isIdRest): a command word followed by one of them is a name, followed by any other it is the command", async () => {
+    // end϶ (U+03F6, a Coptic letter that Lean counts as a letter) is one name, so this is a renaming of end϶ to x and x is refused.
+    const competing = { 'Proofs/P.lean': SORRY('x') };
+    const result = await read({ ...competing, 'Specs/S.lean': 'section\nopen A renaming\n  end϶ → x\nrecall x : True\nend\n' });
+    assert.ok(kinds(result).includes('recall-uses-renamed-open'), kinds(result).join());
+    assert.ok(!kinds(result).includes('spec-open-unreadable'));
+    assert.equal(result.stubs.size, 0);
+    // Names: Latin-1 and Latin Extended-A letters but × and ÷, Greek but λ, Π and Σ, subscripts, letterlike symbols, script letters.
+    const names = ['end϶', 'end₁', 'endé', 'endĀ', 'endα', 'endΑ', 'endΩ', 'endℕ', 'end𝔸', 'endᵢ', 'end1', "end'"];
+    for (const word of names) {
+      const stage = await read({ ...inA, 'Specs/S.lean': 'namespace A\n' + word + '\nrecall foo : True\nend A\n' });
+      assert.deepEqual(stubsOf(stage), ['A.foo:2:8'], word + ' is a name');
+    }
+    // Not names: Lean ends the word at these, so the command word stands alone and closes the namespace.
+    for (const word of ['endλ', 'end×', 'end÷', 'endΠ', 'endΣ', 'endж', 'end中', 'end→', 'end∀', 'end₍']) {
+      const stage = await read({ ...inA, 'Specs/S.lean': 'namespace A\n' + word + '\nrecall foo : True\nend A\n' });
+      assert.deepEqual(stubsOf(stage), [], word + ' is the command end');
+    }
+    // The same ranges decide what a name is: a namespace of one of those letters is read, one of the others is not.
+    const ok = await read({ ...inA, 'Specs/S.lean': 'namespace A\nnamespace ϶\nend ϶\nrecall foo : True\nend A\n' });
+    assert.deepEqual(stubsOf(ok), ['A.foo:2:8']);
+    assert.deepEqual(ok.problems, []);
+  });
+
+  test('the name after section, namespace or end must start right of the start of the command, the first modifier included, counted in characters', async () => {
+    const root = { 'Proofs/P.lean': SORRY('x') };
+    const refused = async (spec) => kinds(await read({ ...root, 'Specs/S.lean': spec })).includes('recall-uses-renamed-open');
+    // The renaming of x lasts to the end of Keep, so a recall of x there is refused unless an end closed Keep too early.
+    assert.ok(await refused('section Keep\nopen A renaming f → x\nnoncomputable section\n  F.G\nend G\nend F\nrecall x : True\nend Keep\n'), 'F.G is the name of the section: two scopes, closed by end G and end F');
+    assert.ok(await refused('section Keep\nopen A renaming f → x\nnoncomputable section\n F.G\nend F.G\nrecall x : True\nend Keep\n'), 'one column right of the start of noncomputable');
+    assert.ok(await refused('section Keep\nopen A renaming f → x\n  noncomputable section\n   F.G\n  end F.G\nrecall x : True\nend Keep\n'), 'an indented command');
+    // At the column of the command, or left of it, the line is no part of the header: section has no name, end F.G closes Keep.
+    assert.ok(!await refused('section Keep\nopen A renaming f → x\nnoncomputable section\nF.G\nend F.G\nrecall x : True\nend Keep\n'));
+    assert.ok(!await refused('section Keep\nopen A renaming f → x\n  noncomputable section\n  F.G\n  end F.G\nrecall x : True\nend Keep\n'));
+    // A column is counted in characters: an astral character in a comment before the command does not shift it.
+    assert.ok(await refused('section Keep\nopen A renaming f → x\n/- 𝔸 -/ section\n         S.T\nend S.T\nrecall x : True\nend Keep\n'), 'the name at character column 9, the command at 8');
+    assert.ok(!await refused('section Keep\nopen A renaming f → x\n/- 𝔸 -/ section\n        S.T\nend S.T\nrecall x : True\nend Keep\n'), 'the name at the column of the command');
+    // After an in the column is that of the first command of the chain.
+    assert.ok(await refused('section Keep\nopen A renaming f → x\n  set_option pp.all true in section\n   S.T\n  end S.T\nrecall x : True\nend Keep\n'), 'right of the start of the chain');
+    assert.ok(!await refused('section Keep\nopen A renaming f → x\n  set_option pp.all true in section\n  S.T\n  end S.T\nrecall x : True\nend Keep\n'), 'at the start of the chain, which is left of the section');
+  });
+
+  test('a section may be preceded by @[expose], public, meta and noncomputable on lines of their own, and its name must be right of the first of them', async () => {
+    const root = { 'Proofs/P.lean': 'namespace A\ndef f := 1\nend A\n' + SORRY('x') };
+    const refusedAt = async (spec) => (await read({ ...root, 'Specs/S.lean': spec })).problems.filter((problem) => problem.kind === 'recall-uses-renamed-open').map((problem) => problem.line);
+    const keep = (lines) => 'section Keep\nopen A renaming f → x\n' + lines + 'recall x : True\nend Keep\n';
+    // The modifier is on a line of its own: F.G at column 2 is right of noncomputable (column 0), so it is the name of the section,
+    // the two ends close its two scopes, and Keep is still open at the recall, where the renaming of x is refused.
+    assert.deepEqual(await refusedAt(keep('noncomputable\n  section\n  F.G\nend G\nend F\n')), [2]);
+    // Column 0, the column of noncomputable, is not right of it: the section has no name, and end F closes Keep.
+    assert.deepEqual(await refusedAt(keep('noncomputable\n  section\nF.G\nend G\nend F\n')), []);
+    // Left of the section but right of the modifier is enough (the discriminating case: the section is at column 2, the name at 1).
+    assert.deepEqual(await refusedAt(keep('noncomputable\n  section\n F.G\nend G\nend F\n')), [2]);
+    // The other words, in a run, with the run starting on the line before, and with comments between.
+    assert.deepEqual(await refusedAt(keep('public noncomputable\n  section\n F.G\nend G\nend F\n')), [2]);
+    assert.deepEqual(await refusedAt(keep('@[expose] public\nmeta\n  section\n F.G\nend G\nend F\n')), [2]);
+    assert.deepEqual(await refusedAt(keep('public\nnoncomputable section\n F.G\nend G\nend F\n')), [2], 'the run goes on from a modifier on the line of the section');
+    assert.deepEqual(await refusedAt(keep('noncomputable /- c -/\n  -- c\n  section\n F.G\nend G\nend F\n')), [2]);
+    assert.deepEqual(await refusedAt(keep('@[expose]\n  section\nF.G\nend G\nend F\n')), []);
+    // @[expose] is three tokens to Lean (@[, expose, ]): blanks, comments and line breaks may stand between them, and the section
+    // may stand on the line of the ] or below it; the name is measured from the @[.
+    for (const attribute of ['@[ expose ]', '@[ /- c -/ expose /- c -/ ]', '@[\n  expose\n]', '@[ -- c\n  expose -- d\n  ]', '@[\n  expose ]', '@[ expose\n]']) {
+      assert.deepEqual(await refusedAt(keep(attribute + '\n  section\n F.G\nend G\nend F\n')), [2], attribute + ' then section on a line of its own');
+      assert.deepEqual(await refusedAt(keep(attribute + ' section\n F.G\nend G\nend F\n')), [2], attribute + ' section');
+      assert.deepEqual(await refusedAt(keep(attribute + ' public\n  section\n F.G\nend G\nend F\n')), [2], attribute + ' public');
+      assert.deepEqual(await refusedAt(keep(attribute + '\n  section\nF.G\nend G\nend F\n')), [], attribute + ': a name at column 0 is not right of the @[');
+      assert.deepEqual(await refusedAt(keep(attribute + ' section\nF.G\nend G\nend F\n')), [], attribute + ' section: a name at column 0');
+    }
+    // Every way of splitting the tokens of the header over lines is one header, which starts at its first token.
+    const layouts = ['@[\n  expose ] section', '@[ expose\n] section', '@[\n  expose\n] section', '@[\n  expose ] public\n  section', '@[\n  expose ]\n public\n noncomputable\n meta section', '@[ expose ] section', '@[expose]section', 'public\n  section', 'public\nnoncomputable section', '@[ expose ]\n  public /- c -/\n  -- c\n  section'];
+    for (const layout of layouts) {
+      assert.deepEqual(await refusedAt(keep(layout + '\n F.G\nend G\nend F\n')), [2], JSON.stringify(layout));
+      assert.deepEqual(await refusedAt(keep(layout + '\nF.G\nend G\nend F\n')), [], JSON.stringify(layout) + ' with the name at column 0');
+    }
+    // After an in on the same line the header is the one of the command that the chain ends in.
+    assert.deepEqual(await refusedAt(keep('  set_option pp.all true in @[ expose ] section\n   F.G\nend G\nend F\n')), [2]);
+    assert.deepEqual(await refusedAt(keep('  set_option pp.all true in @[\n expose ] section\n   F.G\nend G\nend F\n')), [2]);
+    // A header that is not followed by a section is not one: public and noncomputable stand before a declaration as before.
+    const declared = await read({ ...root, 'Specs/S.lean': 'section Keep\nopen A renaming f → x\npublic\ntheorem t : True := trivial\nnoncomputable\ndef d := 1\nrecall x : True\nend Keep\n' });
+    assert.deepEqual(declared.problems.filter((problem) => problem.kind === 'recall-uses-renamed-open').map((problem) => problem.line), [2]);
+    // A line may start with the ] that closes a bracket of the command above: the section after it is a command that starts after the ].
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited Nat\n] section F.G\nend F.G\n')), [2], 'the name on the line of the section: two scopes, closed by end F.G');
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited Nat\n] section\n   F.G\nend G\nend F\n')), [2], 'the name right of the section');
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited Nat\n] section\n F.G\nend G\nend F\n')), [], 'the name left of the section: the section has no name, and end F closes Keep');
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited Nat\n] section\n  F.G\nend G\nend F\n')), [], 'the name at the column of the section');
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited Nat\n] noncomputable section F.G\nend F.G\n')), [2]);
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited Nat\n] @[ expose ] public section F.G\nend F.G\n')), [2]);
+    // A run of closing brackets, with blanks between, before the command.
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited (List Nat\n)] section F.G\nend F.G\n')), [2], 'two closing brackets');
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited (List Nat\n) ] section F.G\nend F.G\n')), [2], 'with a blank between them');
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited (List Nat\n) ]  section F.G\nend F.G\n')), [2], 'and before the section');
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited (List Nat\n)] section\n    F.G\nend G\nend F\n')), [2], 'the name right of the section, which is at column 3');
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited (List Nat\n)] section\n  F.G\nend G\nend F\n')), [], 'the name left of the section: the section has no name');
+    assert.deepEqual(await refusedAt(keep('variable ⟨A\n⟩) ] section F.G\nend F.G\n')), [2], 'the angle bracket is one of the closing brackets');
+    // The same for any command, and for the other closing brackets of binders.
+    assert.deepEqual(await refusedAt(keep('variable [Inhabited Nat\n] namespace F.G\nend F.G\n')), [2]);
+    assert.deepEqual(await refusedAt('section Keep\nvariable [Inhabited Nat\n] open A renaming f → x\nrecall x : True\nend Keep\n'), [3], 'an open that starts a line after a ]');
+    for (const [open, close] of [['{α : Type', '}'], ['(α : Type', ')'], ['⦃α : Type', '⦄']]) {
+      assert.deepEqual(await refusedAt(keep('variable ' + open + '\n' + close + ' section F.G\nend F.G\n')), [2], close);
+      assert.deepEqual(await refusedAt(keep('variable ' + open + '\n' + close + ' section\n F.G\nend G\nend F\n')), [], close + ' with the name left of the section');
+    }
+    const afterBracket = await read({ 'Proofs/P.lean': 'variable [Inhabited Nat\n] theorem foo : True := by\n  sorry\n', 'Specs/S.lean': 'recall foo : True\n' });
+    assert.deepEqual(afterBracket.problems, []);
+    assert.deepEqual(stubsOf(afterBracket), ['foo:2:10'], 'a theorem that starts after a ] has the position of its name');
+    // Any other attribute is not part of the header of a section.
+    assert.deepEqual(await refusedAt(keep('@[simp]\n  section\n F.G\nend G\nend F\n')), []);
+    assert.deepEqual(await refusedAt(keep('@[ simp ]\n  section\n F.G\nend G\nend F\n')), []);
+    for (const attribute of ['@[local expose]', '@[scoped expose]', '@[expose, simp]', '@[expose simp]']) {
+      assert.deepEqual(await refusedAt(keep(attribute + '\n  section\n F.G\nend G\nend F\n')), [], attribute + ' is not the attribute of a section header');
+    }
+    // A word that ends a longer name is no modifier: the section is at column 2 and the name at column 1 is left of it.
+    assert.deepEqual(await refusedAt(keep('Foo.meta\n  section\n F.G\nend G\nend F\n')), []);
+    // A section below a declaration is a command, not a part of it: the line of the section is more indented than the declaration,
+    // but the command starts at the modifier above it, at column 0.
+    assert.deepEqual(await refusedAt(keep('theorem t : True := trivial\nnoncomputable\n  section\n  F.G\nend G\nend F\n')), [2]);
+  });
+
+  test('the opens that stand at a recall are looked up once for all the recalls that share them: many opens, many namespaces with one theorem name, many recalls', async () => {
+    const count = 1500;
+    const namespaces = Array.from({ length: count }, (_, i) => 'namespace N' + i + '\ntheorem spec : True := by\n  sorry\nend N' + i + '\n').join('');
+    const opens = Array.from({ length: count }, (_, i) => 'open U' + i + '\n').join('');
+    let started = Date.now();
+    const files = { 'Proofs/P.lean': namespaces, 'Specs/S.lean': opens + 'recall spec : True\n'.repeat(count) };
+    const together = await read(files);
+    assert.equal(kinds(together).filter((kind) => kind === 'sorry-not-recalled').length, count, 'none of the N-i.spec is reached by those opens, so none is restated');
+    assert.ok(!kinds(together).includes('recall-ambiguous'));
+    assert.ok(Date.now() - started < 2000, 'opens, namespaces and recalls: ' + (Date.now() - started) + ' ms');
+    // One of the opens does reach a namespace, and every recall of spec means that one.
+    started = Date.now();
+    const reached = await read({ 'Proofs/P.lean': namespaces, 'Specs/S.lean': opens + 'open N7\n' + 'recall spec : True\n'.repeat(count) });
+    assert.equal(kinds(reached).filter((kind) => kind === 'sorry-not-recalled').length, count - 1);
+    assert.deepEqual(stubsOf(reached).length, 1);
+    assert.ok(Date.now() - started < 2000, 'a reached namespace: ' + (Date.now() - started) + ' ms');
+    // Opens that all have the same name as the end of the namespaces: the chain of each recall is read only as far as the one before it.
+    const sameEnd = Array.from({ length: count }, (_, i) => 'namespace X' + i + '.A\ntheorem spec : True := by\n  sorry\nend X' + i + '.A\n').join('');
+    started = Date.now();
+    const alike = await read({ 'Proofs/P.lean': sameEnd, 'Specs/S.lean': 'open A\nrecall spec : True\n'.repeat(count) });
+    assert.equal(kinds(alike).filter((kind) => kind === 'sorry-not-recalled').length, count);
+    assert.ok(Date.now() - started < 2000, 'open A and recall in turn: ' + (Date.now() - started) + ' ms');
+    started = Date.now();
+    const alikeFirst = await read({ 'Proofs/P.lean': sameEnd, 'Specs/S.lean': 'open A\n'.repeat(count) + 'recall spec : True\n'.repeat(count) });
+    assert.equal(kinds(alikeFirst).filter((kind) => kind === 'sorry-not-recalled').length, count);
+    assert.ok(Date.now() - started < 2000, 'open A first: ' + (Date.now() - started) + ' ms');
+    // The same with the namespaces that the opens do name: each recall means the one namespace it can reach.
+    started = Date.now();
+    const reachedAll = await read({ 'Proofs/P.lean': namespaces, 'Specs/S.lean': Array.from({ length: count }, (_, i) => 'open N' + i + '\nrecall spec : True\n').join('') });
+    assert.ok(Date.now() - started < 4000, 'open N-i and recall in turn: ' + (Date.now() - started) + ' ms');
+    assert.ok(kinds(reachedAll).includes('recall-ambiguous'), 'from the second recall on, two namespaces are open');
+    // Attributes and modifiers before commands that are not sections cost nothing extra.
+    started = Date.now();
+    const attributes = await read({ 'Proofs/P.lean': SORRY('foo'), 'Specs/S.lean': '@[simp]\npublic\ndef d := 1\n'.repeat(20000) + 'recall foo : True\n' });
+    assert.deepEqual(attributes.problems, []);
+    assert.ok(Date.now() - started < 2000, 'attributes before definitions: ' + (Date.now() - started) + ' ms');
+    started = Date.now();
+    const words = await read({ 'Proofs/P.lean': SORRY('foo'), 'Specs/S.lean': 'public\n'.repeat(20000) + 'public noncomputable\n'.repeat(20000) + 'recall foo : True\n' });
+    assert.deepEqual(words.problems, []);
+    assert.ok(Date.now() - started < 2000, 'runs of modifier lines: ' + (Date.now() - started) + ' ms');
+    started = Date.now();
+    const split = await read({ 'Proofs/P.lean': SORRY('foo'), 'Specs/S.lean': 'variable [A\n] section\nend\n'.repeat(20000) + 'recall foo : True\n' });
+    assert.deepEqual(split.problems, []);
+    assert.ok(Date.now() - started < 2000, 'sections after a ] that starts a line: ' + (Date.now() - started) + ' ms');
+    started = Date.now();
+    const closers = await read({ 'Proofs/P.lean': SORRY('foo'), 'Specs/S.lean': ']'.repeat(20000) + ' section S\nend S\n' + ')] section T\nend T\n'.repeat(5000) + '])}⟩⦄ '.repeat(20000) + '\nrecall foo : True\n' });
+    assert.deepEqual(closers.problems, []);
+    assert.ok(Date.now() - started < 2000, 'runs of closing brackets: ' + (Date.now() - started) + ' ms');
+    // Sections after commands that end in ] cost nothing extra, and nor do long runs of the words of a section header.
+    started = Date.now();
+    const brackets = await read({ 'Proofs/P.lean': SORRY('foo'), 'Specs/S.lean': 'variable [A]\nsection\nend\n'.repeat(20000) + 'recall foo : True\n' });
+    assert.deepEqual(brackets.problems, []);
+    assert.ok(Date.now() - started < 2000, 'sections after ]: ' + (Date.now() - started) + ' ms');
+    // An open and a recall in turn make as many chains as there are recalls, and each is worked out from the one before it.
+    started = Date.now();
+    const turns = await read({ 'Proofs/P.lean': namespaces, 'Specs/S.lean': Array.from({ length: count }, (_, i) => 'open U' + i + '\nrecall spec : True\n').join('') });
+    assert.equal(kinds(turns).filter((kind) => kind === 'sorry-not-recalled').length, count);
+    assert.ok(Date.now() - started < 2000, 'open and recall in turn: ' + (Date.now() - started) + ' ms');
+  });
+
+  test('a quoted name that holds a line break is one token: what it holds is not a command and the lines stay where they were', async () => {
+    const { stripLean } = await library();
+    const { code, quoted } = stripLean('a «b\nc» d\n', { layout: true });
+    assert.equal(code, 'a «_\n_» d\n', 'width and line breaks are kept, and the guillemets stay: they end the token next to them');
+    assert.deepEqual(quoted, [[2, 7]]);
+    const proof = { 'Proofs/P.lean': 'namespace A\n' + SORRY('foo') + 'end A\n' };
+    const result = await read({ ...proof, 'Specs/S.lean': 'section\nopen A renaming «x\nend\ny» → baz\nrecall foo : True\nend\n' });
+    const found = result.problems.filter((problem) => problem.kind === 'spec-open-unreadable');
+    assert.equal(found.length, 1, 'the end inside the name does not close the section');
+    assert.equal(found[0].line, 2);
+    assert.match(found[0].detail, /recall at line 5/, 'lines after the name are counted');
+    // A theorem after such a name keeps its line and column.
+    const after = await read({ ...proof, 'Proofs/Q.lean': 'def «a\nb» := 1\n' + SORRY('q'), 'Specs/S.lean': 'recall q : True\n' });
+    assert.deepEqual([...after.stubs.values()].map((stub) => [stub.name, stub.line]), [['q', 3]]);
+  });
+
+  test('a plain open is read against the namespaces that stand where it does, and in order', async () => {
+    const proof = { 'Proofs/P.lean': 'namespace A.B.C\n' + SORRY('f') + 'end A.B.C\n' };
+    const recalled = async (spec) => (await read({ ...proof, 'Specs/S.lean': spec })).recalled;
+    for (const spec of ['open A\nopen B\nopen C\n', 'open A B C\n', 'open _root_.A\nopen B.C\n', 'open «A»\nopen «B»\nopen C\n', 'namespace A\nopen B.C\nend A\n', 'open A in\nopen B in\nopen C in\n', 'open A\nopen B hiding g\nopen C (f)\n', 'open A.B\nopen C\n']) {
+      const inner = spec.startsWith('namespace') ? 'recall f : True\n' : 'recall f : True\n';
+      const text = spec.startsWith('namespace') ? spec.replace('end A', inner + 'end A') : spec + inner;
+      assert.deepEqual(await recalled(text), ['A.B.C.f'], spec);
+    }
+    // Not reachable: B is open only through A.
+    assert.deepEqual(await recalled('open B\nopen C\nrecall f : True\n'), ['f']);
+    assert.deepEqual(await recalled('open C\nrecall f : True\n'), ['f']);
+    assert.deepEqual(await recalled('open A B C\nrecall _root_.f : True\n'), ['f'], 'a root name is not reached by an open');
+    // A renaming goes through the same chain and is then refused by name, not resolved.
+    const result = await read({ ...proof, 'Specs/S.lean': 'open A\nopen B\nopen C renaming f → x\nrecall x : True\n' });
+    assert.ok(kinds(result).includes('recall-uses-renamed-open'));
+    assert.equal(result.stubs.size, 0);
+    // Opens that reach two theorems are ambiguous.
+    const two = { 'Proofs/P.lean': 'namespace A.B\n' + SORRY('f') + 'end A.B\n\nnamespace B\n' + SORRY('f') + 'end B\n' };
+    assert.ok(kinds(await read({ ...two, 'Specs/S.lean': 'open A\nopen B\nrecall f : True\n' })).includes('recall-ambiguous'));
+  });
+
+  test('a namespace or section header makes one scope for each part of its name, and an end closes as many as its header names', async () => {
+    const proof = { 'Proofs/P.lean': 'namespace A\n' + SORRY('foo') + 'end A\n' };
+    const run = (spec) => read({ ...proof, 'Specs/S.lean': spec });
+    const unread = async (spec) => (await run(spec)).problems.filter((problem) => problem.kind === 'spec-open-unreadable').map((problem) => problem.line);
+    // Closing B leaves A.
+    assert.deepEqual((await run('namespace A.B\nend B\nrecall foo : True\nend A\n')).recalled, ['A.foo']);
+    assert.deepEqual((await run('namespace A.B\nend A.B\nrecall foo : True\n')).recalled, ['foo']);
+    assert.deepEqual((await run('namespace A\nnamespace B\nend B\nrecall foo : True\nend A\n')).recalled, ['A.foo']);
+    // Closing A.B closes both scopes, and what an open gave in them goes with them.
+    assert.deepEqual(await unread('namespace A\nopen X B renaming foo → baz\nnamespace B\nend A.B\nrecall foo : True\n'), []);
+    assert.deepEqual(await unread('namespace A\nopen X B renaming foo → baz\nnamespace B\nrecall foo : True\nend A.B\n'), [2]);
+    assert.deepEqual(await unread('namespace A\nopen X B renaming foo → baz\nnamespace B\nend B\nrecall foo : True\nend A\n'), [2], 'A is still open');
+    assert.deepEqual(await unread('namespace A.B\nopen X Y renaming foo → baz\nend B\nrecall foo : True\nend A\n'), [], 'closed with B');
+    assert.deepEqual(await unread('namespace A.B\nend B\nopen X Y renaming foo → baz\nrecall foo : True\nend A\n'), [3], 'given in A');
+    assert.deepEqual(await unread('namespace A.B.C\nopen X Y renaming foo → baz\nend C\nend B\nrecall foo : True\nend A\n'), []);
+    // A section with a dotted name is two scopes as well, and a plain end closes one.
+    assert.deepEqual(await unread('section Foo.Bar\nopen X Y renaming foo → baz\nend Foo.Bar\nrecall foo : True\n'), []);
+    assert.deepEqual(await unread('section Foo.Bar\nopen X Y renaming foo → baz\nend Bar\nrecall foo : True\nend Foo\n'), [], 'it was given in Bar');
+    assert.deepEqual(await unread('section Foo.Bar\nend Bar\nopen X Y renaming foo → baz\nrecall foo : True\nend Foo\n'), [3]);
+    assert.deepEqual(await unread('namespace A\nsection\nopen X Y renaming foo → baz\nend\nrecall foo : True\nend A\n'), []);
+    assert.deepEqual(await unread('namespace A\nopen X Y renaming foo → baz\nsection\nend\nrecall foo : True\nend A\n'), [2]);
+    // The name of an end is on its line: a dotted word on a line below it is another command.
+    assert.deepEqual(await unread('namespace A\nopen X Y renaming foo → baz\nsection\nend\nFoo.bar x\nrecall foo : True\nend A\n'), [2]);
+    assert.deepEqual(await unread('namespace A\nopen X Y renaming foo → baz\nsection\nFoo.bar x\nrecall foo : True\nend\nend A\n'), [2]);
+    // An end with no scope left does not close the file's own.
+    assert.deepEqual(await unread('end\nend A\nopen X Y renaming foo → baz\nrecall foo : True\n'), [3]);
   });
 
   test('a full name declared in two files is refused: the text cannot tell which of them a recall restates', async () => {

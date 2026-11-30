@@ -142,7 +142,23 @@ function git(cwd, args, extra = {}) {
 
 // ---- reading Lean source -------------------------------------------------------------------
 
-const IDENTIFIER_CHARACTER = /[\p{L}\p{N}_'.!?]/u;
+// What Lean 4.35 reads as part of an identifier (Init/Meta/Defs.lean): isIdFirst is an ASCII letter, _ or a letter-like
+// character, isIdRest adds ASCII digits, ' ! ? and the subscript characters. The ranges are those of that file (a Greek or
+// accented letter outside them, or any other script, is not part of an identifier). The dot joins the parts of a name, so
+// it counts here as well: a command word followed by a dot is a name.
+const LETTER_LIKE_RANGES = [[0x3b1, 0x3ba], [0x3bc, 0x3c9], [0x391, 0x39f], [0x3a1, 0x3a2], [0x3a4, 0x3a9], [0x3ca, 0x3fb], [0x1f00, 0x1ffe], [0x2100, 0x214f], [0x1d49c, 0x1d59f], [0xc0, 0xd6], [0xd8, 0xf6], [0xf8, 0xff], [0x100, 0x17f]];
+const SUBSCRIPT_RANGES = [[0x2080, 0x2089], [0x2090, 0x209c], [0x1d62, 0x1d6a], [0x2c7c, 0x2c7c]];
+const rangeClass = (ranges) => ranges.map(([from, to]) => String.fromCodePoint(from) + (to > from ? '-' + String.fromCodePoint(to) : '')).join('');
+const ID_START = '[A-Za-z_' + rangeClass(LETTER_LIKE_RANGES) + ']';
+const ID_REST = "[A-Za-z0-9_'!?" + rangeClass(LETTER_LIKE_RANGES) + rangeClass(SUBSCRIPT_RANGES) + ']';
+const IDENTIFIER_CHARACTER = new RegExp("[A-Za-z0-9_'!?." + rangeClass(LETTER_LIKE_RANGES) + rangeClass(SUBSCRIPT_RANGES) + ']', 'u');
+// Whether the character that ends a text before `at` is part of an identifier (one code point, so an astral letter counts).
+const identifierBefore = (text, at) => {
+  if (at <= 0) return false;
+  const low = text.charCodeAt(at - 1);
+  const start = low >= 0xdc00 && low <= 0xdfff && at >= 2 ? at - 2 : at - 1;
+  return IDENTIFIER_CHARACTER.test(String.fromCodePoint(text.codePointAt(start)));
+};
 const RAW_STRING = /r(#*)"/y;
 const CHARACTER = /'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[^xu\n])|[^\\'\n])'/y;
 
@@ -153,12 +169,14 @@ const CHARACTER = /'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[^xu\n])|[^\\'\n])'/
 // and character literals are blanked too. With `keepStrings` each literal is replaced by a
 // numbered placeholder instead and returned in `strings`, so a comparison sees an edited string
 // exactly while code inside it never looks like code. With `layout` every comment, docstring, string and
-// character literal becomes blanks of its own width (newlines kept), and a quoted identifier «x» becomes underscores
-// of its own width, so that a line and a column of the text that is left are those of the original source and nothing
+// character literal becomes blanks of its own width (newlines kept), and what a quoted identifier «x» holds becomes underscores
+// of its own width (newlines kept, as the quoted name may hold one) between its own « and », which stay: they end the token
+// next to them (open «A»renaming, open«A»), so that a line and a column of the text that is left are those of the original source and nothing
 // inside a quoted name is read as syntax; the numbered markers are not used then.
 export function stripLean(text, { keepStrings = false, layout = false } = {}) {
   const docstrings = [];
   const strings = [];
+  const quoted = [];
   let code = '';
   let i = 0;
   const blockEnd = (from) => {
@@ -178,7 +196,7 @@ export function stripLean(text, { keepStrings = false, layout = false } = {}) {
       while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
       return Math.min(j + 1, text.length);
     }
-    if (at > 0 && IDENTIFIER_CHARACTER.test(text[at - 1])) return -1;
+    if (identifierBefore(text, at)) return -1;
     if (text[at] === 'r') {
       RAW_STRING.lastIndex = at;
       const open = RAW_STRING.exec(text);
@@ -211,10 +229,12 @@ export function stripLean(text, { keepStrings = false, layout = false } = {}) {
       const from = i;
       while (i < text.length && text[i] !== '\n') i += 1;
       if (layout) code += ' '.repeat(i - from);
-    } else if (layout && text[i] === '«' && text.indexOf('»', i) > i && !text.slice(i, text.indexOf('»', i)).includes('\n')) {
-      // A quoted identifier is a name, whatever it holds: its width is kept and its characters are not syntax.
+    } else if (layout && text[i] === '«' && text.indexOf('»', i) > i) {
+      // A quoted identifier is a name, whatever it holds, a line break included (Lean's lexer reads to the first »): its width
+      // and its line breaks are kept and its characters are not syntax. Where each one stands is returned in `quoted`.
       const end = text.indexOf('»', i) + 1;
-      code += '_'.repeat(end - i);
+      code += '«' + text.slice(i + 1, end - 1).replace(/[^\n]/g, '_') + '»';
+      quoted.push([i, end]);
       i = end;
     } else {
       const end = literalEnd(i);
@@ -232,7 +252,7 @@ export function stripLean(text, { keepStrings = false, layout = false } = {}) {
       }
     }
   }
-  return { code, docstrings, strings };
+  return { code, docstrings, strings, quoted };
 }
 
 const lineOf = (code, index) => code.slice(0, index).split('\n').length;
@@ -1915,7 +1935,12 @@ const SORRY_WARNING = /^declaration uses (?:`sorry`|'sorry')$/;
 const SPEC_FORBIDDEN = [...FORBIDDEN, ['sorryAx', /\bsorryAx\b/g]];
 // A line that starts a command ends the declaration above it. Any indentation counts, so a file that indents
 // the declarations of a namespace is read the same.
-const COMMAND_LINE = /^[ \t]*(?:\/--#\d+-\/[ \t]*)?(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|public|meta|noncomputable|unsafe|partial|nonrec|local|scoped)[ \t]+)*(theorem|lemma|def|abbrev|axiom|instance|opaque|structure|inductive|class|recall|example|namespace|section|end|open|variable|universe|attribute|set_option|notation|macro_rules|macro|syntax|elab_rules|elab|mutual|import|export|deriving|initialize|alias|run_cmd|run_elab|infixl|infixr|infix|prefix|postfix|omit|include|#[a-z_]+)\b/gm;
+// A section may start with @[expose] and the words public, noncomputable and meta, each at most once and in that order (Lean 4.35
+// sectionHeader), and the blanks between those tokens may include line breaks (comments are blank in the text this runs on), so
+// the whole header is taken as the start of the command when a section follows it. A line may also start with the ] that closes
+// a bracket of the command above (variable [A newline ] section; ] ) } ⟩ and ⦄ close the binders, and a run of them may close nested ones): the command starts after it.
+const SECTION_HEADER = String.raw`(?:@\[\s*expose\s*\]\s*)?(?:public(?!${IDENTIFIER_CHARACTER.source})\s+)?(?:noncomputable(?!${IDENTIFIER_CHARACTER.source})\s+)?(?:meta(?!${IDENTIFIER_CHARACTER.source})\s+)?`;
+const COMMAND_LINE = new RegExp(String.raw`^[ \t]*(?:[\])}⟩⦄][ \t]*)*(?:${SECTION_HEADER}(?=section(?!${IDENTIFIER_CHARACTER.source})))?(?:\/--#\d+-\/[ \t]*)?(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|public|meta|noncomputable|unsafe|partial|nonrec|local|scoped)[ \t]+)*(theorem|lemma|def|abbrev|axiom|instance|opaque|structure|inductive|class|recall|example|namespace|section|end|open|variable|universe|attribute|set_option|notation|macro_rules|macro|syntax|elab_rules|elab|mutual|import|export|deriving|initialize|alias|run_cmd|run_elab|infixl|infixr|infix|prefix|postfix|omit|include|#[a-z_]+)` + '(?:(?!' + IDENTIFIER_CHARACTER.source + ')|(?<=#[a-z_]+|variable)[!?](?!' + IDENTIFIER_CHARACTER.source + '))', 'gmu');
 const DECLARING = new Set(['theorem', 'lemma', 'def', 'abbrev', 'instance', 'example', 'structure', 'inductive', 'class', 'axiom', 'opaque']);
 // A Specs or Trusted file is one the spec stage must see built, whether or not it holds a recall.
 const specStagePath = (rel) => lowerFolders(rel).includes('specs') || isTrusted(rel);
@@ -1924,7 +1949,7 @@ const isSpecsFile = (rel) => lowerFolders(rel).includes('specs');
 
 // Words after which a `:=` may belong to something in the statement: a binding, or a tactic block (`by obtain h := e`) or a
 // calc step. The `:=` of one of those is not the `:=` that starts the proof.
-const BINDER_WORD = /(?:let_fun|letI|haveI|let|have|show|suffices|by|calc|do)(?![\p{L}\p{N}_'.!?])/uy;
+const BINDER_WORD = new RegExp('(?:let_fun|letI|haveI|let|have|show|suffices|by|calc|do)(?!' + IDENTIFIER_CHARACTER.source + ')', 'uy');
 
 // The first `:=` of a declaration that is not inside brackets (a binder default has its own), or -1 for `at`; and
 // whether a `let`, `have`, `by` or the like stands before it outside brackets. Then the first `:=` may belong to that
@@ -1938,7 +1963,7 @@ function assignAt(code, from, to) {
     if ('([{⟨⦃'.includes(c)) depth += 1;
     else if (')]}⟩⦄'.includes(c)) depth -= 1;
     else if (depth <= 0 && c === ':' && code[i + 1] === '=') return { at: i, binds };
-    else if (depth <= 0 && /\p{L}/u.test(c) && !(i > 0 && IDENTIFIER_CHARACTER.test(code[i - 1]))) {
+    else if (depth <= 0 && /[a-z]/.test(c) && !identifierBefore(code, i)) {
       BINDER_WORD.lastIndex = i;
       if (BINDER_WORD.test(code)) binds = true;
     }
@@ -1946,82 +1971,400 @@ function assignAt(code, from, to) {
   return { at: -1, binds };
 }
 
-// The commands of a Lean file (comments, docstrings and strings blanked to their own width, so a position in the
-// text that is left is the position in the source), with the theorems and recalls in them, the namespaces each
-// one is in and the namespaces that were opened. A theorem's line and column (counted in characters, as Lean
-// does) are those of its name, where Lean reports its sorry.
-function scanSpecSource(text) {
-  const { code } = stripLean(text, { layout: true });
+// ---- names, opens and scopes, as the text of a spec file gives them ---------------------------------------
+//
+// A Lean name is dotted parts, and a part is plain or quoted as «...» (a quoted part ends at the first », a line break
+// included). Every name that this reader compares (a declaration, a namespace, an open, a renamed name, a recall) is read
+// part by part, so that A.«foo» and A.foo are one name, which is the name Lean has for it. A quoted part with a dot, a space
+// or a line break in it is not read: the name is null, and what depends on it is refused, because joined with dots it could
+// not be told from other names.
+const ID_CHAR = IDENTIFIER_CHARACTER.source;
+const NAME_PART = String.raw`(?:«[^»]*»|${ID_START}${ID_REST}*)`;
+const NAME = String.raw`${NAME_PART}(?:\.${NAME_PART})*`;
+const NAME_ONLY = new RegExp('^' + NAME + '$', 'u');
+const NAME_PART_ONLY = new RegExp('^' + NAME_PART + '$', 'u');
+const NAME_PARTS = new RegExp(NAME_PART, 'gu');
+const nameParts = (source) => (NAME_ONLY.test(source) ? source.match(NAME_PARTS) : null);
+const PLAIN_PART = new RegExp('^' + ID_START + ID_REST + '*$', 'u');
+// A quoted part is read when what it holds is one plain identifier (so «foo» is foo); a quoted part with a dot, a space, a line
+// break or another character in it is not read, since what Lean prints for it is not told here.
+const partIsSupported = (part) => NAME_PART_ONLY.test(part) && (!part.startsWith('«') || PLAIN_PART.test(part.slice(1, -1)));
+const partValue = (part) => (part.startsWith('«') ? part.slice(1, -1) : part);
+// The name as dotted plain parts, or null when the text is no name or a part of it is one that cannot be told.
+const normalName = (source) => { const parts = nameParts(source); return parts && parts.every(partIsSupported) ? parts.map(partValue).join('.') : null; };
+// The parts of a word that is not a name this reader knows, split at the dots that are not inside quotes. A header that
+// holds such a word still names that many scopes, so the scopes are counted and none is lost.
+function looseParts(word) {
+  const parts = [];
+  let part = '';
+  for (let i = 0; i < word.length;) {
+    if (word[i] === '«') { const close = word.indexOf('»', i); const stop = close < 0 ? word.length : close + 1; part += word.slice(i, stop); i = stop; }
+    else if (word[i] === '.') { parts.push(part); part = ''; i += 1; }
+    else { part += word[i]; i += 1; }
+  }
+  parts.push(part);
+  return parts;
+}
+
+const joinName = (outer, inner) => (outer === '' ? inner : inner === '' ? outer : outer + '.' + inner);
+// The enclosing namespaces of a name, from the innermost to the root (the empty prefix).
+const namePrefixes = (scope) => Array.from({ length: scope.length + 1 }, (_, k) => scope.slice(0, scope.length - k).join('.'));
+
+// What may stand between the end of an open and the next command that this reader sees: blanks, and attributes and
+// modifiers that belong to that next command (an attribute on a line of its own).
+const MODIFIER = 'private|protected|public|meta|noncomputable|unsafe|partial|nonrec';
+const JUNK = String.raw`(?:\s|@\[[^\]]*\]|(?<!${ID_CHAR})(?:${MODIFIER})(?!${ID_CHAR}))`;
+const JUNK_ONLY = new RegExp('^' + JUNK + '*$', 'u');
+const MODIFIER_END = new RegExp('(?<!' + ID_CHAR + ')(?:' + MODIFIER + ')$', 'u');
+// Where the junk at the end of a text starts. It is found from the end, one piece at a time: a search that is not anchored at
+// the start would run again from each blank of a long comment (a comment is blanks here).
+function junkTailStart(source) {
+  let end = source.length;
+  for (;;) {
+    const trimmed = source.slice(0, end).trimEnd().length;
+    if (trimmed < end) { end = trimmed; continue; }
+    if (source[end - 1] === ']') {
+      const open = source.lastIndexOf('@[', end - 1);
+      if (open >= 0 && !source.slice(open + 2, end - 1).includes(']')) { end = open; continue; }
+      return end;
+    }
+    const modifier = MODIFIER_END.exec(source.slice(Math.max(0, end - 40), end));
+    if (modifier) { end -= modifier[0].length; continue; }
+    return end;
+  }
+}
+const IN_WORD = String.raw`(?<!${ID_CHAR})in(?!${ID_CHAR})`;
+const ENDS_IN_IN = new RegExp(IN_WORD + JUNK + '*$', 'u');
+const END_IN = new RegExp(IN_WORD + '(?=' + JUNK + '*$)', 'u');
+const IN_AFTER_PAIRS = new RegExp(String.raw`^\s*in(?!${ID_CHAR})`, 'u');
+const RENAMING_WORD = new RegExp(String.raw`(?<!${ID_CHAR})renaming(?!${ID_CHAR})`, 'u');
+const OPEN_TOKEN = new RegExp(NAME + '|[()]|[^\\s()]', 'gu');
+// A quoted name ends at its », so renaming may follow it with no blank between (open «A»renaming f → x).
+const RENAMING_HEAD = new RegExp(String.raw`^\s*(${NAME})(?:\s+|(?<=»))renaming(?!${ID_CHAR})`, 'u');
+const RENAMING_PAIR = new RegExp(String.raw`\s*(${NAME})\s*(?:->|→)\s*(${NAME})`, 'uy');
+const RENAMING_COMMA = /\s*,/y;
+const UNREAD_RENAMING = 'open with renaming (a name in it that the text check cannot read, or it is not one namespace and then old → new pairs, with nothing after them)';
+const UNREAD_OPEN = 'open (a name in it that the text check cannot read)';
+const UNREAD_HEADER = 'namespace header (a name in it that the text check cannot read)';
+
+// The renaming form, read for its shape only: one namespace, pairs of names joined by an arrow and separated by commas, and
+// then an in or nothing, with nothing else (an attribute or modifier of the next command may follow). Whether the names can be
+// read is another question: a clause whose shape is whole has its in where it has it, whatever its names are.
+function renamingShape(source) {
+  const head = RENAMING_HEAD.exec(source);
+  if (!head) return null;
+  const pairs = [];
+  let at = head[0].length;
+  for (;;) {
+    RENAMING_PAIR.lastIndex = at;
+    const pair = RENAMING_PAIR.exec(source);
+    if (!pair) return null;
+    pairs.push({ old: pair[1], renamed: pair[2] });
+    at = RENAMING_PAIR.lastIndex;
+    RENAMING_COMMA.lastIndex = at;
+    if (!RENAMING_COMMA.test(source)) break;
+    at = RENAMING_COMMA.lastIndex;
+  }
+  const closing = IN_AFTER_PAIRS.exec(source.slice(at));
+  return JUNK_ONLY.test(source.slice(at + (closing ? closing[0].length : 0))) ? { ns: head[1], pairs, closing: closing !== null } : null;
+}
+
+// What an open says, from the text after the word. `body` is that text with the comments and quoted names blanked and
+// `source` the same text with only the comments blanked, so a position in one is the position in the other.
+//
+// A renaming (open <ns> renaming a → b, c → d) introduces only the new names, as aliases: it opens nothing else. Lean 4.35
+// allows no scoped and no hiding in it. It is read strictly, to its end (see renamingShape), and anything else is unreadable.
+// The new names are all this reader needs from it, since a recall that uses one is refused, and a recall that does not is not
+// affected by it.
+//
+// A plain open is read leniently: the names in it are the namespaces it opens (a list of names or a hiding clause only
+// narrows what is opened, so the namespace counts as opened whole, which can only add candidates), and anything that
+// is not a name is skipped. Only a quoted name that cannot be read makes it unreadable.
+//
+// An in at the end hands the open to the next command only.
+function readOpen(body, source) {
+  // The body runs to the next command that this reader knows, so it can end in the in of a command line that this reader does not
+  // know. The in of a plain open (or of an open that has no readable shape) is one that ends the body on the line of the open
+  // itself; otherwise the open lasts to the end of its scope, which can only refuse more.
+  const endIn = body.search(END_IN);
+  const toNext = endIn >= 0 && !body.slice(0, endIn).includes('\n');
+  if (RENAMING_WORD.test(body)) {
+    const shape = renamingShape(source);
+    if (!shape) return { unreadable: UNREAD_RENAMING, toNext };
+    const names = [shape.ns, ...shape.pairs.flatMap((pair) => [pair.old, pair.renamed])].map(normalName);
+    if (names.includes(null)) return { unreadable: UNREAD_RENAMING, toNext: shape.closing };
+    return { renamed: shape.pairs.map((pair) => normalName(pair.renamed)), toNext: shape.closing };
+  }
+  const clause = source.slice(0, toNext ? endIn : junkTailStart(source));
+  const names = [];
+  let depth = 0;
+  for (const [token] of clause.matchAll(OPEN_TOKEN)) {
+    if (token === '(') depth += 1;
+    else if (token === ')') depth = Math.max(0, depth - 1);
+    else if (depth > 0 || token === 'scoped') continue;
+    else if (token === 'hiding') break;
+    else if (NAME_ONLY.test(token)) {
+      const name = normalName(token);
+      if (name === null) return { unreadable: UNREAD_OPEN, toNext };
+      names.push(name);
+    }
+  }
+  return { names, toNext };
+}
+
+// The opens that stand at a recall are a chain: each open is a node that links to the one made before it in the scopes around it,
+// so the opens of a scope that ends are simply no longer reached, and recalls in one scope share their chain. `index` is shared by
+// all the nodes of a file and lists them by the namespace they open.
+function openNode(index, entry, prev) {
+  const node = { name: entry.name, dot: '.' + entry.name, root: entry.root, scope: entry.scope, prefixes: null, prev, index, memo: null };
+  if (index.byName.has(node.name)) index.byName.get(node.name).push(node); else index.byName.set(node.name, [node]);
+  return node;
+}
+
+// Whether the file has an open whose name is a dotted ending of `target` (or all of it): if none has, no chain reaches it.
+function openNamesEnding(index, target) {
+  let known = index.endings.get(target);
+  if (known === undefined) {
+    known = false;
+    for (let dot = -1; !known; ) {
+      known = index.byName.has(target.slice(dot + 1));
+      dot = target.indexOf('.', dot + 1);
+      if (dot < 0) break;
+    }
+    index.endings.set(target, known);
+  }
+  return known;
+}
+
+// Whether the opens that stand at a recall (the chain that ends in `head`) open the namespace `target`. An open names a namespace
+// as written from the root, from inside an enclosing namespace of the open, or from a namespace that an earlier open opened
+// (the names on one line open one after the other). Which namespaces exist is not known, so each way counts. The chain is read
+// from its end, and the answer is kept at the end of the chain: the next recall, whose chain goes on from that one, reads only
+// the opens that were made since.
+function opensReach(head, target) {
+  if (head === null || !openNamesEnding(head.index, target)) return false;
+  if (head.memo === null) head.memo = new Map();
+  if (head.memo.has(target)) return head.memo.get(target);
+  let found = false;
+  for (let node = head; node !== null && !found; node = node.prev) {
+    if (node !== head && node.memo !== null && node.memo.has(target)) { found = node.memo.get(target); break; }
+    if (node.name === target) found = true;
+    else if (!node.root && target.endsWith(node.dot)) {
+      const outer = target.slice(0, target.length - node.dot.length);
+      if (node.prefixes === null) node.prefixes = namePrefixes(node.scope);
+      found = node.prefixes.includes(outer) || opensReach(node.prev, outer);
+    }
+  }
+  head.memo.set(target, found);
+  return found;
+}
+
+// A command that ends in in (open A in, set_option ... in, variable ... in) governs the command after it. COMMAND_LINE finds
+// the commands that start a line; this finds the one that stands on the same line after an in, so that the text of the
+// in-command and the text of what it governs are told apart, and what the in-command gives ends where the governed command
+// ends. An in inside brackets (a binder, a sum) is not a command boundary.
+const INLINE_COMMAND = new RegExp(COMMAND_LINE.source.replace(/^\^/, ''), 'uy');
+function inlineCommandAfterIn(code, from, end) {
+  const region = code.slice(from, end);
+  let depth = 0;
+  let seen = 0;
+  for (const word of region.matchAll(new RegExp(IN_WORD, 'gu'))) {
+    for (; seen < word.index; seen += 1) {
+      if ('([{⟨⦃'.includes(region[seen])) depth += 1;
+      else if (')]}⟩⦄'.includes(region[seen])) depth -= 1;
+    }
+    if (depth > 0) continue;
+    const afterIn = from + word.index + 2;
+    const lineEnd = code.indexOf('\n', afterIn);
+    if (code.slice(afterIn, lineEnd < 0 || lineEnd > end ? end : lineEnd).trim() === '') return null;
+    INLINE_COMMAND.lastIndex = afterIn;
+    const found = INLINE_COMMAND.exec(code);
+    if (found && found.index + found[0].length <= end) return found;
+  }
+  return null;
+}
+
+// The commands of a file, in order: the ones that start a line, and the ones that stand after an in on the line of the command
+// that has it. A line that is more indented than the declaration above it, whether that declaration starts its line or
+// stands after an in, belongs to that declaration, even when it starts with a command word (a tactic block or a term can say
+// `open Nat in` or `set_option ... in`): the declaration above is the latest command found, so this is decided as the
+// commands are found, and the in-commands that a declaration holds (theorem t := open A in ...) are not looked for.
+function commandStarts(code, text) {
   const firstColumn = (index) => {
     const start = code.lastIndexOf('\n', index - 1) + 1;
     let at = start;
     while (text[at] === ' ' || text[at] === '\t') at += 1;
     return at - start;
   };
-  // A line more indented than the declaration above it is part of that declaration, even when it starts with a
-  // command word (a tactic block can say `open Nat in` or `set_option ... in`). The indentation is that of the first
-  // thing on the line in the source, a docstring included.
+  const candidates = [...code.matchAll(COMMAND_LINE)];
+  const starts = [];
   let above = null;
-  const starts = [...code.matchAll(COMMAND_LINE)].filter((match) => {
-    const indent = firstColumn(match.index);
-    if (above !== null && DECLARING.has(above.keyword) && indent > above.indent) return false;
+  candidates.forEach((match, i) => {
+    // The command starts at its first token (the @[ or the first modifier of a section header, which may be on an earlier line).
+    let anchor = match.index + (match[0].length - match[0].trimStart().length);
+    while (anchor < code.length && ')]}⟩⦄ \t'.includes(code[anchor])) anchor += 1;
+    match.anchor = anchor;
+    const indent = firstColumn(anchor);
+    if (above !== null && DECLARING.has(above.keyword) && indent > above.indent) return;
+    starts.push(match);
     above = { keyword: match[1], indent };
-    return true;
+    const end = i + 1 < candidates.length ? candidates[i + 1].index : code.length;
+    let host = match;
+    while (!DECLARING.has(host[1])) {
+      const nested = inlineCommandAfterIn(code, host.index + host[0].length, end);
+      if (!nested) break;
+      nested.anchor = match.anchor;
+      starts.push(nested);
+      host = nested;
+      above = { keyword: nested[1], indent: firstColumn(nested.index) };
+    }
   });
-  const frames = [{ names: null, opens: [] }];
-  let pending = [];
+  return starts;
+}
+
+// The commands of a Lean file (comments, docstrings and strings blanked to their own width, so a position in the
+// text that is left is the position in the source), with the theorems and recalls in them, the namespaces each
+// one is in and the namespaces that were opened. A theorem's line and column (counted in characters, as Lean
+// does) are those of its name, where Lean reports its sorry.
+function scanSpecSource(text) {
+  const { code, quoted } = stripLean(text, { layout: true });
+  // The same text with each quoted name as it is written, for reading names: the commands are found in code, where
+  // nothing inside a quoted name looks like a command.
+  let readable = '';
+  let copied = 0;
+  for (const [from, to] of quoted) { readable += code.slice(copied, from) + text.slice(from, to); copied = to; }
+  readable += code.slice(copied);
+  // Where each line starts, once, so that the line of a position is a search and not a pass over the text.
+  const lineStarts = [0];
+  for (let i = 0; i < code.length; i += 1) if (code[i] === '\n') lineStarts.push(i + 1);
+  const lineAt = (index) => {
+    let low = 0;
+    let high = lineStarts.length - 1;
+    while (low < high) { const mid = (low + high + 1) >> 1; if (lineStarts[mid] <= index) low = mid; else high = mid - 1; }
+    return low + 1;
+  };
+  const columnAt = (index) => index - lineStarts[lineAt(index) - 1];
+  const starts = commandStarts(code, text);
+  // A column as Lean counts it: in characters, not in UTF-16 units.
+  const charColumn = (index) => [...text.slice(lineStarts[lineAt(index) - 1], index)].length;
+  const openIndex = { byName: new Map(), endings: new Map() };
+  // What an open adds, per scope: the namespaces it opens (with the namespaces it stood in, to read the names again), the
+  // names a renaming introduces, and what this reader could not read. A namespace header makes one frame per part of its
+  // name (a section with a dotted name as well), so that an end pops as many frames as its header has parts. `pending`
+  // is the same for the next command only, from an open ... in.
+  const scopeAdds = () => ({ opens: [], renames: [], unreadable: [] });
+  // `openHead` is the last open of the scopes up to this one (see openNode); a scope starts from that of the scope around it.
+  const frames = [];
+  const plainFrame = () => ({ names: [], ...scopeAdds(), openHead: frames.length > 0 ? frames.at(-1).openHead : null });
+  frames.push(plainFrame());
+  let pending = scopeAdds();
   const theorems = [];
   const recalls = [];
-  const unreadable = [];
   const segments = starts.map((match, i) => {
     const segment = { start: match.index, end: i + 1 < starts.length ? starts[i + 1].index : code.length, keyword: match[1], theorem: null };
     const after = match.index + match[0].length;
     const body = code.slice(after, segment.end);
-    const named = /^[ \t\n]+([^\s(\[{:]+)/.exec(body);
-    // The name is read from the source: in `code` a quoted identifier is underscores of its own width.
+    const source = readable.slice(after, segment.end);
+    // A quoted name needs no blank before it (recall«x»).
+    const named = /^(?:[ \t\r\n]+|(?=«))((?:«[^»]*»|[^\s(\[{:«])+)/u.exec(source);
     const nameAt = named ? after + named[0].length - named[1].length : -1;
-    const nameText = named ? text.slice(nameAt, nameAt + named[1].length) : '';
-    const where = (index) => ({ line0: lineOf(code, index) - 1, col16: index - (code.lastIndexOf('\n', index - 1) + 1) });
-    const scope = frames.flatMap((frame) => frame.names ?? []);
-    const opens = [...frames.flatMap((frame) => frame.opens), ...pending];
-    pending = [];
-    const qualify = (name) => (name.startsWith('_root_.') ? name.slice('_root_.'.length) : [...scope, name].join('.'));
-    if (segment.keyword === 'namespace' && named) frames.push({ names: nameText.split('.'), opens: [] });
-    else if (segment.keyword === 'section' || segment.keyword === 'mutual') frames.push({ names: null, opens: [] });
-    else if (segment.keyword === 'end') { if (frames.length > 1) frames.pop(); }
-    else if (segment.keyword === 'open') {
-      const words = body.replace(/\bscoped\b/g, ' ');
-      const inAt = words.search(/\bin\b/);
-      const clause = inAt < 0 ? words : words.slice(0, inAt);
-      // A list of names or a hiding clause only narrows what is opened: the namespace is read as opened whole, which
-      // can only add candidates (a recall is then refused as ambiguous, never matched to the wrong theorem unseen).
-      // A renaming makes names this reader cannot list.
-      const list = clause.replace(/\([^)]*\)/g, ' ').replace(/\bhiding\b[\s\S]*$/, ' ').trim();
-      if (/\brenaming\b/.test(clause)) unreadable.push({ line: lineOf(code, match.index) });
-      else if (inAt >= 0) pending = list.split(/\s+/).filter(Boolean);
-      else frames.at(-1).opens.push(...list.split(/\s+/).filter(Boolean));
-    } else if (segment.keyword === 'recall' && named) recalls.push({ raw: nameText, scope, opens, line: lineOf(code, nameAt), ...where(nameAt) });
-    else if ((segment.keyword === 'theorem' || segment.keyword === 'lemma') && named) {
+    // A name followed by an explicit universe list (foo.{u}) is the name before the dot.
+    const nameText = named ? (named[1].endsWith('.') && source[named[0].length] === '{' ? named[1].slice(0, -1) : named[1]) : '';
+    const line = lineAt(match.index);
+    const where = (index) => ({ line0: lineAt(index) - 1, col16: columnAt(index) });
+    const scope = frames.flatMap((frame) => frame.names);
+    const carried = pending;
+    pending = scopeAdds();
+    // A command that ends in `in` hands what it was given to the command after it.
+    if (segment.keyword !== 'open' && ENDS_IN_IN.test(body)) pending = carried;
+    const toNext = () => { pending = { opens: [...carried.opens], renames: [...carried.renames], unreadable: [...carried.unreadable] }; return pending; };
+    // The name of a namespace, a section or an end may stand on a line below the word if it starts to the right of the command
+    // (a column check in Lean's parser), with comments between. A word that starts a line at or left of that column is another
+    // command. The parts of the name are those of a name this reader reads, or else of the word split at its dots, so that
+    // the scopes are counted whatever the word is.
+    // The column that the name must be right of is that of the start of the command (the first of its modifiers: noncomputable
+    // section), and of the first command of a chain of in-commands, in characters.
+    const commandColumn = charColumn(match.anchor);
+    const header = () => {
+      const blank = /^\s*/.exec(source)[0].length;
+      if (blank === source.length) return null;
+      if (source.slice(0, blank).includes('\n') && charColumn(after + blank) <= commandColumn) return null;
+      const word = /^(?:«[^»]*»|[^\s«])+/u.exec(source.slice(blank));
+      return word ? (nameParts(word[0]) ?? looseParts(word[0])) : null;
+    };
+    if (segment.keyword === 'namespace' || segment.keyword === 'section') {
+      const parts = header();
+      if (parts) {
+        for (const part of parts) {
+          const frame = plainFrame();
+          if (segment.keyword === 'namespace') {
+            const readable = partIsSupported(part);
+            frame.names = [readable ? partValue(part) : '\x00' + part];
+            if (!readable) frame.unreadable.push({ line, why: UNREAD_HEADER });
+          }
+          frames.push(frame);
+        }
+      } else if (segment.keyword === 'section') frames.push(plainFrame());
+    } else if (segment.keyword === 'mutual') frames.push(plainFrame());
+    else if (segment.keyword === 'end') {
+      const parts = header();
+      for (let k = parts ? parts.length : 1; k > 0 && frames.length > 1; k -= 1) frames.pop();
+    } else if (segment.keyword === 'open') {
+      const read = readOpen(body, source);
+      const target = read.toNext ? toNext() : frames.at(-1);
+      if (read.unreadable) target.unreadable.push({ line, why: read.unreadable });
+      else if (read.renamed) target.renames.push(...read.renamed.map((renamed) => ({ renamed, line })));
+      else {
+        const entries = read.names.map((name) => ({ name: name.startsWith('_root_.') ? name.slice('_root_.'.length) : name, root: name.startsWith('_root_.'), scope }));
+        if (read.toNext) target.opens.push(...entries);
+        else for (const entry of entries) target.openHead = openNode(openIndex, entry, target.openHead);
+      }
+    } else if (segment.keyword === 'recall') {
+      // What the open commands of the scopes around it gave, and the in-command before it. A recall with no name token is kept
+      // with a null name, so that it is refused and not lost.
+      const active = (key) => [...frames.flatMap((frame) => frame[key]), ...carried[key]];
+      const at = named ? nameAt : match.index;
+      let head = frames.at(-1).openHead;
+      for (const entry of carried.opens) head = openNode(openIndex, entry, head);
+      recalls.push({ raw: nameText, name: named ? normalName(nameText) : null, scope, opens: head, renames: active('renames'), unreadable: active('unreadable'), line: lineAt(at), ...where(at) });
+    } else if ((segment.keyword === 'theorem' || segment.keyword === 'lemma') && named) {
       const at = nameAt;
-      const lineStart = code.lastIndexOf('\n', at - 1) + 1;
+      const lineStart = lineStarts[lineAt(at) - 1];
       const assign = assignAt(code, after + named[0].length, segment.end);
-      segment.theorem = { name: nameText, qualified: qualify(nameText), line: lineOf(code, at), column: [...text.slice(lineStart, at)].length, ...where(at), assign: assign.at, binds: assign.binds };
+      const key = normalName(nameText);
+      // `qualified` is the name Lean has for the theorem (so A.«foo» in a namespace A is A.foo), or null when it cannot be
+      // told. It is the name to compare, with the names in an .ilean and with a recall, and the one to hand to Lean.
+      segment.theorem = {
+        name: nameText,
+        qualified: key === null || scope.some((part) => part.startsWith('\x00')) ? null : key.startsWith('_root_.') ? key.slice('_root_.'.length) : [...scope, key].join('.'),
+        line: lineAt(at), column: [...text.slice(lineStart, at)].length, ...where(at), assign: assign.at, binds: assign.binds,
+      };
       theorems.push(segment.theorem);
     }
     return segment;
   });
-  return { code, segments, theorems, recalls, unreadable };
+  return { code, segments, theorems, recalls, lineAt };
 }
 
-// The full names a recall may mean where it stands: as written under each enclosing namespace, from the innermost
-// to the root, and under each namespace opened there. Lean decides among them; the text reader only lists them,
-// and a recall that more than one theorem of the commit could be is refused.
-function recallCandidates({ raw, scope, opens }) {
-  if (raw.startsWith('_root_.')) return [raw.slice('_root_.'.length)];
-  const prefixes = [];
-  for (let k = scope.length; k >= 0; k -= 1) prefixes.push(scope.slice(0, k).join('.'));
-  const join = (outer, inner) => (outer === '' ? inner : `${outer}.${inner}`);
-  return [...new Set([...prefixes.map((prefix) => join(prefix, raw)), ...opens.flatMap((open) => prefixes.map((prefix) => join(join(prefix, open), raw)))])];
+// The theorems that a recall may name where it stands, by the names that the commit declares: the name as written under each
+// enclosing namespace, from the innermost to the root, and the name under a namespace that an open there opens. Lean decides
+// among them; the text reader only lists them, and a recall that more than one theorem of the commit could be is refused. A
+// root name is the root theorem: no open reaches it. A name that an open with renaming introduces is not resolved here: a
+// recall that uses one is refused before this is asked. `bySuffix` lists the declared names by each of their dotted endings, so
+// that what an open reaches is looked up and not searched for.
+function recallMatches({ name, scope, opens }, declared, bySuffix) {
+  if (name === null) return { found: [], first: null };
+  if (name.startsWith('_root_.')) { const root = name.slice('_root_.'.length); return { found: declared.has(root) ? [root] : [], first: root }; }
+  const prefixed = namePrefixes(scope).map((prefix) => joinName(prefix, name));
+  const found = new Set(prefixed.filter((candidate) => declared.has(candidate)));
+  if (opens !== null) {
+    // Two names are already ambiguous, so the search stops there.
+    for (const theorem of bySuffix.get(name) ?? []) {
+      if (found.size > 1) break;
+      if (theorem.length > name.length && opensReach(opens, theorem.slice(0, theorem.length - name.length - 1))) found.add(theorem);
+    }
+  }
+  return { found: [...found], first: prefixed[0] };
 }
 
 // What the text of the commit says about the spec stage. `stubs` maps "file:line:column" to each theorem that may
@@ -2033,25 +2376,67 @@ export function specStageProblems(head, layout = {}) {
   const add = (kind, file, line, detail) => problems.push({ kind, file, line, statement: null, detail });
   const rels = [...head.keys()].filter((rel) => !rel.startsWith('.lake/') && (rel.endsWith('.lean') || LAKEFILE_AT.test(rel))).sort();
   const scans = new Map(rels.filter((rel) => rel.endsWith('.lean')).map((rel) => [rel, scanSpecSource(head.get(rel).text())]));
+  // The theorems of the commit by the name to compare (see scanSpecSource): a theorem whose name cannot be read is not here, so
+  // no recall restates it.
   const declared = new Map();
-  for (const [rel, scan] of scans) for (const theorem of scan.theorems) declared.set(theorem.qualified, [...(declared.get(theorem.qualified) ?? []), { theorem, rel }]);
+  for (const [rel, scan] of scans) for (const theorem of scan.theorems) if (theorem.qualified !== null) declared.set(theorem.qualified, [...(declared.get(theorem.qualified) ?? []), { theorem, rel }]);
+  const bySuffix = new Map();
+  for (const name of declared.keys()) {
+    for (let at = -1; at < name.length; at = name.indexOf('.', at + 1) < 0 ? name.length : name.indexOf('.', at + 1)) {
+      const suffix = name.slice(at + 1);
+      if (bySuffix.has(suffix)) bySuffix.get(suffix).push(name); else bySuffix.set(suffix, [name]);
+    }
+  }
+  // What a recall can name depends on its name, its namespaces and its opens only, so it is worked out once for each of those
+  // (the opens as the chain they are, see openNode), however many recalls share them.
+  const matchCache = new Map();
+  const matchesOf = (recall) => {
+    let perChain = matchCache.get(recall.opens);
+    if (perChain === undefined) { perChain = new Map(); matchCache.set(recall.opens, perChain); }
+    const key = recall.scope.join('\x01') + '\x02' + recall.name;
+    if (!perChain.has(key)) perChain.set(key, recallMatches(recall, declared, bySuffix));
+    return perChain.get(key);
+  };
   const recalledTheorems = new Set();
   const recalledNames = new Set();
   const pairs = [];
   const claims = [];
   for (const [rel, scan] of scans) {
     if (!isSpecsFile(rel)) continue;
-    for (const open of scan.unreadable) add('spec-open-unreadable', rel, open.line, 'an open with renaming makes names that cannot be read without Lean, so which theorem a recall names cannot be told; write the recall with its full name');
+    // What the text reader cannot read, and the names that an open with renaming introduces, matter only to a recall they
+    // reach: one in their scope that is not a root name. Such a recall is refused and restates nothing, and each open is
+    // reported once, at its line, with the first recall it reaches.
+    const refused = new Map();
+    const refuse = (kind, line, recallLine, detail) => { const key = `${kind}:${line}`; if (!refused.has(key)) refused.set(key, { kind, line, recallLine, detail }); };
+    const turnedAway = new Set();
     for (const recall of scan.recalls) {
-      const candidates = recallCandidates(recall);
-      const found = candidates.filter((name) => declared.has(name));
+      if (recall.name !== null && recall.name.startsWith('_root_.')) continue;
+      if (recall.name === null) {
+        refuse('spec-recall-unreadable', recall.line, recall.line, `the recall at line ${recall.line} names ${recall.raw.slice(0, 80)}, a name that the text check cannot read (a quoted part with a dot, a space or a line break in it, or text that is not a name), so which theorem it names cannot be told; write it as a plain name`);
+        turnedAway.add(recall);
+        continue;
+      }
+      for (const open of recall.unreadable) {
+        refuse('spec-open-unreadable', open.line, recall.line, `this ${open.why} cannot be read by the text check, so which theorem the recall at line ${recall.line} names cannot be told; write that recall with its full name, \`_root_.\` first`);
+        turnedAway.add(recall);
+      }
+      for (const rename of recall.renames) {
+        if (recall.name !== rename.renamed && !recall.name.startsWith(`${rename.renamed}.`)) continue;
+        refuse('recall-uses-renamed-open', rename.line, recall.line, `the recall at line ${recall.line} names ${recall.raw}, which this open with renaming introduces; the text check does not resolve a renamed name (Lean can reach a declaration that the namespace only exports), so write that recall with its full name, \`_root_.\` first`);
+        turnedAway.add(recall);
+      }
+    }
+    for (const item of [...refused.values()].sort((a, b) => a.line - b.line)) add(item.kind, rel, item.line, item.detail);
+    for (const recall of scan.recalls) {
+      if (turnedAway.has(recall)) continue;
+      const { found, first } = matchesOf(recall);
       if (found.length > 1) add('recall-ambiguous', rel, recall.line, `recall ${recall.raw} could mean ${found.join(' or ')}; write the full name`);
       else if (found.length === 1 && declared.get(found[0]).length > 1) add('recall-ambiguous', rel, recall.line, `recall ${recall.raw} names ${found[0]}, which is declared in ${declared.get(found[0]).map((entry) => entry.rel).join(' and in ')}; which of them the recall restates cannot be told from the text`);
       else if (found.length === 1) {
         for (const entry of declared.get(found[0])) { recalledTheorems.add(entry.theorem); pairs.push({ recallRel: rel, recall, theoremRel: entry.rel, theorem: entry.theorem }); }
         recalledNames.add(found[0]);
       }
-      else recalledNames.add(candidates[0]);
+      else if (first !== null) recalledNames.add(first);
     }
   }
   const flawed = new Set();
@@ -2065,7 +2450,7 @@ export function specStageProblems(head, layout = {}) {
     const code = scan ? scan.code : text.split('\n').map(noComment).join('\n');
     for (const [token, pattern] of SPEC_FORBIDDEN) {
       for (const use of code.matchAll(pattern)) {
-        const line = lineOf(code, use.index);
+        const line = scan ? scan.lineAt(use.index) : lineOf(code, use.index);
         if (token !== 'sorry' || frozen || !scan) {
           add('forbidden', rel, line, `${token} is not allowed ${token === 'sorry' || token === 'sorryAx' ? (frozen ? 'in a frozen file (Specs/Defs, Trusted, Extraction or a lakefile)' : 'here') : 'in a spec-stage commit'}`);
           continue;
