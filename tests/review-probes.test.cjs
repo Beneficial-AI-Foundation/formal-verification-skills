@@ -6,7 +6,9 @@ const path = require('node:path');
 
 // Real native process groups, not mocked process objects or skipped cross-platform claims.
 test('native reviewer deadline covers probes and inherited pipes', async t => {
-  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-probes-')));
+  const projectMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-probes-'));
+  t.after(() => fs.rmSync(projectMade, { recursive: true, force: true }));
+  const project = fs.realpathSync(projectMade);
   const bin = path.join(project, 'bin');
   const records = path.join(project, 'records');
   fs.mkdirSync(bin); fs.mkdirSync(records);

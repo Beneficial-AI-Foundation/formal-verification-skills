@@ -213,8 +213,9 @@ after(() => { for (const folder of madeFolders) fs.rmSync(folder, { recursive: t
 
 // A git repository holding a Lean project (optionally one folder down) and a prebuilt package.
 function fixture({ spec = SPEC, sub = '', files = {}, attributes = '', manifestExtra = [], dsl = false, noDeps = false } = {}) {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-')));
-  madeFolders.push(base);
+  const baseMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-'));
+  madeFolders.push(baseMade);
+  const base = fs.realpathSync(baseMade);
   const repo = path.join(base, 'repo');
   const lean = path.join(repo, sub);
   const stub = path.join(base, 'stub');
@@ -2328,8 +2329,9 @@ const REAL_HEAD = {
 // Commits `REAL_BASE` then `head` on top, with the externals records the check reads.
 const realFolders = [];
 function realProject(head, { externals = EXTERNALS(record({ id: 'gap-add' })), remove = [], baseFiles = {} } = {}) {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-real-')));
-  realFolders.push(base);
+  const baseMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-real-'));
+  realFolders.push(baseMade);
+  const base = fs.realpathSync(baseMade);
   const repo = path.join(base, 'repo');
   fs.mkdirSync(path.join(base, 'work'));
   git(base, 'init', '-q', '-b', 'main', repo);
@@ -3429,8 +3431,9 @@ describe('the copied packages: where they go and what they hold', () => {
   const room = (free) => () => ({ bavail: free / 4096, bsize: 4096 });
   const refusal = (action) => { try { action(); } catch (error) { return error; } return null; };
   function arrange() {
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-copy-')));
-    madeFolders.push(base);
+    const baseMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-copy-'));
+    madeFolders.push(baseMade);
+    const base = fs.realpathSync(baseMade);
     const source = path.join(base, 'source');
     write(path.join(source, 'dep', 'f.txt'), 'x');
     const within = path.join(base, 'tree');
@@ -3781,8 +3784,9 @@ describe('--spec-only: what Lean says a recall resolves to, and what it says abo
   test('knows the modules a project builds from its lakefile: a library takes them from its own source folder, by its globs, its roots or its name, and what they import', async () => {
     const { builtModules } = await library();
     const project = (lakefile, files, lean = false) => {
-      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-')));
-      madeFolders.push(dir);
+      const dirMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-'));
+      madeFolders.push(dirMade);
+      const dir = fs.realpathSync(dirMade);
       fs.writeFileSync(path.join(dir, lean ? 'lakefile.lean' : 'lakefile.toml'), lakefile);
       for (const [rel, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); }
       return { dir, files: ['lakefile.toml', ...Object.keys(files)] };
@@ -3807,9 +3811,12 @@ describe('--spec-only: what Lean says a recall resolves to, and what it says abo
 
   test('asks Lake who owns a module when no library list is readable: a file at the path of the module proves nothing', async () => {
     const { ownership, preflightProblems } = await library();
-    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-own-')));
-    const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-own-out-')));
-    madeFolders.push(dir, elsewhere);
+    const dirMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-own-'));
+    madeFolders.push(dirMade);
+    const dir = fs.realpathSync(dirMade);
+    const elsewhereMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-own-out-'));
+    madeFolders.push(elsewhereMade);
+    const elsewhere = fs.realpathSync(elsewhereMade);
     const put = (root, rel) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), 'def x := 1\n'); return path.join(root, rel); };
     fs.writeFileSync(path.join(dir, 'lakefile.lean'), 'import Lake\nopen Lake DSL\npackage p\n');
     fs.writeFileSync(path.join(dir, 'lake-manifest.json'), '{}');
@@ -3835,8 +3842,9 @@ describe('--spec-only: what Lean says a recall resolves to, and what it says abo
     owns('Extra.Dep'); owns('Extra.Dep');
     assert.equal(asked.filter((module) => module === 'Extra.Dep').length, 1, 'Lake is asked once for each module');
     // With the libraries of a lakefile.toml the modules they build decide, and Lake is not asked.
-    const toml = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-own-toml-')));
-    madeFolders.push(toml);
+    const tomlMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-own-toml-'));
+    madeFolders.push(tomlMade);
+    const toml = fs.realpathSync(tomlMade);
     fs.writeFileSync(path.join(toml, 'lakefile.toml'), 'name = "p"\n\n[[lean_lib]]\nname = "L"\nglobs = ["Extra.+"]\n');
     put(toml, 'Extra/Dep.lean');
     const byLibrary = ownership({ leanRoot: toml, files: ['lakefile.toml', 'Extra/Dep.lean'], sourceOf: () => { throw new Error('Lake must not be asked'); } });
@@ -3997,7 +4005,7 @@ describe('a work folder that is reached through a link that leads nowhere yet', 
 
   test('caseInsensitiveAt tells whether a volume keeps names apart by what stands inside the directory, and assumes case is ignored when nothing inside can say', async () => {
     const { caseInsensitiveAt } = await library();
-    const made = (name) => { const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name))); madeFolders.push(dir); return dir; };
+    const made = (name) => { const raw = fs.mkdtempSync(path.join(os.tmpdir(), name)); madeFolders.push(raw); return fs.realpathSync(raw); };
     const dir = made('fvs-bc-probe-');
     fs.writeFileSync(path.join(dir, 'Marker.txt'), 'x');
     fs.writeFileSync(path.join(dir, 'marker.txt'), 'y');
@@ -4014,8 +4022,9 @@ describe('a work folder that is reached through a link that leads nowhere yet', 
 
   test('insideFolder: a folder that exists is known by its device and file number, one that does not by its names, and case is folded only where the volume ignores it', async () => {
     const { insideFolder, caseInsensitiveAt } = await library();
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-case-')));
-    madeFolders.push(base);
+    const baseMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-case-'));
+    madeFolders.push(baseMade);
+    const base = fs.realpathSync(baseMade);
     fs.mkdirSync(path.join(base, 'Kept', 'below'), { recursive: true });
     // Missing folder, a work path that spells it differently: inside with a probe that says the volume ignores case, not with one that says it does not.
     assert.equal(insideFolder(path.join(base, 'Missing', 'work'), path.join(base, 'missing'), { insensitive: () => true }), true);
@@ -4039,8 +4048,9 @@ describe('a work folder that is reached through a link that leads nowhere yet', 
 
   test('insideFolder: names that are canonically equivalent are one name, whether or not the volume ignores case', async () => {
     const { insideFolder } = await library();
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-nfc-')));
-    madeFolders.push(base);
+    const baseMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-nfc-'));
+    madeFolders.push(baseMade);
+    const base = fs.realpathSync(baseMade);
     const [composed, decomposed] = ['Caf\u{e9}', 'Cafe\u{301}'];
     assert.notEqual(composed, decomposed);
     for (const insensitive of [() => true, () => false]) {
@@ -4054,8 +4064,9 @@ describe('a work folder that is reached through a link that leads nowhere yet', 
 
   test('the case probe looks only at a plain file inside the folder, and says yes whenever it cannot tell', async () => {
     const { caseInsensitiveAt } = await library();
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-probe-')));
-    madeFolders.push(base);
+    const baseMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-probe-'));
+    madeFolders.push(baseMade);
+    const base = fs.realpathSync(baseMade);
     fs.mkdirSync(path.join(base, 'Empty'));
     assert.equal(caseInsensitiveAt(path.join(base, 'Empty')), true, 'an empty folder: nothing to try, and its own name is not looked up in its parent');
     fs.mkdirSync(path.join(base, 'OnlyFolders', 'Child'), { recursive: true });
@@ -4165,8 +4176,9 @@ describe('a receipt that cannot be read is not the same as no receipt', () => {
 describe('the full copy of the packages after a clone that failed', () => {
   test('removes what the clone left at the destination before the room is checked, so that is not counted against the room', async () => {
     const { copyPackages } = await library();
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-copy-')));
-    madeFolders.push(base);
+    const baseMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-copy-'));
+    madeFolders.push(baseMade);
+    const base = fs.realpathSync(baseMade);
     const source = path.join(base, 'source');
     write(path.join(source, 'dep', 'f.txt'), 'x');
     const within = path.join(base, 'tree');
@@ -4265,8 +4277,9 @@ describe('confirmStubs', () => {
 
 describe('the folders that lead to where Lake writes are real folders', () => {
   const tree = (files, links = {}) => {
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-chain-')));
-    madeFolders.push(base);
+    const baseMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bc-chain-'));
+    madeFolders.push(baseMade);
+    const base = fs.realpathSync(baseMade);
     const clean = path.join(base, 'tree');
     for (const [name, text] of Object.entries(files)) write(path.join(clean, name), text);
     for (const [name, target] of Object.entries(links)) { fs.mkdirSync(path.dirname(path.join(clean, name)), { recursive: true }); fs.symlinkSync(target, path.join(clean, name)); }

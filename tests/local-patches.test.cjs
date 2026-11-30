@@ -1,9 +1,11 @@
-const { test } = require('node:test');
+const { after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
+const { cleanup, track } = require('./helpers/temp-registry.cjs');
+after(cleanup);
 const {
   convertClaudeAgentToCodexAgent,
   generateCodexAgentToml,
@@ -13,7 +15,8 @@ const {
 require('./helpers/ensure-hooks-dist.cjs')();
 
 test('updates preserve additions, tracked edits, legacy orphans and earlier complete bundles', () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-patches-')));
+  const dirMade = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-patches-')));
+  const dir = fs.realpathSync(dirMade);
   const put = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
     fs.writeFileSync(path.join(dir, rel), text);
@@ -75,7 +78,8 @@ test('a fresh Codex install creates its missing config directory', () => {
 });
 
 test('unchanged generated Codex agent TOMLs are not local patches', () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-generated-toml-')));
+  const dirMade = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-generated-toml-')));
+  const dir = fs.realpathSync(dirMade);
   const source = '---\nname: fvs-researcher\ndescription: Test researcher\ntools: Read\n---\n\nDo research.\n';
   const put = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -97,7 +101,8 @@ test('unchanged generated Codex agent TOMLs are not local patches', () => {
 });
 
 test('resolved patches stay historical instead of becoming active again', () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-resolved-patch-')));
+  const dirMade = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-resolved-patch-')));
+  const dir = fs.realpathSync(dirMade);
   const file = path.join(dir, 'fv-skills', 'references', 'contract.md');
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -129,7 +134,8 @@ test('reapply workflow retires resolved entries without deleting history', () =>
 });
 
 test('a redirected patch destination fails before replacing installed files', () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-patch-link-')));
+  const dirMade = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-patch-link-')));
+  const dir = fs.realpathSync(dirMade);
   try {
     fs.mkdirSync(path.join(dir, 'fv-skills'));
     fs.writeFileSync(path.join(dir, 'fv-skills/custom.md'), 'keep');

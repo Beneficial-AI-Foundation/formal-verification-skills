@@ -739,10 +739,11 @@ for (const key of ['cmdPlan', 'cmdReview', 'cmdExecute', 'cmdEval', 'cmdFollowup
 // 12. Kernel-trusting crypto eval: challenge statements and trust boundaries,
 //     reuse current executor build evidence, and permit one bounded fallback.
 // ---------------------------------------------------------------------------
-it('persists execution settings without masking simulated build failures or rewriting the plan', () => {
-  const os = require('node:os');
+it('persists execution settings without masking simulated build failures or rewriting the plan', (t) => {
+  const { cleanup, evidenceDirectory } = require('./helpers/temp-registry.cjs');
   const { spawnSync } = require('node:child_process');
-  const tmp = fs.mkdtempSync(path.join(process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir(), 'execution-log-simulation-'));
+  const tmp = evidenceDirectory('execution-log-simulation-');
+  t.after(cleanup);
   const bin = path.join(tmp, 'bin'); fs.mkdirSync(bin);
   // A private simulated nice executable stands in for the entire build invocation.
   fs.writeFileSync(path.join(bin, 'nice'), '#!/bin/sh\nprintf "simulated build stdout\\n"\nprintf "simulated build stderr\\n" >&2\nexit "$FVS_SIMULATED_BUILD_STATUS"\n', { mode: 0o755 });

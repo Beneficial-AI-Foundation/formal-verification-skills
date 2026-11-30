@@ -13,8 +13,9 @@ function validateDocumentedNodeCommand(command) {
   assert.ok(DOCUMENTED_COMMANDS.has(command), 'unsupported documented node invocation');
 }
 function commandContext(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-doc-argv-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const rootMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-doc-argv-'));
+  t.after(() => fs.rmSync(rootMade, { recursive: true, force: true }));
+  const root = fs.realpathSync(rootMade);
   const home = path.join(root, "home with spaces $& $'"), crate = path.join(root, 'crate with spaces');
   fs.mkdirSync(home); fs.mkdirSync(crate);
   return { home, crate };

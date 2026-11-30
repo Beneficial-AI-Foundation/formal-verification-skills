@@ -1837,6 +1837,10 @@ if (process.env.FVS_REAL_PROBE === '1') {
     let setup;
     let receipt;
     let provenance;
+    // A test-owned copy of the provisioned checkout. Everything that writes (the extraction and the missing-helper run)
+    // works on the copy; the provisioned checkout is only read, and nothing in it is ever removed.
+    let work;
+    let ownedRoot;
     let before;
 
     function evidence() {
@@ -1878,8 +1882,61 @@ if (process.env.FVS_REAL_PROBE === '1') {
       return lines;
     }
 
-    function consumerStatus() {
-      return spawnSync('git', ['-C', consumer, 'status', '--porcelain=v1'], { encoding: 'utf8' }).stdout;
+    // Everything the extraction can write to must lie inside the test-owned copy once links are resolved. The whole copy is
+    // walked without following links: a link that does not resolve, or that resolves outside the copy, fails. Each
+    // path the extraction policy allows (.lake, .verilib, target, the target plus six characters siblings, data and
+    // index.scip) is then checked on its own, including when it does not exist yet.
+    function assertWritableContained(owned, workDir, prov) {
+      assert.ok(owned && workDir && prov, 'setup must complete before extraction');
+      const ownedReal = fs.realpathSync(owned);
+      const workReal = fs.realpathSync(workDir);
+      assert.ok(workReal.startsWith(`${ownedReal}${path.sep}`), `${workDir} is not strictly inside the test-owned folder`);
+      const strictlyInside = (target) => target.startsWith(`${workReal}${path.sep}`);
+      const insideOrEqual = (target) => target === workReal || strictlyInside(target);
+      const resolveLink = (link) => {
+        let resolved;
+        try {
+          resolved = fs.realpathSync(link);
+        } catch {
+          assert.fail(`${link} is a link that does not resolve`);
+        }
+        assert.ok(insideOrEqual(resolved), `${link} is a link that leaves the test-owned copy`);
+      };
+      const pending = [workReal];
+      while (pending.length > 0) {
+        const directory = pending.pop();
+        for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+          const entryPath = path.join(directory, entry.name);
+          if (entry.isSymbolicLink()) resolveLink(entryPath);
+          else if (entry.isDirectory()) pending.push(entryPath);
+        }
+      }
+      const roots = [...new Set([workDir, prov.projectRoot, prov.rustProject])];
+      for (const root of roots) {
+        assert.ok(root, 'the provenance names no project or crate root');
+        assert.ok(insideOrEqual(path.resolve(root)) && insideOrEqual(fs.realpathSync(root)), `${root} is outside the test-owned copy`);
+      }
+      if (prov.translationJson) assert.ok(strictlyInside(fs.realpathSync(prov.translationJson)), `${prov.translationJson} is outside the test-owned copy`);
+      const writable = [path.join(prov.rustProject, 'data'), path.join(prov.rustProject, 'index.scip')];
+      for (const base of roots) {
+        writable.push(path.join(base, '.lake'), path.join(base, '.verilib'), path.join(base, 'target'));
+        for (const name of fs.readdirSync(base)) {
+          if (/^target[A-Za-z0-9]{6}$/.test(name)) writable.push(path.join(base, name));
+        }
+      }
+      for (const target of writable) {
+        let existing = path.resolve(target);
+        while (!fs.lstatSync(existing, { throwIfNoEntry: false })) existing = path.dirname(existing);
+        const resolved = fs.realpathSync(existing);
+        assert.ok(existing === path.resolve(target) ? strictlyInside(resolved) : insideOrEqual(resolved), `${target} resolves outside the test-owned copy`);
+      }
+    }
+
+    function consumerStatus(root = work) {
+      const run = spawnSync('git', ['--no-optional-locks', '-C', root, 'status', '--porcelain=v1'], { encoding: 'utf8' });
+      assert.ifError(run.error);
+      assert.equal(run.status, 0, `git status failed in ${root}: ${run.stderr}`);
+      return run.stdout;
     }
 
     function realOut(name) {
@@ -1888,23 +1945,8 @@ if (process.env.FVS_REAL_PROBE === '1') {
       return path.join(fs.realpathSync(directory), 'extract.json');
     }
 
-    function buildOutputs() {
-      const crate = provenance.rustProject;
-      return [
-        path.join(consumer, '.verilib'),
-        path.join(consumer, 'target'),
-        path.join(consumer, '.lake', 'probe-lean'),
-        path.join(crate, 'target'),
-        path.join(crate, 'data'),
-        path.join(crate, 'index.scip'),
-      ];
-    }
-
-    let preexisting = new Set();
+    // Only folders this test made are removed.
     after(() => {
-      if (provenance) {
-        for (const file of buildOutputs()) if (!preexisting.has(file)) fs.rmSync(file, { recursive: true, force: true });
-      }
       for (const directory of created) fs.rmSync(directory, { recursive: true, force: true });
     });
 
@@ -1915,81 +1957,111 @@ if (process.env.FVS_REAL_PROBE === '1') {
       assert.equal(setup.hostTarget(), TESTED_TARGET);
       assert.equal(receipt.verdict, 'PASS');
       assert.equal(receipt.platform.rust_target, TESTED_TARGET);
-      const head = spawnSync('git', ['-C', consumer, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+      const head = spawnSync('git', ['--no-optional-locks', '-C', consumer, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
       assert.equal(head, receipt.consumer.commit);
       assert.equal(head, fixture().receipts[TESTED_TARGET].consumer.commit);
       const digest = sha256(fs.readFileSync(probe));
       assert.equal(digest, fixture().release.assets[TESTED_TARGET].executableSha256);
       assert.equal(digest, receipt.probe_aeneas.executable_sha256);
-      provenance = setup.readProvenance(fs.realpathSync(consumer));
-      assert.deepEqual(provenance.problems, []);
-      assert.equal(provenance.translationSha256, receipt.consumer.translation_json_sha256);
-      preexisting = new Set(buildOutputs().filter((file) => fs.existsSync(file)));
-      assert.equal(consumerStatus(), '', 'the consumer checkout must start clean');
+      assert.equal(consumerStatus(consumer), '', 'the consumer checkout must start clean');
+      assert.deepEqual(setup.readProvenance(fs.realpathSync(consumer)).problems, []);
+      // Registered the moment it exists, before the copy starts.
+      const owned = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-real-consumer-'));
+      created.push(owned);
+      const copiedRoot = fs.realpathSync(owned);
+      const copiedWork = path.join(copiedRoot, 'consumer');
+      // Copied from the real path: a copy of a link to the checkout would be a link to the checkout.
+      fs.cpSync(fs.realpathSync(consumer), copiedWork, { recursive: true, verbatimSymlinks: true });
+      assert.ok(fs.lstatSync(copiedWork).isDirectory(), 'the copy is a real directory');
+      const found = setup.readProvenance(copiedWork);
+      assert.deepEqual(found.problems, []);
+      // Checked before anything can write; the copy is published to the later tests only once every check has passed.
+      assertWritableContained(copiedRoot, copiedWork, found);
+      assert.equal(found.translationSha256, receipt.consumer.translation_json_sha256);
+      assert.equal(consumerStatus(copiedWork), '', 'the copy must start clean');
+      ownedRoot = copiedRoot;
+      work = copiedWork;
+      provenance = found;
     });
 
     it('enforces the generated policy on this host', () => {
-      const out = path.dirname(realOut('policy'));
-      const privateTmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-real-policy-tmp-')));
-      created.push(privateTmp);
-      const policy = setup.extractionPolicy({
-        projectRoot: provenance.projectRoot,
-        rustProject: provenance.rustProject,
-        outputDir: out,
-        privateTmp,
-        protect: setup.protectedDirs(probe),
-      });
+      // Every write below is attempted inside a folder this test made: a disposable home, consumer,
+      // output and tool directory. Nothing under the real home or the provisioned consumer is created or removed.
+      const ownedMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-real-policy-'));
+      created.push(ownedMade);
+      const owned = fs.realpathSync(ownedMade);
+      const home = path.join(owned, 'home');
+      const project = path.join(owned, 'consumer');
+      const crate = path.join(project, 'crate');
+      const out = path.join(owned, 'out');
+      const privateTmp = path.join(owned, 'tmp');
+      const ownedProbe = path.join(owned, 'bin', 'probe-aeneas');
+      const ownedPathDirectory = path.join(owned, 'path-bin');
+      for (const directory of [crate, out, privateTmp, path.dirname(ownedProbe), ownedPathDirectory, path.join(home, '.cargo', 'bin'), path.join(home, '.rustup'),
+        path.join(home, '.elan', 'bin'), path.join(home, '.local', 'bin'), path.join(home, '.local', 'lib')]) {
+        fs.mkdirSync(directory, { recursive: true });
+      }
+      // A directory of this test's own on PATH stands for the PATH entries under the home that the policy protects.
+      const homeVariables = { PATH: `${ownedPathDirectory}${path.delimiter}${process.env.PATH}`, HOME: home, CARGO_HOME: path.join(home, '.cargo'), RUSTUP_HOME: path.join(home, '.rustup'), ELAN_HOME: path.join(home, '.elan') };
+      const saved = Object.fromEntries(Object.keys(homeVariables).map((key) => [key, process.env[key]]));
+      let protect;
+      try {
+        Object.assign(process.env, homeVariables);
+        protect = setup.protectedDirs(ownedProbe);
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key]; else process.env[key] = value;
+        }
+      }
+      const policy = setup.extractionPolicy({ projectRoot: project, rustProject: crate, outputDir: out, privateTmp, protect });
       const sandboxed = (command) => spawnSync('/usr/bin/sandbox-exec', ['-p', policy, '/bin/sh', '-c', command], { encoding: 'utf8' });
-      const home = os.homedir();
       const denied = [
         path.join(home, '.cargo', 'bin', 'fvs-policy-probe'),
         path.join(home, '.probe-rust'),
-        path.join(process.env.RUSTUP_HOME || path.join(home, '.rustup'), 'fvs-policy-probe'),
-        path.join(process.env.ELAN_HOME || path.join(home, '.elan'), 'bin', 'fvs-policy-probe'),
+        path.join(home, '.rustup', 'fvs-policy-probe'),
+        path.join(home, '.elan', 'bin', 'fvs-policy-probe'),
         path.join(home, '.local', 'bin', 'fvs-policy-probe'),
         path.join(home, '.local', 'lib', 'fvs-policy-probe'),
-        path.join(path.dirname(probe), 'fvs-policy-probe'),
-        path.join(consumer, 'fvs-policy-probe'),
-        path.join(consumer, 'targetX'),
-        path.join(consumer, 'targetAbC1234'),
-        ...(process.env.PATH || '').split(':').filter((dir) => dir.startsWith(`${path.dirname(home)}/`))
-          .map((dir) => path.join(dir, 'fvs-policy-probe')),
+        path.join(path.dirname(ownedProbe), 'fvs-policy-probe'),
+        path.join(ownedPathDirectory, 'fvs-policy-probe'),
+        path.join(project, 'fvs-policy-probe'),
+        path.join(project, 'targetX'),
+        path.join(project, 'targetAbC1234'),
       ];
       for (const file of denied) {
+        assert.ok(!fs.existsSync(file), `${file} is made by this test only`);
         const result = sandboxed(`mkdir "${file}"`);
-        const leaked = fs.existsSync(file);
-        if (leaked && !preexisting.has(file)) fs.rmSync(file, { recursive: true, force: true });
-        assert.ok(result.status !== 0 && !leaked, `write to ${file} must be denied`);
+        assert.ok(result.status !== 0 && !fs.existsSync(file), `write to ${file} must be denied`);
       }
       const network = sandboxed('/usr/bin/curl -sS --max-time 5 -o /dev/null https://1.1.1.1/');
       assert.notEqual(network.status, 0, 'network must be denied');
-      for (const file of [path.join(out, 'allowed'), path.join(privateTmp, 'allowed'), path.join(consumer, 'targetAbC123')]) {
+      for (const file of [path.join(out, 'allowed'), path.join(privateTmp, 'allowed'), path.join(project, 'targetAbC123')]) {
         const result = sandboxed(`mkdir "${file}"`);
         assert.equal(result.status, 0, `${file}: ${result.stderr}`);
-        fs.rmSync(file, { recursive: true, force: true });
       }
       assert.equal(consumerStatus(), '');
     });
 
     it('extracts the pinned consumer through the FVS confined run with a real def_id join', () => {
       before = toolHomeSnapshot();
-      const resolved = resolveJson(consumer, process.env, ['--probe', probe]);
+      const resolved = resolveJson(work, process.env, ['--probe', probe]);
       assert.equal(resolved.status, 'verified', resolved.reasons.join('\n'));
       assert.equal(resolved.tuple, testedTuple().id);
 
       const output = realOut('positive');
-      const run = cli(['run', '--project-root', consumer, '--probe', probe, '--output', output], process.env);
+      assertWritableContained(ownedRoot, work, provenance);
+      const run = cli(['run', '--project-root', work, '--probe', probe, '--output', output], process.env);
       assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
       const extract = JSON.parse(fs.readFileSync(output, 'utf8'));
       assert.equal(extract.schema, 'probe-aeneas/extract');
       assert.equal(extract['schema-version'], '3.0');
       assert.equal(extract.tool.version, '0.20.0');
 
-      const count = cli([output, '--project-root', consumer, '--format', 'count'], process.env);
+      const count = cli([output, '--project-root', work, '--format', 'count'], process.env);
       assert.equal(count.status, 0, count.stderr);
       const observed = fixture().receipts[TESTED_TARGET].observed.positive;
       assert.equal(Number(count.stdout.trim()), observed.canonicalCount);
-      const inventory = JSON.parse(cli([output, '--project-root', consumer, '--format', 'json'], process.env).stdout);
+      const inventory = JSON.parse(cli([output, '--project-root', work, '--format', 'json'], process.env).stdout);
       assert.equal(inventory.count, observed.canonicalCount);
 
       const translation = JSON.parse(fs.readFileSync(provenance.translationJson, 'utf8'));
@@ -2028,21 +2100,24 @@ if (process.env.FVS_REAL_PROBE === '1') {
       }).join(':');
       const hidden = { ...process.env, PATH: hiddenPath };
 
-      const resolved = resolveJson(consumer, hidden, ['--probe', probe]);
+      const resolved = resolveJson(work, hidden, ['--probe', probe]);
       assert.equal(resolved.status, 'missing');
       assert.equal(resolved.helpers.scip.status, 'missing');
       assert.equal(resolved.install.available, false);
       const refusedOutput = realOut('refused');
-      const refused = cli(['run', '--project-root', consumer, '--probe', probe, '--output', refusedOutput], hidden);
+      assertWritableContained(ownedRoot, work, provenance);
+      const refused = cli(['run', '--project-root', work, '--probe', probe, '--output', refusedOutput], hidden);
       assert.equal(refused.status, 3);
       assert.ok(!fs.existsSync(refusedOutput));
 
       // Bypass the preflight to show the sandbox itself stops upstream's
       // auto-install: clear the SCIP cache so probe-rust needs scip.
       for (const file of [path.join(provenance.rustProject, 'data'), path.join(provenance.rustProject, 'index.scip'),
-        path.join(consumer, '.verilib')]) {
-        if (!preexisting.has(file)) fs.rmSync(file, { recursive: true, force: true });
+        path.join(work, '.verilib')]) {
+        assert.ok(fs.realpathSync(path.dirname(file)).startsWith(`${ownedRoot}${path.sep}`), `${file} is inside the test-owned copy`);
+        fs.rmSync(file, { recursive: true, force: true });
       }
+      assertWritableContained(ownedRoot, work, provenance);
       const deniedOutput = realOut('denied');
       const savedPath = process.env.PATH;
       let run;
@@ -2072,13 +2147,13 @@ if (process.env.FVS_REAL_PROBE === '1') {
       const toolsHome = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-real-tools-'));
       created.push(toolsHome);
       const env = { ...process.env, FVS_TOOLS_HOME: toolsHome };
-      const installed = cli(['install', '--project-root', consumer, '--consent', 'interactive', '--archive', archive], env);
+      const installed = cli(['install', '--project-root', work, '--consent', 'interactive', '--archive', archive], env);
       assert.equal(installed.status, 0, installed.stderr);
       const record = JSON.parse(installed.stdout);
       assert.equal(record.outcome, 'installed');
       assert.equal(record.actualArchiveSha256, asset.archiveSha256);
       assert.equal(record.actualExecutableSha256, asset.executableSha256);
-      const resolved = resolveJson(consumer, env);
+      const resolved = resolveJson(work, env);
       assert.equal(resolved.status, 'verified', resolved.reasons.join('\n'));
       assert.equal(resolved.probe.source, 'fvs-managed');
       assert.equal(resolved.probe.official, true);

@@ -1,11 +1,13 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { after, describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const childProcess = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { track, cleanup } = require('./helpers/temp-registry.cjs');
+after(cleanup);
 
 const ROOT = path.resolve(__dirname, '..');
 const PLUGIN_ROOT = path.join(ROOT, 'plugins', 'fvs');
@@ -75,11 +77,14 @@ describe('published FVS plugin package', () => {
 
   it('checks freshness when the temp directory is reached through a symlink', () => {
     // macOS's default TMPDIR sits under the /var symlink; npm publish runs this check.
-    const real = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'fvs-check-tmp-'));
-    fs.symlinkSync(real, `${real}-link`);
+    const owned = track(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'fvs-check-tmp-')));
+    const real = path.join(owned, 'real');
+    const link = path.join(owned, 'link');
+    fs.mkdirSync(real);
+    fs.symlinkSync(real, link);
     childProcess.execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-plugin.cjs'), '--check'], {
       cwd: ROOT,
-      env: { ...process.env, TMPDIR: `${real}-link` },
+      env: { ...process.env, TMPDIR: link },
       stdio: 'pipe',
     });
   });

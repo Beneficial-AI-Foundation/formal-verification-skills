@@ -1,11 +1,13 @@
 'use strict';
 
-const { test } = require('node:test');
+const { after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const generator = require('../scripts/build-plugin.cjs');
+const { track, cleanup } = require('./helpers/temp-registry.cjs');
+after(cleanup);
 const root = path.resolve(__dirname, '..');
 const COMMAND_COUNT = fs.readdirSync(path.join(root, 'commands/fvs')).filter(name => name.endsWith('.md')).length;
 const { ALL_RUNTIMES, PI_PACKAGE_NAME, buildPiPackageSource } = require('../bin/install.js');
@@ -65,7 +67,7 @@ test('rejects hidden adjacent bootstrap loaders and malformed installed entries'
 
 test('builds only a deterministic owned setup file without damaging siblings', () => {
   assert.equal(typeof generator.buildSetupSkill, 'function', 'setup output builder must exist');
-  const tmp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'fvs-setup-unit-'));
+  const tmp = track(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'fvs-setup-unit-')));
   const dest = path.join(tmp, 'skills/fvs-setup');
   fs.mkdirSync(path.join(tmp, 'skills/unrelated'), { recursive: true });
   fs.writeFileSync(path.join(tmp, 'skills/unrelated/keep.txt'), 'keep');

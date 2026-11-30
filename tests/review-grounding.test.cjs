@@ -1,12 +1,15 @@
-const { test } = require('node:test');
+const { after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { cleanup, track } = require('./helpers/temp-registry.cjs');
+after(cleanup);
 
 test('grounding binds verbatim dependency signatures and negative search results to their sources', async () => {
   const { prepareGrounding, validateGrounding } = await import('../scripts/fvs-review-grounding.mjs');
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-grounding-')));
+  const rootMade = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-grounding-')));
+  const root = fs.realpathSync(rootMade);
   try {
     const source = '.lake/packages/mathlib/Mathlib/Example.lean';
     fs.mkdirSync(path.dirname(path.join(root, source)), { recursive: true });
@@ -41,7 +44,8 @@ test('grounding binds verbatim dependency signatures and negative search results
 
 test('grounding budget charges every span occurrence and names the first overflow', async () => {
   const { analyzeGrounding, prepareGrounding } = await import('../scripts/fvs-review-grounding.mjs');
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-grounding-budget-')));
+  const rootMade = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-grounding-budget-')));
+  const root = fs.realpathSync(rootMade);
   try {
     fs.writeFileSync(path.join(root, 'Api.lean'),
       Array.from({ length: 41 }, (_, i) => `-- line ${i + 1}`).join('\n') + '\n');
@@ -106,7 +110,8 @@ test('grounding budget charges every span occurrence and names the first overflo
 
 test('grounding artifact keeps the 64000 code-unit ceiling and reports the budget', async () => {
   const { analyzeGrounding, prepareGrounding } = await import('../scripts/fvs-review-grounding.mjs');
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-grounding-size-')));
+  const rootMade = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-grounding-size-')));
+  const root = fs.realpathSync(rootMade);
   try {
     const inventory = path.join(root, 'inventory.json');
     fs.writeFileSync(inventory, JSON.stringify({ version: 1, declarations: [],
@@ -280,8 +285,9 @@ test('review selections stay explicit and thread values follow policy independen
     effort: 'bad"value' }), /explicit effort/);
   assert.equal(reviewThreadCount(''), 4);
   const parentThreads = process.env.LEAN_NUM_THREADS;
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-review-thread-env-')));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const directoryMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-review-thread-env-'));
+  t.after(() => fs.rmSync(directoryMade, { recursive: true, force: true }));
+  const directory = fs.realpathSync(directoryMade);
   const probe = path.join(directory, 'thread-metadata.mjs');
   const moduleUrl = require('node:url').pathToFileURL(path.join(__dirname, '../scripts/fvs-spec-review.mjs')).href;
   fs.writeFileSync(probe, `import { reviewThreadCount } from ${JSON.stringify(moduleUrl)};\n` +

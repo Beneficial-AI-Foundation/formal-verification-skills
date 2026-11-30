@@ -239,16 +239,11 @@ const toySpec = (fields = {}) => ({
 // Lifecycle helpers shared by the multi-crate test files: a toy workspace with fake
 // tools, a prepared copy, a recorded attempt and the stages of every crate.
 const TMP = fs.realpathSync(os.tmpdir());
-const temporaryDirectories = [];
+const { track, cleanup } = require('./temp-registry.cjs');
 let counter = 0;
 
-function cleanup() {
-  for (const directory of temporaryDirectories) fs.rmSync(directory, { recursive: true, force: true });
-}
-
 function workspace(behaviour = {}) {
-  const root = fs.mkdtempSync(path.join(TMP, 'fvs-multicrate-'));
-  temporaryDirectories.push(root);
+  const root = track(fs.mkdtempSync(path.join(TMP, 'fvs-multicrate-')));
   const project = toyWorkspace(root);
   const tools = fakeMultiTools(project, root, behaviour);
   fs.mkdirSync(path.join(root, 'copies'));

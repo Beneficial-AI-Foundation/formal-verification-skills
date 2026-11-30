@@ -17,20 +17,14 @@ const PROFILE_FIXTURES = path.join(__dirname, '..', 'fixtures', 'auto-profile');
 const CRATE = path.join(__dirname, '..', 'fixtures', 'extract-patches', 'crate');
 const TMP = fs.realpathSync(os.tmpdir());
 const ZEROS = '0'.repeat(64);
-const temporaryDirectories = [];
+const { track, cleanup } = require('./temp-registry.cjs');
 let auto = null;
 
 // The engine module, imported by the test file's `before` hook.
 const use = (module) => { auto = module; };
 
-const cleanup = () => {
-  for (const directory of temporaryDirectories.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
-};
-
 function temporaryDirectory(prefix) {
-  const directory = fs.mkdtempSync(path.join(TMP, prefix));
-  temporaryDirectories.push(directory);
-  return directory;
+  return track(fs.mkdtempSync(path.join(TMP, prefix)));
 }
 
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex');

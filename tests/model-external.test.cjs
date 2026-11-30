@@ -1,12 +1,14 @@
 'use strict';
 
-const { describe, it } = require('node:test');
+const { after, describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
+const { cleanup, evidenceDirectory } = require('./helpers/temp-registry.cjs');
+after(cleanup);
 
 const ROOT = path.resolve(__dirname, '..');
 const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), 'utf8');
@@ -86,7 +88,7 @@ describe('External Rust modeling command', () => {
   });
 
   it('resolves and hashes an exact Cargo.lock registry source range', () => {
-    const root = fs.mkdtempSync(path.join((process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir()), 'fvs-model-external-registry-'));
+    const root = evidenceDirectory('fvs-model-external-registry-');
     const cargoHome = path.join(root, 'cargo-home');
     const crate = path.join(cargoHome, 'registry', 'src', 'index.test', 'demo-1.2.3');
     fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
@@ -123,7 +125,7 @@ describe('External Rust modeling command', () => {
   });
 
   it('resolves configured vendored source and rejects disagreement with the Cargo cache', () => {
-    const root = fs.mkdtempSync(path.join((process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir()), 'fvs-model-external-vendor-'));
+    const root = evidenceDirectory('fvs-model-external-vendor-');
     const cargoHome = path.join(root, 'cargo-home');
     const vendor = path.join(root, 'vendor', 'demo');
     const cache = path.join(cargoHome, 'registry', 'src', 'index.test', 'demo-1.2.3');
@@ -163,7 +165,7 @@ describe('External Rust modeling command', () => {
   });
 
   it('resolves a Cargo.lock git source only at its exact checked-out revision', () => {
-    const root = fs.mkdtempSync(path.join((process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir()), 'fvs-model-external-git-'));
+    const root = evidenceDirectory('fvs-model-external-git-');
     const cargoHome = path.join(root, 'cargo-home');
     const checkout = path.join(cargoHome, 'git', 'checkouts', 'demo-hash', 'checkout');
     fs.mkdirSync(path.join(checkout, 'src'), { recursive: true });
@@ -202,7 +204,7 @@ describe('External Rust modeling command', () => {
   });
 
   it('binds rustc sysroot source to the compiler commit', () => {
-    const root = fs.mkdtempSync(path.join((process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir()), 'fvs-model-external-sysroot-'));
+    const root = evidenceDirectory('fvs-model-external-sysroot-');
     const sysroot = path.join(root, 'toolchain');
     const library = path.join(sysroot, 'lib', 'rustlib', 'src', 'rust', 'library', 'core');
     fs.mkdirSync(path.join(library, 'src'), { recursive: true });
@@ -230,7 +232,7 @@ describe('External Rust modeling command', () => {
   });
 
   it('restores every canonical target and preserves the failed candidate patch', () => {
-    const root = fs.mkdtempSync(path.join((process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir()), 'fvs-model-external-transaction-'));
+    const root = evidenceDirectory('fvs-model-external-transaction-');
     fs.mkdirSync(path.join(root, 'Specs'));
     fs.writeFileSync(path.join(root, 'ExternalModel.lean'), 'def demo := 0\n');
     const request = path.join(root, 'begin.json');
@@ -261,7 +263,7 @@ describe('External Rust modeling command', () => {
   });
 
   it('refuses generated Lean before creating a candidate transaction', () => {
-    const root = fs.mkdtempSync(path.join((process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir()), 'fvs-model-external-generated-'));
+    const root = evidenceDirectory('fvs-model-external-generated-');
     fs.writeFileSync(path.join(root, 'Funs.lean'), '-- generated\n');
     const request = path.join(root, 'begin.json');
     fs.writeFileSync(request, JSON.stringify({
@@ -292,7 +294,7 @@ describe('External Rust modeling command', () => {
   });
 
   it('finalizes only review-bound, proved, built, CLEAN target hashes', () => {
-    const root = fs.mkdtempSync(path.join((process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir()), 'fvs-model-external-finalize-'));
+    const root = evidenceDirectory('fvs-model-external-finalize-');
     fs.mkdirSync(path.join(root, 'Specs'));
     fs.writeFileSync(path.join(root, 'ExternalModel.lean'), 'def demo := 0\n');
     fs.writeFileSync(path.join(root, 'Specs', 'Demo.lean'), 'theorem demo_spec : True := by trivial\n');
@@ -341,7 +343,7 @@ describe('External Rust modeling command', () => {
   });
 
   it('records separate immutable model and specification reviews', () => {
-    const root = fs.mkdtempSync(path.join((process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir()), 'fvs-model-external-review-'));
+    const root = evidenceDirectory('fvs-model-external-review-');
     const run = path.join(root, '.formalising', 'model-external', 'demo');
     fs.mkdirSync(path.join(run, 'source'), { recursive: true });
     fs.writeFileSync(path.join(run, 'source', '000-source.rs'), 'pub fn demo() -> bool { true }\n');

@@ -4,12 +4,14 @@
 // FVS_RELEASE_PACKAGE_ARCHIVE=1 also packs the committed tree with npm and inspects the real
 // tarball; it requires an absolute FVS_RELEASE_PACKAGE_QUALIFICATION record and fails before any
 // process or write when that record does not verify.
-const { describe, it } = require('node:test');
+const { after, describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { track, cleanup } = require('./helpers/temp-registry.cjs');
+after(cleanup);
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -368,7 +370,7 @@ describe('archive validators (synthetic data, no archive or process)', () => {
   }
 
   it('accepts only the single reported tarball with matching size and digests', () => {
-    const destination = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'fvs-release-pack-'));
+    const destination = track(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'fvs-release-pack-')));
     const pkg = { name: 'fv-skills-baif', version: RELEASE };
     const bytes = Buffer.from('synthetic bytes, not an archive');
     fs.writeFileSync(path.join(destination, `fv-skills-baif-${RELEASE}.tgz`), bytes);
@@ -397,7 +399,7 @@ describe('archive validators (synthetic data, no archive or process)', () => {
   });
 
   it('detects built hooks that drifted from their committed source', () => {
-    const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'fvs-release-hooks-'));
+    const root = track(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'fvs-release-hooks-')));
     fs.mkdirSync(path.join(root, 'hooks', 'dist'), { recursive: true });
     const tree = HOOKS.map(hook => {
       fs.writeFileSync(path.join(root, 'hooks', 'dist', hook), `${hook}\n`);
@@ -411,7 +413,7 @@ describe('archive validators (synthetic data, no archive or process)', () => {
   it('refuses an absent, relative or unverifiable qualification before any process', () => {
     const calls = [];
     const run = (...args) => { calls.push(args); throw new Error('no process may start'); };
-    const bogus = path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'fvs-release-q-')), 'q.json');
+    const bogus = path.join(track(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'fvs-release-q-'))), 'q.json');
     fs.writeFileSync(bogus, JSON.stringify({ schema: 'fvs-release-package-qualification/1', sourceRoot: fs.realpathSync(ROOT) }));
     for (const value of [undefined, '', 'relative.json', '/nonexistent/q.json', path.join(ROOT, 'package.json'), bogus]) {
       assert.throws(() => archiveGate(value, run), String(value));

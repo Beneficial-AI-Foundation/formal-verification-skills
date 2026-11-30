@@ -1,13 +1,15 @@
 'use strict';
-const { it } = require('node:test');
+const { after, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
+const { track, cleanup } = require('./helpers/temp-registry.cjs');
+after(cleanup);
 const tool = import(pathToFileURL(path.join(__dirname, '../scripts/fvs-refactor-report.mjs')));
-const dir = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-refactor-report-')));
+const dir = () => fs.realpathSync(track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-refactor-report-'))));
 const TEST_PIN=process.env.FVS_REFACTOR_TEST_PIN || 'leanprover/lean4:v4.31.0';
 const TEST_VERSION=TEST_PIN.split(':').at(-1).replace(/^v/,'');
 const printedGuard=()=>fs.readFileSync(path.join(__dirname,'../fv-skills/references/lean-refactoring.md'),'utf8')

@@ -2,10 +2,12 @@
 
 // Instruction-contract checks: lean-refactor accepts ordinary Lean files, keeps Aeneas guidance
 // conditional, and keeps its compiled-proof and statement-preservation safety rules.
-const { it } = require('node:test');
+const { after, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { track, cleanup } = require('./helpers/temp-registry.cjs');
+after(cleanup);
 const ROOT = path.resolve(__dirname, '..');
 const flat = file => fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\s+/g, ' ');
 const SOURCES = ['commands/fvs/lean-refactor.md', 'fv-skills/workflows/lean-refactor.md'];
@@ -148,7 +150,7 @@ const blocks = file => [...fs.readFileSync(path.join(ROOT, file), 'utf8').matchA
 const block = (file, needle) => blocks(file).find(b => b.includes(needle));
 
 function project({ mathlib = false, behaviour = {}, manifest = null, lakefile = null, profile = true, selectedLean = null } = {}) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-refactor-gate-')));
+  const dir = fs.realpathSync(track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-refactor-gate-'))));
   const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
   const [lakeName, lakeText] = lakefile ?? ['lakefile.toml', 'name = "demo"\n'];
   fs.writeFileSync(path.join(dir, lakeName), lakeText);
@@ -252,7 +254,7 @@ const TEST_PIN=process.env.FVS_REFACTOR_TEST_PIN || 'leanprover/lean4:v4.31.0';
 const TEST_VERSION=TEST_PIN.split(':').at(-1).replace(/^v/,'');
 const REAL_ELAN=process.env.FVS_REFACTOR_TEST_ELAN;
 it('real project preflight uses its pin and Lake environment despite a different default/global shim',{skip:!REAL_ELAN},()=>{
-  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fvs-project-preflight-')));
+  const root=fs.realpathSync(track(fs.mkdtempSync(path.join(os.tmpdir(),'fvs-project-preflight-'))));
   const contexts=JSON.parse(process.env.FVS_REFACTOR_TEST_INSTALLED_CONTEXTS);const other=contexts.find(x=>x.pin!==TEST_PIN);
   for(const name of ['home','tmp','evidence','global-bin','elan/toolchains','home/.claude/scripts'])fs.mkdirSync(path.join(root,name),{recursive:true});
   for(const x of contexts)fs.symlinkSync(x.path,path.join(root,'elan/toolchains',x.directoryName),'dir');
@@ -278,7 +280,7 @@ it('real project preflight uses its pin and Lake environment despite a different
 it('real Lake rebuilds non-default imports for the external-file gate on every pass',
   { skip: !REAL_LAKE }, t => {
     assert.ok(path.isAbsolute(REAL_LAKE), 'FVS_REFACTOR_TEST_LAKE must name an absolute installed Lake');
-    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-refactor-imports-')));
+    const dir = fs.realpathSync(track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-refactor-imports-'))));
     for (const name of ['home', 'tmp', 'Other', 'Extra']) fs.mkdirSync(path.join(dir, name));
     fs.writeFileSync(path.join(dir, 'lean-toolchain'), TEST_PIN+'\n');
     fs.writeFileSync(path.join(dir, 'lakefile.toml'), [

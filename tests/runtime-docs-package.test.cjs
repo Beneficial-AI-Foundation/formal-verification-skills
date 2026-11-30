@@ -128,7 +128,9 @@ if (process.argv.includes('--package-fixture')) {
   const at = process.argv.indexOf('--package-fixture');
   Promise.resolve().then(() => packageFixture(process.argv[at+1],process.argv[at+2])).catch(e => { console.error(e.stack); process.exitCode=1; });
 } else {
-  const {it} = require('node:test');
+  const {it, after} = require('node:test');
+  const { track, cleanup } = require('./helpers/temp-registry.cjs');
+  after(cleanup);
   const pkg = require('../package.json');
   it('ships canonical metadata and the exact README image', () => {
     assert.deepEqual(pkg.repository, {type:'git',url:`git+${REPOSITORY}.git`});
@@ -147,7 +149,7 @@ if (process.argv.includes('--package-fixture')) {
     assert.deepEqual(installer.buildPiCommand('install',pkg.version,false), ['install',installer.buildPiPackageSource(pkg.version),'--local']);
   });
   it('future-version copied help neither installs nor claims publication', () => {
-    const area = fs.mkdtempSync(path.join(os.tmpdir(),'fvs-help-version-'));
+    const area = track(fs.mkdtempSync(path.join(os.tmpdir(),'fvs-help-version-')));
     fs.mkdirSync(path.join(area,'bin'));
     fs.copyFileSync(path.join(ROOT,'bin/install.js'),path.join(area,'bin/install.js'));
     fs.writeFileSync(path.join(area,'package.json'),JSON.stringify({...pkg,version:'9.8.7'}));
@@ -249,7 +251,7 @@ if (process.argv.includes('--package-fixture')) {
     const block = setup.match(/```bash\n([ \t]*FVS_SOURCE=[\s\S]*?)```/)[1];
     const guard = block.split('\n').map(line => line.trim()).filter(line => line.startsWith('FVS_SOURCE_STATUS=') || line.startsWith('test -z ')).join('\n');
     assert.ok(guard);
-    const area = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-rc3-status-'));
+    const area = track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-rc3-status-')));
     const bin = path.join(area, 'bin'); fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nprintf \'%s\' "$FVS_GIT_STDOUT"\nexit "$FVS_GIT_EXIT"\n', { mode: 0o755 });
     try {
@@ -274,7 +276,7 @@ if (process.argv.includes('--package-fixture')) {
     assert.deepEqual(Object.keys(rows).sort(),[...ALL_RUNTIMES].sort());
     assert.equal(rows.pi,'/skill:fvs-help'); // Pi delegates to its own package manager
     for(const runtime of ALL_RUNTIMES.filter(runtime=>runtime!=='pi')) {
-      const dir=fs.mkdtempSync(path.join(os.tmpdir(),`fvs-help-row-${runtime}-`));
+      const dir=track(fs.mkdtempSync(path.join(os.tmpdir(),`fvs-help-row-${runtime}-`)));
       const env={...process.env,HOME:dir,XDG_CONFIG_HOME:path.join(dir,'xdg'),CLAUDE_CONFIG_DIR:dir,CODEX_HOME:dir};
       delete env.OPENCODE_CONFIG_DIR; delete env.OPENCODE_CONFIG;
       const result=spawnSync(process.execPath,[path.join(ROOT,'bin/install.js'),`--${runtime}`,'--global','--config-dir',dir],{cwd:dir,env,encoding:'utf8',timeout:60000});

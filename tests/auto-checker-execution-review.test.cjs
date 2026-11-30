@@ -1,8 +1,8 @@
 // Standalone checker regressions: the execution policy and the kernel wrappers.
 'use strict';
 const{test,after}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const f=require('./helpers/checker-execution-review-fixture.cjs'),roots=[];
-after(()=>{for(const root of roots)fs.rmSync(root,{recursive:true,force:true});});
+const f=require('./helpers/checker-execution-review-fixture.cjs'),roots=[],{cleanup}=require('./helpers/temp-registry.cjs');
+after(()=>{cleanup();for(const root of roots)fs.rmSync(root,{recursive:true,force:true});});
 async function kernel(...args){const x=await f.kernelFixture(...args);roots.push(x.dir);return x;}
 test('expected kernel wrapper version/control/supervision rejects coherent downgrade and preceding-phase mutants',async()=>{
  const m=await import('../scripts/fvs-checker.mjs'),e=await import('../scripts/fvs-execution.mjs'),x=await kernel();assert.doesNotThrow(()=>m.checkKernelArtifacts(x.kernel,2,x.control));const legacy=await kernel(1);assert.doesNotThrow(()=>m.checkKernelArtifacts(legacy.kernel,1));

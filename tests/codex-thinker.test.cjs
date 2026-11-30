@@ -1,12 +1,14 @@
 'use strict';
 
 // Executes the real wrapper against a simulated private CLI, never a model provider.
-const { it } = require('node:test');
+const { after, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { cleanup, evidenceDirectory } = require('./helpers/temp-registry.cjs');
+after(cleanup);
 const { createHash } = require('node:crypto');
 const ROOT = path.resolve(__dirname, '..');
 const SCRIPT = path.join(ROOT, 'scripts/fvs-codex-think.mjs');
@@ -14,7 +16,7 @@ const ROLE = path.join(ROOT, 'agents/fvs-crypto-thinker.md');
 const digest = text => createHash('sha256').update(text).digest('hex');
 
 it('returns full-role Codex authoring to parent-owned plans with unknown observations', () => {
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir(), 'thinker-simulation-')));
+  const tmp = fs.realpathSync(evidenceDirectory('thinker-simulation-'));
   const project = path.join(tmp, 'project');
   const topic = path.join(project, '.formalising/fv-plans/topic');
   const bin = path.join(tmp, 'bin');
@@ -197,6 +199,5 @@ it('returns full-role Codex authoring to parent-owned plans with unknown observa
   assert.match(denied.stderr, /artifact tree resolves outside the project/);
   assert.deepEqual(fs.readdirSync(path.join(outside, 'topic')), [], 'redirected roots must get no capture writes or provider calls');
 
-  // Retained test setup/logs live only in an explicitly selected proof root when requested.
-  if (!process.env.FVS_TEST_EVIDENCE_ROOT) fs.rmSync(tmp, { recursive: true, force: true });
+  // Test setup and logs are removed after the file runs, unless FVS_TEST_EVIDENCE_ROOT keeps them in a chosen proof root.
 });

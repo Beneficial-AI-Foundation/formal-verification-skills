@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
+const { evidenceDirectory } = require('./helpers/temp-registry.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'fvs-spec-review.mjs');
@@ -17,7 +18,7 @@ const REVIEW = '# FC Specification Review\n\n## Findings\nNone.\n' +
 it('runs FC reviews with explicit choices, honest failures, and immutable input history', {
   skip: process.platform === 'win32',
 }, () => {
-  const tmp = fs.mkdtempSync(path.join((process.env.FVS_TEST_EVIDENCE_ROOT || os.tmpdir()), 'fvs-spec-review-test-'));
+  const tmp = evidenceDirectory('fvs-spec-review-test-');
   try {
     const project = path.join(tmp, 'project with spaces');
     const bin = path.join(tmp, 'bin');

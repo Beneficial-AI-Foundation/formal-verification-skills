@@ -395,10 +395,10 @@ describe('Linux production staging and host socket isolation', {
   });
 
   it('rejects runtime cwd descendants and symlink aliases before constructing a sandbox', () => {
-    const temporary = fs.mkdtempSync('/tmp/fvs-probe-cwd-');
     const proc = `/proc/${process.pid}`;
     const alias = path.join(root, 'proc-alias');
     fs.symlinkSync(proc, alias);
+    const temporary = fs.mkdtempSync('/tmp/fvs-probe-cwd-');
     try {
       for (const cwd of [proc, alias, temporary, '/dev/pts', '/sys/kernel', '/run/lock', '/mnt/wslg']) {
         if (!fs.existsSync(cwd)) continue;

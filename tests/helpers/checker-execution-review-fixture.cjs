@@ -1,10 +1,12 @@
 // Protocol/wrapper fixtures for the standalone checker tests.
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto');
+const {track}=require('./temp-registry.cjs');
 const ROOT=path.resolve(__dirname,'../..'),sha=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 function ref(file){return{file,sha256:sha(file)};}
 function json(root,name,value){const file=path.join(root,name+'-'+crypto.randomUUID()+'.json');fs.writeFileSync(file,JSON.stringify(value));return ref(file);}
-function root(){return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'fvs-execution-review-')));}
+// Registered the moment it exists: the caller removes it with the registry's cleanup, even when the fixture fails midway.
+function root(){return fs.realpathSync(track(fs.mkdtempSync(path.join(os.tmpdir(),'fvs-execution-review-'))));}
 async function kernelFixture(version=2,budget={kind:'none'},baseline=false,runId='kernel-producer'){
  const e=await import('../../scripts/fvs-execution.mjs'),dir=root(),control=e.createExecution('logical-kernel',budget),compiled=path.join(dir,'Fixture.olean');fs.writeFileSync(compiled,'opaque protocol bytes; never a compiled proof');
  const req={schema:'fvs-checker/kernel-request',version,runId,...(version===2?{execution:control}:{deadlineMs:1}),lean:{path:process.execPath,sha256:sha(process.execPath)},externalSearchPaths:[],externalImports:[],modules:[{name:'Fixture',parts:[compiled]}],referenceModules:[{name:'Fixture',parts:[compiled]}],targets:[{name:'Fixture.target',expectedName:'Fixture.target'}],meaningRoots:[]};

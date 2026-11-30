@@ -524,7 +524,7 @@ describe('the helper\'s own git calls', () => {
   const gitIn = (dir, ...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: withGitHome({ ...process.env, ...identity }) });
   const linked = () => {
     assert.equal(gitIn(project, 'commit', '--allow-empty', '-q', '-m', 'one').status, 0);
-    const worktree = track(path.join(path.dirname(project), `${path.basename(project)}-linked`));
+    const worktree = path.join(track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-perm-linked-'))), 'worktree');
     assert.equal(gitIn(project, 'worktree', 'add', '-q', '-b', 'linked', worktree).status, 0);
     return fs.realpathSync(worktree);
   };
@@ -886,7 +886,7 @@ describe('the recorded destination', () => {
   it('is written from a linked worktree into the shared git directory the main checkout uses', () => {
     const git = (...args) => assert.equal(spawnSync('git', ['-C', project, '-c', 'user.email=a@b', '-c', 'user.name=n', ...args], { encoding: 'utf8' }).status, 0, args.join(' '));
     git('commit', '-q', '--allow-empty', '-m', 'init');
-    const linked = track(path.join(os.tmpdir(), `fvs-perm-dest-linked-${process.pid}-${Date.now()}`));
+    const linked = path.join(track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-perm-dest-linked-'))), 'worktree');
     git('worktree', 'add', '-q', linked, '-b', 'linked');
     const args = ['--project-root', linked, '--repo', REPO];
     const preview = run('write-destination', args).json;
@@ -1107,7 +1107,7 @@ describe('write-allowlist for Claude Code: files and targets', () => {
   it('refuses the local file from a linked worktree, where Claude Code would not read it', () => {
     const git = (...args) => assert.equal(spawnSync('git', ['-C', project, '-c', 'user.email=a@b', '-c', 'user.name=n', ...args], { encoding: 'utf8' }).status, 0, args.join(' '));
     git('commit', '-q', '--allow-empty', '-m', 'init');
-    const linked = track(path.join(os.tmpdir(), `fvs-perm-linked-${process.pid}-${Date.now()}`));
+    const linked = path.join(track(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-perm-linked-'))), 'worktree');
     git('worktree', 'add', '-q', linked, '-b', 'linked');
     const args = ['--project-root', linked, '--repo', REPO, '--runtime', 'claude', '--steps', 'author-edit', '--target', 'local'];
     const refused = run('write-allowlist', args);

@@ -53,9 +53,13 @@ const FILES = {
 // extraction: the Rust names (or raw inventory entries) the project's recorded extraction translated (a state with a succeeded extraction and its
 // digest-checked translation.json), or null for a project with no recorded state. A retired record is only retired while the
 // recorded extraction shows its symbol gone.
+// Every project folder is registered the moment it exists, so a failure while filling it in cannot strand it.
+const roots = [];
 function makeProject({ files = FILES, externals = EXTERNALS, receipt = {}, specs = true, prs = [], merged = true, verdict = 'pass', extraction = null } = {}) {
-  const root = extraction === null ? fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-trust-')))
-    : fs.realpathSync(fixtures.extracted((at) => [fixtures.unit(at, 'xtract', extraction.map((entry, index) => (typeof entry === 'string' ? fixtures.fn(entry, 'src/lib.rs', 3 + 5 * index) : entry)))]));
+  const made = extraction === null ? fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-trust-'))
+    : fixtures.extracted((at) => [fixtures.unit(at, 'xtract', extraction.map((entry, index) => (typeof entry === 'string' ? fixtures.fn(entry, 'src/lib.rs', 3 + 5 * index) : entry)))]);
+  roots.push(made);
+  const root = fs.realpathSync(made);
   const auto = path.join(root, '.formalising', 'auto-fv');
   fs.mkdirSync(path.join(auto, 'build-check'), { recursive: true });
   const specRows = [];
@@ -107,8 +111,7 @@ const snapshot = (root) => {
 
 describe('pull request trust section', () => {
   let api, auto;
-  const roots = [];
-  const project = (options) => { const root = makeProject(options); roots.push(root); return root; };
+  const project = (options) => makeProject(options);
   const refuses = (fn, code) => assert.throws(fn, (error) => { assert.equal(error.code, code, error.message); return true; });
   before(async () => {
     api = await import('../scripts/fvs-auto-bundle.mjs');

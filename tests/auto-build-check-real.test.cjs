@@ -37,8 +37,9 @@ const FILES = {
 const LAKEFILE_LEAN = 'import Lake\nopen Lake DSL\n\npackage fixture\n\n@[default_target] lean_lib Specs where\n  globs := #[.submodules `Specs]\n\n@[default_target] lean_lib Proofs where\n  globs := #[.submodules `Proofs]\n';
 
 function project(files = {}, globs = '"Specs.+"', dsl = false) {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bcreal-')));
-  made.push(base);
+  const baseMade = fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-bcreal-'));
+  made.push(baseMade);
+  const base = fs.realpathSync(baseMade);
   const repo = path.join(base, 'repo');
   fs.mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');

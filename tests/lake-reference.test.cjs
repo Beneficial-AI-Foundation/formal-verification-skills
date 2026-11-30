@@ -1,8 +1,10 @@
 'use strict';
-const {it} = require('node:test');
+const {it, after} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { track, cleanup } = require('./helpers/temp-registry.cjs');
+after(cleanup);
 const ROOT = path.resolve(__dirname,'..');
 const read = name => fs.readFileSync(path.join(ROOT,name),'utf8');
 const families = ['lean-specify','lean-verify','lean-formalise','lean-refactor','crypto-execute','model-external'];
@@ -58,7 +60,7 @@ it('optional preflight refuses incomplete and synthetic qualification before loa
   }
   // This synthetic packet contains plain text, NOT executable tools or real control proof.
   const os=require('node:os'), crypto=require('node:crypto');
-  const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'fvs-lake-preflight-synthetic-'));
+  const root=track(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'fvs-lake-preflight-synthetic-')));
   const input=path.join(root,'plain-data.txt'); fs.writeFileSync(input,'synthetic data only\n');
   const row={path:input,bytes:fs.statSync(input).size,sha256:crypto.createHash('sha256').update(fs.readFileSync(input)).digest('hex')};
   const q={operation:'synthetic-never-authorized',permissionEvidence:row,root,tools:{},dynamicLibraries:[row],source:{toolchain:row,manifest:row,configuration:row},environment:{},evidence:{}};
