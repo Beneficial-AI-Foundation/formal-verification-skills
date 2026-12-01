@@ -32,10 +32,15 @@ tag := "four-steps"
 
 1. *Install tools where agents run.* Install Rust (`rustup`, matching `charon toolchain-version`),
    Lean (`elan`), the full Charon and Aeneas release archive, and your multi-agent ADE. Install FVS
-   3.0.0 globally so every linked git worktree shares one copy:
+   3.0.0 globally for each agent runtime you plan to use in your ADE (Claude Code, Codex,
+   Antigravity, Pi, or OpenCode — see {ref "runtime-installs"}[Install commands by runtime]) so
+   every linked git worktree shares one copy. For example:
 
    ```
    npx fv-skills-baif@3.0.0 --claude --global
+   npx fv-skills-baif@3.0.0 --codex --global
+   npx fv-skills-baif@3.0.0 --antigravity --global
+   pi install npm:fv-skills-baif@3.0.0
    ```
 
    For Rust-only repositories, commit the minimal Lean starter from
