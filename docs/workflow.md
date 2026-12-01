@@ -10,8 +10,15 @@ differently; the help entry for your runtime in the README shows the local spell
 ## Choose a starting point
 
 Most projects start with planning: a roadmap, then issues in batches. Each issue then takes one of
-three tracks, depending on the work it needs, and `/fvs:ask-baif` points you to the next issue or
-batch. Work that fits in one `/fvs:lean-specify` and one `/fvs:lean-verify` can skip the planning.
+three interactive tracks, depending on the work it needs, and `/fvs:ask-baif` points you to the next
+issue or batch. Work that fits in one `/fvs:lean-specify` and one `/fvs:lean-verify` can skip the
+planning. For multi-agent autonomous Rust-to-Lean verification in git worktrees, start with the
+[SWVF auto-track guide](auto-track.md) and the
+[auto-track setup walkthrough](../fv-skills/references/auto-setup.md) (or the
+[FVS 3.0.0 docs site](https://beneficial-ai-foundation.github.io/formal-verification-skills/),
+[source](site/)) instead (`/fvs:auto-init`). On the tested host matrix, only the confined `probe-aeneas`
+inventory on the listed tuples and platforms is qualified by a recorded confined run; the release
+run tuple has build-level evidence only (not a test of an auto-track operation).
 
 ```mermaid
 flowchart TD
@@ -43,6 +50,7 @@ planned.
 
 | You have | Start with | Then |
 |---|---|---|
+| A Rust crate for multi-agent autonomous verification (SWVF) | `/fvs:auto-init` | [SWVF auto-track guide](auto-track.md) |
 | Anything larger than one spec and one proof | `/fvs:roadmap` | [Plan the project](#plan-the-project), then a track for each issue |
 | A Rust crate to verify | `/fvs:aeneas-extract` | [Functional correctness](#functional-correctness-fc) |
 | Aeneas output already (`Types.lean`, `Funs.lean`) | `/fvs:lean-specify`, or `/fvs:map-code` first for a dependency graph | [Functional correctness](#functional-correctness-fc) |
@@ -165,8 +173,11 @@ are left out of the diagram.
    within a cap of about 25 cycles per run. If the same failure comes back after a fix, it escalates
    to you straight away. A source change that could alter what the extracted code means goes to an
    independent assessor and waits for your ratification. FVS never edits the generated `Types.lean`
-   and `Funs.lean`. Each change is recorded at the crate root (`src-modifications.diff`, `.json` and
-   `.md`, plus `src-assumptions.md`), and rerunning the command resumes from those records.
+   and `Funs.lean`. By default each change is stored as a patch under `translation-patches/` and
+   applied only in a disposable copy while Charon runs; projects that have not migrated keep the
+   legacy crate-root ledger (`src-modifications.diff`, `.json` and `.md`, plus `src-assumptions.md`;
+   see [patch migration](../fv-skills/references/extraction-patch-migration.md)). Rerunning the
+   command resumes from those records.
 2. **Model external functions.** When the code depends on an external Rust function that Aeneas left
    as a stub, `/fvs:model-external` writes a Lean model from the locked source, reviews the model and
    its specification separately, proves it and audits it. It stops on unsafe Rust, and asks you to
@@ -351,9 +362,11 @@ stage's own thinking in Codex instead of sending the result to a reviewer.
 | HUMAN_RULING from the crypto loop or `model-external` | Make the modeling decision. |
 | `to-issues` batch preview | Approve the batch before any issue is created. |
 
-FVS never pushes, merges or opens a pull request. `/fvs:checkpoint` is the only command that
-commits, and only after you approve the staged diff; everything else FVS writes stays uncommitted in
-your working tree.
+On the interactive tracks, FVS never pushes, merges or opens a pull request. `/fvs:checkpoint` is
+the only interactive command that commits, and only after you approve the staged diff; everything
+else FVS writes stays uncommitted in your working tree. On the auto track (`/fvs:auto-*`), FVS
+commits on working branches and hands results back as draft pull requests, and never posts comments
+or reviews on GitHub, marks a pull request ready, or merges; see [the SWVF auto-track guide](auto-track.md).
 
 ## Project files
 
@@ -369,9 +382,11 @@ your working tree.
 ├── extract/             # default extraction workspace (extract_workspace in fvs-config.json)
 ├── resources/           # papers and notes for lean-formalise
 ├── fv-plans/<topic>/    # roadmap, local issues, crypto iterations, handoffs
+├── auto-fv/             # SWVF auto-track state, externals, specs and build-check receipts
 ├── proof-engineering/   # lessons FVS records and reuses across sessions
 └── loop-me-in/          # walkthroughs
 ```
 
 Specs and proofs live in your project's source tree, such as `Specs/`, not under `.formalising/`.
-Rust extraction records (`src-modifications.*` and `src-assumptions.md`) sit at the crate root.
+Rust extraction patches live under `translation-patches/` (or, on unmigrated legacy projects,
+`src-modifications.*` and `src-assumptions.md`) at the crate root.

@@ -8,8 +8,9 @@ request body, and `rulings` writes the ruling list of a spec pull request body. 
 ## Pull request trust section
 
 The same script writes the trust section of a proof pull request body from the run records. It is
-text for people. It reads only, writes nothing, never calls GitHub and carries no proof, acceptance
-or dispatch authority.
+text for people. By default it prints to stdout and writes no files; with `--full-out FILE` it
+exclusively creates that new file (never overwriting an existing file and never modifying run
+records). It never calls GitHub and carries no proof, acceptance or dispatch authority.
 
 ```text
 node <installed-scripts>/fvs-auto-bundle.mjs trust --project-root DIR --commit SHA [--notes FILE] [--format markdown|json] [--full] [--full-out FILE]
@@ -45,10 +46,15 @@ The section holds:
 
 How the join works. A record's model symbol is matched against each axiom name. It may hold several
 Lean names, a `*` glob, a brace group such as `impl_hacl.{Sha256, Sha384}` and remarks in
-parentheses. A receipt axiom name has no Lean project root segment, so a symbol also matches with
-its first segment removed. A glob that would start with `*` after that, or that has no literal
- character, matches nothing, so a record such as `Trusted.*` cannot name every axiom. An axiom that no
-record matches stays in the "no record names" list. That
+parentheses. A receipt axiom name has no Lean project root segment, so after trying the full
+pattern first, a symbol also matches in shortened forms with at most three leading literal prefix
+segments removed (every stripped segment must contain no `*`). A shortened form is kept only while
+its first remaining segment is literal and at least two literal segments remain, so `X.new` never
+becomes bare `new`, `Trusted.*` never becomes bare `*`, and `A.*.B.c` never strips into a wildcard
+to become `*.B.c` or `B.c`. Every form is anchored at both ends on segment boundaries, and a pattern
+with no literal character matches nothing. Exact names outrank globs at the same strip depth, and
+shorter strips outrank deeper ones. An axiom that no record matches stays in the "no record names"
+list. That
 list is expected to hold hand-written axioms, because the registry records the boundary they
 describe, not each axiom. The section never says that a proof does not use an axiom: an axiom list
 shows what a statement can reach through the extracted code, not what its proof uses.

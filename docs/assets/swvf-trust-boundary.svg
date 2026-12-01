@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" id="swvf-trust-root" viewBox="0 0 1120 536" width="1120" height="536" role="img" aria-labelledby="swvf-trust-title swvf-trust-desc">
+  <title id="swvf-trust-title">SWVF trust boundaries and verification gate</title>
+  <desc id="swvf-trust-desc">Trust-boundary architecture separating untrusted agent worktrees from the clean-copy Lean build check, the trusted computing base, and owner merge authority, distinguishing checker-enforced diff rejection from credential and repository policy controls.</desc>
+  <defs>
+    <marker id="swvf-trust-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#3d495e"/>
+    </marker>
+    <marker id="swvf-trust-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#d95424"/>
+    </marker>
+    <marker id="swvf-trust-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#1e4280"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1120" height="536" rx="8" fill="#f5f5f5" stroke="#c8cdd6" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="36" y="36" fill="#1e2230" font-size="22" font-weight="400" font-family="'Instrument Serif', 'Iowan Old Style', Georgia, serif">SWVF trust boundaries and verification gate</text>
+  <text x="36" y="56" fill="#3d495e" font-size="11.5" font-weight="400" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Untrusted agent edits pass through clean-copy checking to owner merge, separated from checker-rejected and policy-barred routes</text>
+
+  <!-- Zone 1: Untrusted Agent Workspace (x=36..292) -->
+  <rect x="36" y="72" width="256" height="328" rx="8" fill="#efeff2" stroke="#c5cbd6" stroke-width="1"/>
+  <rect x="48" y="76" width="164" height="16" rx="2" fill="#efeff2"/>
+  <text x="52" y="88" fill="#3d495e" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">UNTRUSTED AGENT WORKSPACE</text>
+
+  <!-- Zone 2: Clean-Copy Verification Gate (x=384..692) -->
+  <rect x="384" y="72" width="308" height="328" rx="8" fill="#f9f3ef" stroke="#d95424" stroke-opacity="0.50" stroke-width="1"/>
+  <rect x="396" y="76" width="196" height="16" rx="2" fill="#f9f3ef"/>
+  <text x="400" y="88" fill="#9a3412" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">CLEAN-COPY VERIFICATION GATE</text>
+
+  <!-- Zone 3: Trusted Base & Owner Authority (x=812..1084) -->
+  <rect x="812" y="72" width="272" height="328" rx="8" fill="#eef1f6" stroke="#1e2230" stroke-opacity="0.40" stroke-width="1" stroke-dasharray="5,4"/>
+  <rect x="824" y="76" width="204" height="16" rx="2" fill="#eef1f6"/>
+  <text x="828" y="88" fill="#1e2230" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">TRUSTED BASE &amp; OWNER AUTHORITY</text>
+
+  <!-- ==================== CONNECTORS (drawn before boxes) ==================== -->
+
+  <!-- Workers -> Orchestrator -->
+  <line x1="164" y1="184" x2="164" y2="214" stroke="#3d495e" stroke-width="1.2" marker-end="url(#swvf-trust-arrow)"/>
+  <rect x="172" y="191" width="48" height="14" rx="2" fill="#efeff2"/>
+  <text x="196" y="201" fill="#3d495e" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">BRANCH</text>
+
+  <!-- Orchestrator -> Pre-Build Integrity Gate -->
+  <path d="M 272,254 H 336 Q 344,254 344,246 V 168 Q 344,160 352,160 H 402" fill="none" stroke="#3d495e" stroke-width="1.2" marker-end="url(#swvf-trust-arrow)"/>
+  <rect x="296" y="198" width="40" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="316" y="208" fill="#3d495e" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">COMMIT</text>
+
+  <!-- CHECKER-ENFORCED REJECTION: Direct edit to frozen specs / skipping check -->
+  <line x1="272" y1="128" x2="368" y2="128" stroke="#8f1f17" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <line x1="370" y1="118" x2="370" y2="138" stroke="#8f1f17" stroke-width="2.2"/>
+  <line x1="354" y1="122" x2="364" y2="134" stroke="#8f1f17" stroke-width="1.6"/>
+  <line x1="364" y1="122" x2="354" y2="134" stroke="#8f1f17" stroke-width="1.6"/>
+  <rect x="294" y="106" width="84" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="336" y="116" fill="#8f1f17" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.05em">CHECKER REJECTS</text>
+
+  <!-- Pre-Build Integrity Gate -> Lean 4 Kernel & Semantic Check -->
+  <line x1="538" y1="184" x2="538" y2="214" stroke="#d95424" stroke-width="1.4" marker-end="url(#swvf-trust-arrow-accent)"/>
+
+  <!-- Lean 4 Kernel -> Receipt v2 & Bundle -->
+  <line x1="538" y1="292" x2="538" y2="322" stroke="#d95424" stroke-width="1.4" marker-end="url(#swvf-trust-arrow-accent)"/>
+
+  <!-- TCB -> Lean 4 Kernel -->
+  <path d="M 832,146 H 740 Q 732,146 732,154 V 236 Q 732,244 724,244 H 674" fill="none" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#swvf-trust-arrow)"/>
+  <rect x="742" y="182" width="52" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="768" y="192" fill="#3d495e" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">ASSUMED</text>
+
+  <!-- Receipt v2 & Bundle -> Owner Authority -->
+  <path d="M 672,356 H 764 Q 772,356 772,348 V 268 Q 772,260 780,260 H 830" fill="none" stroke="#1e4280" stroke-width="1.3" marker-end="url(#swvf-trust-arrow-link)"/>
+  <rect x="702" y="302" width="60" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="732" y="312" fill="#1e4280" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">DRAFT PR</text>
+
+  <!-- Owner Authority -> Configured Target Branch -->
+  <line x1="948" y1="292" x2="948" y2="322" stroke="#d95424" stroke-width="1.4" marker-end="url(#swvf-trust-arrow-accent)"/>
+  <rect x="956" y="299" width="44" height="14" rx="2" fill="#eef1f6"/>
+  <text x="978" y="309" fill="#9a3412" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">MERGE</text>
+
+  <!-- POLICY-ENFORCED BOUNDARY: Agent comment / review / merge (distinct dotted slate-amber bar, not checker-enforced) -->
+  <path d="M 164,292 V 424 Q 164,432 172,432 H 796" fill="none" stroke="#5c3f18" stroke-width="1.3" stroke-dasharray="2,3"/>
+  <line x1="800" y1="420" x2="800" y2="444" stroke="#5c3f18" stroke-width="2.0" stroke-dasharray="4,2"/>
+  <rect x="272" y="410" width="424" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="484" y="420" fill="#5c3f18" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.05em">SEAT POLICY · NO AGENT COMMENT / REVIEW / MERGE (CREDS &amp; REPO CONTROLS)</text>
+
+  <!-- ==================== NODE BOXES ==================== -->
+
+  <!-- Zone 1 Node 1: Worktree Workers -->
+  <rect x="56" y="108" width="216" height="76" rx="6" fill="#f5f5f5"/>
+  <rect x="56" y="108" width="216" height="76" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="64" y="116" width="52" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="90" y="126" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">WORKERS</text>
+  <text x="164" y="150" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Worktree Workers</text>
+  <text x="164" y="168" fill="#434e63" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">authors · reviewers · provers</text>
+
+  <!-- Zone 1 Node 2: Orchestrator -->
+  <rect x="56" y="216" width="216" height="76" rx="6" fill="#f5f5f5"/>
+  <rect x="56" y="216" width="216" height="76" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="64" y="224" width="64" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="96" y="234" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">CONTROLLER</text>
+  <text x="164" y="258" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Orchestrator</text>
+  <text x="164" y="276" fill="#434e63" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">integrates · records evidence</text>
+
+  <!-- Zone 1 Note Box -->
+  <rect x="180" y="324" width="96" height="60" rx="6" fill="#efeff2" stroke="#434e63" stroke-opacity="0.55" stroke-width="0.8" stroke-dasharray="4,3"/>
+  <text x="228" y="346" fill="#3d495e" font-size="9.5" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Reports are</text>
+  <text x="228" y="360" fill="#3d495e" font-size="9.5" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">claims, never</text>
+  <text x="228" y="374" fill="#3d495e" font-size="9.5" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">acceptance</text>
+
+  <!-- Zone 2 Node 3 (FOCAL 1): Pre-Build Integrity Gate -->
+  <rect x="404" y="108" width="268" height="76" rx="6" fill="#f5f5f5"/>
+  <rect x="404" y="108" width="268" height="76" rx="6" fill="#fef3ee" stroke="#d95424" stroke-width="1.4"/>
+  <rect x="412" y="116" width="56" height="14" rx="2" fill="none" stroke="#d95424" stroke-opacity="0.70" stroke-width="0.8"/>
+  <text x="440" y="126" fill="#9a3412" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">PRE-BUILD</text>
+  <text x="538" y="150" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Frozen-Path &amp; Diff Gate</text>
+  <text x="538" y="168" fill="#434e63" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">clean copy · --spec-base · stitch digests</text>
+
+  <!-- Zone 2 Node 4 (FOCAL 2): Lean 4 Kernel & Semantic Check -->
+  <rect x="404" y="216" width="268" height="76" rx="6" fill="#f5f5f5"/>
+  <rect x="404" y="216" width="268" height="76" rx="6" fill="#fef3ee" stroke="#d95424" stroke-width="1.4"/>
+  <rect x="412" y="224" width="52" height="14" rx="2" fill="none" stroke="#d95424" stroke-opacity="0.70" stroke-width="0.8"/>
+  <text x="438" y="234" fill="#9a3412" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">KERNEL</text>
+  <text x="538" y="258" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Lean 4 Kernel &amp; Semantics</text>
+  <text x="538" y="276" fill="#434e63" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">lake --wfail · semantic eq. · axiom check</text>
+
+  <!-- Zone 2 Node 5: Receipt v2 & Trust Bundle -->
+  <rect x="404" y="324" width="268" height="60" rx="6" fill="#f5f5f5"/>
+  <rect x="404" y="324" width="268" height="60" rx="6" fill="#e9ebf0" stroke="#3d495e" stroke-width="1"/>
+  <rect x="412" y="330" width="56" height="13" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="440" y="339" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">EVIDENCE</text>
+  <text x="538" y="358" fill="#1e2230" font-size="12.5" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Receipt v2 &amp; Trust Bundle</text>
+  <text x="538" y="374" fill="#434e63" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">build-check/&lt;SHA&gt;.json · ≤ 45 KB MD</text>
+
+  <!-- Zone 3 Node 6: Trusted Computing Base -->
+  <rect x="832" y="108" width="232" height="76" rx="6" fill="#f5f5f5"/>
+  <rect x="832" y="108" width="232" height="76" rx="6" fill="#e9ebf0" stroke="#3d495e" stroke-width="1"/>
+  <rect x="840" y="116" width="32" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="856" y="126" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">TCB</text>
+  <text x="948" y="150" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Trusted Computing Base</text>
+  <text x="948" y="168" fill="#434e63" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">Charon · Aeneas · Lean · Specs/Defs</text>
+
+  <!-- Zone 3 Node 7: Owner Authority -->
+  <rect x="832" y="216" width="232" height="76" rx="6" fill="#f5f5f5"/>
+  <rect x="832" y="216" width="232" height="76" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1.2"/>
+  <rect x="840" y="224" width="44" height="14" rx="2" fill="none" stroke="#1e2230" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="862" y="234" fill="#1e2230" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">HUMAN</text>
+  <text x="948" y="258" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Owner Authority</text>
+  <text x="948" y="276" fill="#434e63" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">reviews specs · rules externals</text>
+
+  <!-- Zone 3 Node 8: Configured Target Branch -->
+  <rect x="832" y="324" width="232" height="60" rx="6" fill="#f5f5f5"/>
+  <rect x="832" y="324" width="232" height="60" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1.2"/>
+  <rect x="840" y="330" width="48" height="13" rx="2" fill="none" stroke="#1e2230" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="864" y="339" fill="#1e2230" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">TARGET</text>
+  <text x="948" y="358" fill="#1e2230" font-size="12.5" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Project Repository</text>
+  <text x="948" y="374" fill="#434e63" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">draft PRs · configured target branch</text>
+
+  <!-- ==================== LEGEND STRIP ==================== -->
+  <line x1="36" y1="464" x2="1084" y2="464" stroke="#c5cbd6" stroke-width="1"/>
+  <text x="36" y="488" fill="#3d495e" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.12em">LEGEND</text>
+
+  <rect x="104" y="478" width="14" height="12" rx="2" fill="#fef3ee" stroke="#d95424" stroke-width="1.2"/>
+  <text x="124" y="488" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Automated gate</text>
+
+  <rect x="234" y="478" width="14" height="12" rx="2" fill="#e9ebf0" stroke="#3d495e" stroke-width="1"/>
+  <text x="254" y="488" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">TCB / receipt</text>
+
+  <line x1="354" y1="484" x2="380" y2="484" stroke="#1e4280" stroke-width="1.3" marker-end="url(#swvf-trust-arrow-link)"/>
+  <text x="388" y="488" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Evidence to owner</text>
+
+  <line x1="510" y1="484" x2="536" y2="484" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#swvf-trust-arrow)"/>
+  <text x="544" y="488" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Assumed input</text>
+
+  <line x1="650" y1="484" x2="674" y2="484" stroke="#8f1f17" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <line x1="676" y1="478" x2="676" y2="490" stroke="#8f1f17" stroke-width="2"/>
+  <text x="684" y="488" fill="#8f1f17" font-size="9.5" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Rejected by build check</text>
+
+  <line x1="836" y1="484" x2="860" y2="484" stroke="#5c3f18" stroke-width="1.3" stroke-dasharray="2,3"/>
+  <line x1="862" y1="478" x2="862" y2="490" stroke="#5c3f18" stroke-width="2" stroke-dasharray="4,2"/>
+  <text x="870" y="488" fill="#5c3f18" font-size="9.5" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Policy-barred (creds &amp; repo controls)</text>
+
+  <text x="36" y="510" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace">Only a version 2 receipt bound to the recorded spec merge commit counts as proof acceptance in FVS 3.0.0.</text>
+</svg>

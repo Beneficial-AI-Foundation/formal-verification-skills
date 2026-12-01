@@ -5,19 +5,24 @@ track verifies Rust translated by Aeneas. The paper track formalises mathematics
 directly from papers. You choose the targets, review the statements and decide when proof work begins.
 
 [![npm version](https://img.shields.io/npm/v/fv-skills-baif?style=for-the-badge&logo=npm&logoColor=white&color=CB3837)](https://www.npmjs.com/package/fv-skills-baif)
-[Pi package](https://pi.dev/packages/fv-skills-baif) · [MIT license](LICENSE)
+[![Documentation](https://img.shields.io/badge/docs-FVS%203.0.0-2563EB?style=for-the-badge&logo=readthedocs&logoColor=white)](https://beneficial-ai-foundation.github.io/formal-verification-skills/)
+[Docs site](https://beneficial-ai-foundation.github.io/formal-verification-skills/) · [SWVF guide](docs/auto-track.md) · [Pi package](https://pi.dev/packages/fv-skills-baif) · [MIT license](LICENSE)
 
 ![FVS Install](assets/terminal.svg)
 
 ## SWVF: the auto track
 
 SWVF is the auto track of FVS 3.0.0. It takes a Rust project from an agreed scope to Lean statements
-and checked proofs, and it hands you the results as draft pull requests. It works in any multi-agent
-IDE or agent development environment (ADE) that coordinates several agents in git worktrees. Herdr,
-T3-code, Agent Orchestrator and Orca are examples, and FVS needs none of them. You can add a sandbox,
-such as Docker sandboxes, to keep agent work apart from your machine, and plain Beads memory to keep
-decisions across sessions. Both are optional. The [setup guide](fv-skills/references/auto-setup.md)
-covers installation for each worker, including a checked installation from an exact source snapshot.
+and checked proofs, and it hands you the results as draft pull requests (or local branch handoffs).
+It works in any multi-agent IDE or agent development environment (ADE) that coordinates several
+agents in git worktrees. Herdr, T3-code, Agent Orchestrator and Orca are examples, and FVS needs
+none of them. Adding a sandbox (such as Docker sandboxes) to isolate agent work from your machine is
+optional. Read the [SWVF auto-track guide](docs/auto-track.md) for the short walkthrough, diagrams,
+and optional [starter examples](docs/examples/) (sandbox setup skill, `/goal` templates, and council
+skill), browse the [FVS 3.0.0 docs site](https://beneficial-ai-foundation.github.io/formal-verification-skills/)
+([source](docs/site/)), or follow the
+[setup guide](fv-skills/references/auto-setup.md) for per-worker installation, including a checked
+installation from an exact source snapshot.
 The agreed scope stays explicit. Project memory is optional. If you use Beads, keep one primary store for
 decisions and pointers; it is separate from the local issue tracker.
 
@@ -129,7 +134,8 @@ ordinary linked Git worktrees remain supported with read-only external Git metad
 To prepare a host for the FVS auto track, follow the [auto-track setup walkthrough](fv-skills/references/auto-setup.md).
 It lists the tools you install yourself with the command that checks each one, explains each
 compatibility verdict and its next step, and gives the tested matrix. Today only the confined
-probe-aeneas inventory on the listed tuples and platforms has evidence behind it.
+probe-aeneas inventory on the listed tuples and platforms is qualified by a recorded confined run;
+the release run tuple has build-level evidence only (not a test of an auto-track operation).
 
 Approval prompts that nobody answers stall a run: one unanswered prompt is aborted after about 30 minutes.
 `/fvs:auto-init` checks which steps of the run prompt on your machine and, only after your yes, writes a
@@ -186,6 +192,23 @@ flowchart TD
   fin -- "yes" --> done["Done"]
   configure["/fvs:configure<br/>models and effort"]
   loop["/fvs:loop-me-in<br/>(any time; --final at the end)"]
+```
+
+```mermaid
+---
+title: Auto track (SWVF)
+---
+flowchart TD
+  env["Optional sandbox + /goal<br/>(credential-free, any ADE)"] -.-> init
+  init["/fvs:auto-init<br/>scope, agreement, permissions"] --> extract["/fvs:auto-extract<br/>Charon + Aeneas in patch copy"]
+  extract --> specs["/fvs:auto-top-specs<br/>authors + fresh reviewer<br/>(extraction commits first)"]
+  extract -. "optional" .-> extpr["Optional Extraction PR<br/>(draft or local handoff)"]
+  extpr -.-> specs
+  specs --> specpr["Specs PR<br/>(draft or local handoff;<br/>owner reviews & merges)"]
+  specpr --> exec["/fvs:auto-execute<br/>parallel worktree provers"]
+  exec --> check["Build check<br/>(clean copy; frozen specs & axioms)"]
+  check --> proofpr["Proofs PR<br/>(draft or local handoff;<br/>owner checks trust summary & merges)"]
+  exec -. "spec refactor PR" .-> specpr
 ```
 
 ### Auto track
@@ -266,7 +289,7 @@ and arguments. Bundle routers list their members when invoked without arguments.
 | `/fvs:fc` | `/fvs:fc-plan`, `/fvs:natural-language`, `/fvs:lean-specify`, `/fvs:lean-spec-review`, `/fvs:lean-verify`, `/fvs:lean-refactor`, `/fvs:model-external`, `/fvs:trust-audit` |
 | `/fvs:formalise` | `/fvs:lean-formalise`, `/fvs:lean-refactor`, `/fvs:crypto-plan`, `/fvs:crypto-review`, `/fvs:crypto-execute`, `/fvs:crypto-eval`, `/fvs:crypto-followup`, `/fvs:protocol-prose` |
 | `/fvs:auto` | `/fvs:auto-init`, `/fvs:auto-extract`, `/fvs:auto-top-specs`, `/fvs:auto-execute` |
-| `/fvs:manage` | `/fvs:help`, `/fvs:configure`, `/fvs:update`, `/fvs:reapply-patches`, `/fvs:kb-setup`, `/fvs:roadmap`, `/fvs:issues-setup`, `/fvs:to-issues`, `/fvs:ask-baif`, `/fvs:loop-me-in` |
+| `/fvs:manage` | `/fvs:help`, `/fvs:configure`, `/fvs:update`, `/fvs:checkpoint`, `/fvs:pause-work`, `/fvs:resume-work`, `/fvs:reapply-patches`, `/fvs:kb-setup`, `/fvs:roadmap`, `/fvs:issues-setup`, `/fvs:to-issues`, `/fvs:ask-baif`, `/fvs:loop-me-in` |
 
 `/fvs:ask-baif` gives a concise evidence-backed goal/state/blocker brief and routes one next step.
 It is optional before, within and between issue batches. Explicit or already-authorized requests
@@ -356,5 +379,8 @@ first agrees protected meaning and editable scope, then measures net LoC includi
 actual build/elaboration cost. Parent-only serial gates compare a pre-edit printed boundary; the comparison is not a kernel identity proof.
 Unsupported printed coverage or metric syntax uses an explicit reviewed comparison, with compilation
 and axiom checks retained. Broader scope or public-API changes need an explicit proposal.
+The optional [council skill example](docs/examples/council-skill/SKILL.md) adapts `tstack-council`
+from [tstack](https://github.com/t3dotgg/tstack) to stay ADE-agnostic and enforce FVS owner trust
+boundaries.
 
 MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" id="swvf-lifecycle-root" viewBox="0 0 1064 520" width="1064" height="520" role="img" aria-labelledby="swvf-lifecycle-title swvf-lifecycle-desc">
+  <title id="swvf-lifecycle-title">SWVF auto-track lifecycle in FVS 3.0.0</title>
+  <desc id="swvf-lifecycle-desc">Lifecycle map of the four FVS 3.0.0 auto-track commands inside an autonomous workspace, separated from owner review and merge gates, with a clean-copy build check gate and a spec-refactor feedback path.</desc>
+  <defs>
+    <marker id="swvf-lifecycle-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#3d495e"/>
+    </marker>
+    <marker id="swvf-lifecycle-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#d95424"/>
+    </marker>
+    <marker id="swvf-lifecycle-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#1e4280"/>
+    </marker>
+  </defs>
+
+  <!-- Background (opaque warm paper for GitHub light & dark mode legibility) -->
+  <rect x="0" y="0" width="1064" height="520" rx="8" fill="#f5f5f5" stroke="#c8cdd6" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="36" y="36" fill="#1e2230" font-size="22" font-weight="400" font-family="'Instrument Serif', 'Iowan Old Style', Georgia, serif">SWVF auto-track lifecycle (FVS 3.0.0)</text>
+  <text x="36" y="56" fill="#3d495e" font-size="11.5" font-weight="400" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Four orchestrator commands, clean-copy proof acceptance, and human review gates</text>
+
+  <!-- Zone 1: Autonomous Workspace -->
+  <rect x="36" y="72" width="708" height="352" rx="8" fill="#efeff2" stroke="#c5cbd6" stroke-width="1"/>
+  <rect x="48" y="76" width="332" height="16" rx="2" fill="#efeff2"/>
+  <text x="52" y="88" fill="#3d495e" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">AUTONOMOUS WORKSPACE · ORCHESTRATOR + WORKTREE WORKERS</text>
+
+  <!-- Zone 2: Owner Authority Only -->
+  <rect x="808" y="72" width="220" height="352" rx="8" fill="#fbf2ee" stroke="#d95424" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="5,4"/>
+  <rect x="820" y="76" width="144" height="16" rx="2" fill="#fbf2ee"/>
+  <text x="824" y="88" fill="#9a3412" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">OWNER AUTHORITY ONLY</text>
+
+  <!-- ==================== CONNECTORS (drawn before boxes) ==================== -->
+
+  <!-- auto-init -> auto-extract -->
+  <line x1="248" y1="156" x2="290" y2="156" stroke="#3d495e" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow)"/>
+
+  <!-- auto-extract -> auto-top-specs -->
+  <line x1="488" y1="156" x2="530" y2="156" stroke="#3d495e" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow)"/>
+
+  <!-- auto-top-specs -> Owner Spec Gate -->
+  <line x1="728" y1="156" x2="822" y2="156" stroke="#1e4280" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow-link)"/>
+  <rect x="750" y="134" width="52" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="776" y="144" fill="#1e4280" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">DRAFT PR</text>
+
+  <!-- Owner Spec Merge -> auto-execute -->
+  <path d="M 876,200 V 228 Q 876,236 868,236 H 132 Q 124,236 124,244 V 314" fill="none" stroke="#d95424" stroke-width="1.4" marker-end="url(#swvf-lifecycle-arrow-accent)"/>
+  <rect x="424" y="214" width="128" height="14" rx="2" fill="#efeff2"/>
+  <text x="488" y="224" fill="#9a3412" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">SPEC MERGE SHA</text>
+
+  <!-- auto-execute -> Owner Spec Merge (dashed refactor PR return loop) -->
+  <path d="M 192,316 V 288 Q 192,280 200,280 H 952 Q 960,280 960,272 V 202" fill="none" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#swvf-lifecycle-arrow)"/>
+  <rect x="492" y="258" width="144" height="14" rx="2" fill="#efeff2"/>
+  <text x="564" y="268" fill="#3d495e" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">SPEC REFACTOR PR</text>
+
+  <!-- auto-execute -> Build Check -->
+  <line x1="248" y1="360" x2="290" y2="360" stroke="#3d495e" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow)"/>
+
+  <!-- Build Check -> Proof PR Bundle -->
+  <line x1="488" y1="360" x2="530" y2="360" stroke="#d95424" stroke-width="1.4" marker-end="url(#swvf-lifecycle-arrow-accent)"/>
+
+  <!-- Proof PR Bundle -> Final Owner Gate -->
+  <line x1="728" y1="360" x2="822" y2="360" stroke="#1e4280" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow-link)"/>
+  <rect x="750" y="338" width="52" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="776" y="348" fill="#1e4280" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">DRAFT PR</text>
+
+  <!-- ==================== NODE BOXES ==================== -->
+
+  <!-- Node 1: /fvs:auto-init -->
+  <rect x="52" y="112" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="52" y="112" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="60" y="120" width="40" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="80" y="130" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">SETUP</text>
+  <text x="150" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:auto-init</text>
+  <text x="150" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">profile · scope · agreement</text>
+  <text x="150" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">permissions · push target</text>
+
+  <!-- Node 2: /fvs:auto-extract -->
+  <rect x="292" y="112" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="292" y="112" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="300" y="120" width="52" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="326" y="130" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">EXTRACT</text>
+  <text x="390" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:auto-extract</text>
+  <text x="390" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">patch copy · Charon → Aeneas</text>
+  <text x="390" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">externals.json · opt. PR</text>
+
+  <!-- Node 3: /fvs:auto-top-specs -->
+  <rect x="532" y="112" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="532" y="112" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="540" y="120" width="44" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="562" y="130" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">SPECS</text>
+  <text x="630" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:auto-top-specs</text>
+  <text x="630" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">authors + fresh reviewer</text>
+  <text x="630" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">--spec-only · 45 KB rulings</text>
+
+  <!-- Node 7 (FOCAL 1): Owner Spec Merge -->
+  <rect x="824" y="112" width="188" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="824" y="112" width="188" height="88" rx="6" fill="#fef3ee" stroke="#d95424" stroke-width="1.4"/>
+  <rect x="832" y="120" width="64" height="14" rx="2" fill="none" stroke="#d95424" stroke-opacity="0.70" stroke-width="0.8"/>
+  <text x="864" y="130" fill="#9a3412" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">HUMAN GATE</text>
+  <text x="918" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Spec Review &amp; Merge</text>
+  <text x="918" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">refine · rule on externals</text>
+  <text x="918" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">merge Specs PR</text>
+
+  <!-- Node 4: /fvs:auto-execute -->
+  <rect x="52" y="316" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="52" y="316" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="60" y="324" width="44" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="82" y="334" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">PROVE</text>
+  <text x="150" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:auto-execute</text>
+  <text x="150" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">parallel worktree workers</text>
+  <text x="150" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">fill sorry · axiom guards</text>
+
+  <!-- Node 5 (FOCAL 2): Clean-Copy Build Check -->
+  <rect x="292" y="316" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="292" y="316" width="196" height="88" rx="6" fill="#fef3ee" stroke="#d95424" stroke-width="1.4"/>
+  <rect x="300" y="324" width="68" height="14" rx="2" fill="none" stroke="#d95424" stroke-opacity="0.70" stroke-width="0.8"/>
+  <text x="334" y="334" fill="#9a3412" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">ACCEPTANCE</text>
+  <text x="390" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Clean-Copy Build Check</text>
+  <text x="390" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">fvs-build-check.mjs</text>
+  <text x="390" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">--spec-base · semantic eq.</text>
+
+  <!-- Node 6: Proof PR Bundle -->
+  <rect x="532" y="316" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="532" y="316" width="196" height="88" rx="6" fill="#e9ebf0" stroke="#3d495e" stroke-width="1"/>
+  <rect x="540" y="324" width="52" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="566" y="334" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">HANDOFF</text>
+  <text x="630" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Draft Proofs PR</text>
+  <text x="630" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">fvs-auto-bundle.mjs trust</text>
+  <text x="630" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">≤ 45 KB · push or local ref</text>
+
+  <!-- Node 8: Final Owner Decision -->
+  <rect x="824" y="316" width="188" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="824" y="316" width="188" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1.2"/>
+  <rect x="832" y="324" width="64" height="14" rx="2" fill="none" stroke="#1e2230" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="864" y="334" fill="#1e2230" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">OWNER ONLY</text>
+  <text x="918" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Final PR Decision</text>
+  <text x="918" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">audit trust bundle &amp; diff</text>
+  <text x="918" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">merge to target branch</text>
+
+  <!-- ==================== LEGEND STRIP ==================== -->
+  <line x1="36" y1="444" x2="1028" y2="444" stroke="#c5cbd6" stroke-width="1"/>
+  <text x="36" y="468" fill="#3d495e" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.12em">LEGEND</text>
+
+  <rect x="112" y="458" width="14" height="12" rx="2" fill="#fef3ee" stroke="#d95424" stroke-width="1.2"/>
+  <text x="134" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Focal gate (merge / acceptance)</text>
+
+  <rect x="324" y="458" width="14" height="12" rx="2" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <text x="346" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Auto-track command</text>
+
+  <line x1="472" y1="464" x2="500" y2="464" stroke="#1e4280" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow-link)"/>
+  <text x="508" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Draft PR or local handoff</text>
+
+  <line x1="680" y1="464" x2="708" y2="464" stroke="#d95424" stroke-width="1.4" marker-end="url(#swvf-lifecycle-arrow-accent)"/>
+  <text x="716" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Gated progression</text>
+
+  <line x1="848" y1="464" x2="876" y2="464" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#swvf-lifecycle-arrow)"/>
+  <text x="884" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Refactor loop</text>
+
+  <text x="36" y="492" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace">Seat policy (enforced outside agents by credentials &amp; repo controls): agents never comment, review, mark ready, or merge.</text>
+</svg>

@@ -1,0 +1,98 @@
+name: Docs Pages (Verso Blueprint)
+
+# One-time repository setup (owner only): enable GitHub Pages in
+# Settings -> Pages -> Build and deployment -> Source: GitHub Actions.
+# Pull requests run the read-only build job only; deployment runs strictly on main.
+
+on:
+  pull_request:
+    paths:
+      - "docs/**"
+      - ".github/workflows/docs-pages.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "docs/**"
+      - ".github/workflows/docs-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.repository }}-docs-pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Verso Blueprint Docs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: docs/site
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan (pinned v4.2.0 with SHA-256 verification)
+        env:
+          ELAN_VERSION: v4.2.0
+          ELAN_TARBALL: elan-x86_64-unknown-linux-gnu.tar.gz
+          ELAN_TARBALL_SHA256: 620db834935d0da55ac9cda207b2e370e8034061cbb0228af5eb6c14b02f0c0c
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -sSfL \
+            "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/${ELAN_TARBALL}" \
+            -o "${TMP_DIR}/${ELAN_TARBALL}"
+          echo "${ELAN_TARBALL_SHA256}  ${TMP_DIR}/${ELAN_TARBALL}" | sha256sum -c -
+          tar -xzf "${TMP_DIR}/${ELAN_TARBALL}" -C "$TMP_DIR"
+          chmod +x "${TMP_DIR}/elan-init"
+          "${TMP_DIR}/elan-init" -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Restore Lake package cache
+        uses: actions/cache@v4
+        with:
+          path: docs/site/.lake/packages
+          key: ${{ runner.os }}-fvs-docs-lake-packages-v1-${{ hashFiles('docs/site/lean-toolchain', 'docs/site/lake-manifest.json') }}
+          restore-keys: |
+            ${{ runner.os }}-fvs-docs-lake-packages-v1-
+      - name: Restore Lean build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            docs/site/.lake/build/lib
+            docs/site/.lake/build/ir
+          key: ${{ runner.os }}-fvs-docs-lean-build-v1-${{ hashFiles('docs/site/lean-toolchain', 'docs/site/lake-manifest.json', 'docs/site/lakefile.lean', 'docs/site/**/*.lean', 'docs/site/scripts/ci-pages.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-fvs-docs-lean-build-v1-${{ hashFiles('docs/site/lean-toolchain', 'docs/site/lake-manifest.json', 'docs/site/lakefile.lean') }}-
+            ${{ runner.os }}-fvs-docs-lean-build-v1-
+      - name: Show tool versions
+        run: |
+          lean --version
+          lake --version
+      - name: Build Verso Blueprint site
+        env:
+          LEAN_NUM_THREADS: "2"
+        run: ./scripts/ci-pages.sh
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs/site/_out/site/html-multi
+
+  deploy:
+    name: Deploy Pages
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
