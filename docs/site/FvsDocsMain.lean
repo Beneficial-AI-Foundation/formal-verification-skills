@@ -484,7 +484,7 @@ private def siteConfig : RenderConfig :=
       toHtmlAssets := assets
       extraFilesHtml := [("../assets", "assets")]
       extraHead := #[
-        Verso.Output.Html.tag "link" #[
+        Lean.Html.element "link" #[
           ("rel", "icon"),
           ("href", "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23161b26'/%3E%3Ctext x='16' y='22' text-anchor='middle' fill='%23fcfcfb' font-family='sans-serif' font-size='16' font-weight='700'%3EF%3C/text%3E%3C/svg%3E")
         ] .empty
@@ -503,7 +503,7 @@ private def outputDirFromArgs (args : List String) : System.FilePath :=
   go args
 
 private def ensureChapterRootAnchors (outDir : System.FilePath) : IO Unit := do
-  for slug in ["quick-start", "auto-track", "starter-kit", "all-tracks"] do
+  for slug in ["quick-start", "auto-track", "starter-kit", "fc-track", "crypto-track", "all-tracks"] do
     let file := outDir / "html-multi" / slug / "index.html"
     if ← file.pathExists then
       let html ← IO.FS.readFile file

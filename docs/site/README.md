@@ -7,6 +7,8 @@ documentation site:
 - `FvsDocs/Chapters/QuickStart.lean`: overview, quick start, and runtime install table
 - `FvsDocs/Chapters/AutoTrack.lean`: SWVF lifecycle, seats, and trust boundaries
 - `FvsDocs/Chapters/StarterKit.lean`: optional sandbox skill, `/goal` templates, and council summary
+- `FvsDocs/Chapters/FunctionalCorrectness.lean`: interactive Rust-to-Lean FC workflow, reviews, and trust audit
+- `FvsDocs/Chapters/PapersAndCrypto.lean`: direct paper formalisation and iterative crypto loop
 - `FvsDocs/Chapters/AllTracks.lean`: all FVS tracks, command bundles, and full references
 
 ## Build locally

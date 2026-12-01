@@ -34,15 +34,15 @@ tag := "workflows-overview"
 * * Functional correctness (FC)
   * Interactive verification of selected Rust functions translated by Aeneas.
   * `/fvs:aeneas-extract` -> `/fvs:lean-specify` -> `/fvs:lean-spec-review` -> `/fvs:lean-verify` -> `/fvs:lean-refactor` -> `/fvs:trust-audit`
-  * [docs/workflow.md](https://github.com/Beneficial-AI-Foundation/formal-verification-skills/blob/main/docs/workflow.md#functional-correctness-fc)
+  * [Functional Correctness (FC)](fc-track/)
 * * Paper formalisation
   * Turning mathematical paper sections directly into Lean definitions, specs, and proofs.
   * `/fvs:lean-formalise` -> `/fvs:lean-verify` -> `/fvs:lean-refactor`
-  * [docs/workflow.md](https://github.com/Beneficial-AI-Foundation/formal-verification-skills/blob/main/docs/workflow.md#paper-formalise-then-prove)
+  * [Papers & Crypto](crypto-track/#paper-tools)
 * * Crypto formalisation loop
   * Multi-iteration protocol and cryptography units with independent plan review and evaluation.
   * `/fvs:crypto-plan` -> `/fvs:crypto-review` -> `/fvs:crypto-execute` -> `/fvs:crypto-eval` -> `/fvs:crypto-followup`
-  * [docs/workflow.md](https://github.com/Beneficial-AI-Foundation/formal-verification-skills/blob/main/docs/workflow.md#crypto-formalisation)
+  * [Papers & Crypto](crypto-track/)
 :::
 
 # Command bundles

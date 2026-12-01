@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" id="crypto-workflow-root" viewBox="0 0 1064 556" width="1064" height="556" role="img" aria-labelledby="crypto-workflow-title crypto-workflow-desc">
+  <title id="crypto-workflow-title">Papers and crypto formalisation loop in FVS 3.0.0</title>
+  <desc id="crypto-workflow-desc">Iterative protocol and cryptography formalisation workflow showing paper grounding, planning, memory-blind review, owner execution start, whole-unit execution, adversarial evaluation, bounded follow-up loops, and terminal verdicts.</desc>
+  <defs>
+    <marker id="crypto-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#3d495e"/>
+    </marker>
+    <marker id="crypto-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#d95424"/>
+    </marker>
+    <marker id="crypto-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#1e4280"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1064" height="556" rx="8" fill="#f5f5f5" stroke="#c8cdd6" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="36" y="36" fill="#1e2230" font-size="22" font-weight="400" font-family="'Instrument Serif', 'Iowan Old Style', Georgia, serif">Papers &amp; crypto formalisation loop</text>
+  <text x="36" y="56" fill="#3d495e" font-size="11.5" font-weight="400" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Bounded topic iterations (n1, n2, …): memory-blind plan review, whole-unit execution, adversarial evaluation, and owner stops</text>
+
+  <!-- Zone 1: Iterative Formalisation Loop -->
+  <rect x="36" y="72" width="708" height="388" rx="8" fill="#efeff2" stroke="#c5cbd6" stroke-width="1"/>
+  <rect x="48" y="76" width="322" height="16" rx="2" fill="#efeff2"/>
+  <text x="52" y="88" fill="#3d495e" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">FORMALISATION LOOP · GROUND, PLAN, EXECUTE &amp; EVAL</text>
+
+  <!-- Zone 2: Owner Gate & Verdicts -->
+  <rect x="808" y="72" width="220" height="388" rx="8" fill="#fbf2ee" stroke="#d95424" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="5,4"/>
+  <rect x="820" y="76" width="168" height="16" rx="2" fill="#fbf2ee"/>
+  <text x="824" y="88" fill="#9a3412" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">OWNER GATE &amp; VERDICTS</text>
+
+  <!-- ==================== CONNECTORS (drawn before boxes) ==================== -->
+
+  <!-- Grounding -> crypto-plan -->
+  <line x1="248" y1="156" x2="290" y2="156" stroke="#3d495e" stroke-width="1.2" marker-end="url(#crypto-arrow)"/>
+
+  <!-- crypto-plan -> crypto-review -->
+  <line x1="488" y1="156" x2="530" y2="156" stroke="#3d495e" stroke-width="1.2" marker-end="url(#crypto-arrow)"/>
+
+  <!-- crypto-review -> Owner Execution Gate -->
+  <line x1="728" y1="156" x2="822" y2="156" stroke="#1e4280" stroke-width="1.2" marker-end="url(#crypto-arrow-link)"/>
+  <rect x="742" y="134" width="68" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="776" y="144" fill="#1e4280" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.05em">APPROVED</text>
+
+  <!-- REJECT loop: crypto-review -> crypto-plan (stays in x=390..556, y=200..230) -->
+  <path d="M 556,200 V 222 Q 556,230 548,230 H 398 Q 390,230 390,222 V 202" fill="none" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#crypto-arrow)"/>
+  <rect x="425" y="222" width="96" height="14" rx="2" fill="#efeff2"/>
+  <text x="473" y="232" fill="#3d495e" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.05em">REJECT → n(N+1)</text>
+
+  <!-- Owner Execution Gate -> crypto-execute (stays in x=668..918, y=200..316) -->
+  <path d="M 918,200 V 258 Q 918,266 910,266 H 676 Q 668,266 668,274 V 314" fill="none" stroke="#d95424" stroke-width="1.4" marker-end="url(#crypto-arrow-accent)"/>
+  <rect x="748" y="258" width="56" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="776" y="268" fill="#9a3412" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.05em">START nN</text>
+
+  <!-- crypto-execute -> crypto-eval (bottom row right-to-left) -->
+  <line x1="532" y1="360" x2="490" y2="360" stroke="#d95424" stroke-width="1.4" marker-end="url(#crypto-arrow-accent)"/>
+
+  <!-- crypto-eval -> crypto-followup (FOLLOWUP) -->
+  <line x1="292" y1="360" x2="250" y2="360" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#crypto-arrow)"/>
+  <rect x="250" y="340" width="40" height="12" rx="2" fill="#efeff2"/>
+  <text x="270" y="349" fill="#3d495e" font-size="6.8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.03em">FOLLOWUP</text>
+
+  <!-- crypto-followup -> crypto-review (stays in x=150..608, y=200..316; vertical stem at x=608 is strictly between 556 and 668) -->
+  <path d="M 150,316 V 274 Q 150,266 158,266 H 600 Q 608,266 608,258 V 202" fill="none" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#crypto-arrow)"/>
+  <rect x="290" y="258" width="116" height="14" rx="2" fill="#efeff2"/>
+  <text x="348" y="268" fill="#3d495e" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.05em">AUTO FRESH REVIEW</text>
+
+  <!-- crypto-eval -> Verdicts (bottom corridor y=432, zero crossings) -->
+  <path d="M 390,404 V 426 Q 390,434 398,434 H 910 Q 918,434 918,426 V 406" fill="none" stroke="#1e4280" stroke-width="1.3" marker-end="url(#crypto-arrow-link)"/>
+  <rect x="538" y="426" width="184" height="14" rx="2" fill="#efeff2"/>
+  <text x="630" y="436" fill="#1e4280" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.05em">ACCEPT · HUMAN_RULING · BLOCKED</text>
+
+  <!-- ==================== NODE BOXES ==================== -->
+
+  <!-- Node 1: Grounding & Direct Paper Path -->
+  <rect x="52" y="112" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="52" y="112" width="196" height="88" rx="6" fill="#ffffff" stroke="#3d495e" stroke-width="1" stroke-dasharray="4,3"/>
+  <rect x="60" y="120" width="66" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="93" y="130" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">GROUNDING</text>
+  <text x="150" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Paper KB &amp; Lessons</text>
+  <text x="150" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">/fvs:kb-setup · lessons</text>
+  <text x="150" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">or direct /fvs:lean-formalise</text>
+
+  <!-- Node 2: /fvs:crypto-plan -->
+  <rect x="292" y="112" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="292" y="112" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="300" y="120" width="40" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="320" y="130" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">PLAN</text>
+  <text x="390" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:crypto-plan</text>
+  <text x="390" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">PLAN_nN · EXEC_PLAN_nN</text>
+  <text x="390" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">opt. --codex · issue scope</text>
+
+  <!-- Node 3 (FOCAL 1): /fvs:crypto-review -->
+  <rect x="532" y="112" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="532" y="112" width="196" height="88" rx="6" fill="#fef3ee" stroke="#d95424" stroke-width="1.4"/>
+  <rect x="540" y="120" width="84" height="14" rx="2" fill="none" stroke="#d95424" stroke-opacity="0.70" stroke-width="0.8"/>
+  <text x="582" y="130" fill="#9a3412" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">MEMORY-BLIND</text>
+  <text x="630" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:crypto-review</text>
+  <text x="630" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">fresh read-only reviewer</text>
+  <text x="630" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">immutable review.md (≤3×)</text>
+
+  <!-- Node 4: Owner Gate -->
+  <rect x="824" y="112" width="188" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="824" y="112" width="188" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1.2"/>
+  <rect x="832" y="120" width="64" height="14" rx="2" fill="none" stroke="#1e2230" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="864" y="130" fill="#1e2230" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">OWNER GATE</text>
+  <text x="918" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Approve Execution</text>
+  <text x="918" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">confirm reviewer &amp; edits</text>
+  <text x="918" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">you start nN explicitly</text>
+
+  <!-- Node 5: /fvs:crypto-followup -->
+  <rect x="52" y="316" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="52" y="316" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="60" y="324" width="64" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="92" y="334" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">FOLLOW-UP</text>
+  <text x="150" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:crypto-followup</text>
+  <text x="150" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">FOLLOWUP_PLAN_nN</text>
+  <text x="150" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">opt. --codex · new review</text>
+
+  <!-- Node 6 (FOCAL 2): /fvs:crypto-eval -->
+  <rect x="292" y="316" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="292" y="316" width="196" height="88" rx="6" fill="#fef3ee" stroke="#d95424" stroke-width="1.4"/>
+  <rect x="300" y="324" width="64" height="14" rx="2" fill="none" stroke="#d95424" stroke-opacity="0.70" stroke-width="0.8"/>
+  <text x="332" y="334" fill="#9a3412" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">EVALUATE</text>
+  <text x="390" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:crypto-eval</text>
+  <text x="390" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">EVAL_nN.md · opt. --codex</text>
+  <text x="390" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">opt. --fix-prose (editorial)</text>
+
+  <!-- Node 7: /fvs:crypto-execute -->
+  <rect x="532" y="316" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="532" y="316" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="540" y="324" width="54" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="567" y="334" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">EXECUTE</text>
+  <text x="630" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:crypto-execute</text>
+  <text x="630" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">whole-unit Lean executor</text>
+  <text x="630" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">opt. /fvs:protocol-prose</text>
+
+  <!-- Node 8: Terminal Outcomes & Walkthrough -->
+  <rect x="824" y="316" width="188" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="824" y="316" width="188" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1.2"/>
+  <rect x="832" y="324" width="60" height="14" rx="2" fill="none" stroke="#1e2230" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="862" y="334" fill="#1e2230" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">VERDICTS</text>
+  <text x="918" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">ACCEPT · STOP</text>
+  <text x="918" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">ACCEPT → /fvs:loop-me-in</text>
+  <text x="918" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">HUMAN_RULING · BLOCKED</text>
+
+  <!-- ==================== LEGEND STRIP ==================== -->
+  <line x1="36" y1="480" x2="1028" y2="480" stroke="#c5cbd6" stroke-width="1"/>
+  <text x="36" y="504" fill="#3d495e" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.12em">LEGEND</text>
+
+  <rect x="112" y="494" width="14" height="12" rx="2" fill="#fef3ee" stroke="#d95424" stroke-width="1.2"/>
+  <text x="134" y="504" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Focal gate (review / eval)</text>
+
+  <rect x="304" y="494" width="14" height="12" rx="2" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <text x="326" y="504" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Crypto loop command</text>
+
+  <line x1="472" y1="500" x2="500" y2="500" stroke="#d95424" stroke-width="1.4" marker-end="url(#crypto-arrow-accent)"/>
+  <text x="508" y="504" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Owner-gated progression</text>
+
+  <line x1="668" y1="500" x2="696" y2="500" stroke="#1e4280" stroke-width="1.2" marker-end="url(#crypto-arrow-link)"/>
+  <text x="704" y="504" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Review / eval verdict</text>
+
+  <line x1="846" y1="500" x2="874" y2="500" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#crypto-arrow)"/>
+  <text x="882" y="504" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Revision / follow-up</text>
+
+  <text x="36" y="528" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace">Only ACCEPT closes an iteration; HUMAN_RULING and BLOCKED stop immediately. Fresh crypto review stays memory-blind.</text>
+</svg>

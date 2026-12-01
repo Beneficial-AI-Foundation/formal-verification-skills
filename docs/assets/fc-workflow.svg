@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" id="fc-workflow-root" viewBox="0 0 1064 520" width="1064" height="520" role="img" aria-labelledby="fc-workflow-title fc-workflow-desc">
+  <title id="fc-workflow-title">Functional correctness (FC) workflow in FVS 3.0.0</title>
+  <desc id="fc-workflow-desc">Interactive Rust-to-Lean functional correctness workflow showing Aeneas extraction, optional probe mapping, specification authoring, automatic fresh statement review, bounded proving with cheat audit, refactoring, trust audit, and owner checkpoint.</desc>
+  <defs>
+    <marker id="fc-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#3d495e"/>
+    </marker>
+    <marker id="fc-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#d95424"/>
+    </marker>
+    <marker id="fc-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#1e4280"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1064" height="520" rx="8" fill="#f5f5f5" stroke="#c8cdd6" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="36" y="36" fill="#1e2230" font-size="22" font-weight="400" font-family="'Instrument Serif', 'Iowan Old Style', Georgia, serif">Functional correctness (FC) workflow</text>
+  <text x="36" y="56" fill="#3d495e" font-size="11.5" font-weight="400" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Interactive Rust-to-Lean verification: Aeneas extraction, fresh statement review, bounded proving, and trust audit</text>
+
+  <!-- Zone 1: Interactive Workspace -->
+  <rect x="36" y="72" width="708" height="352" rx="8" fill="#efeff2" stroke="#c5cbd6" stroke-width="1"/>
+  <rect x="48" y="76" width="322" height="16" rx="2" fill="#efeff2"/>
+  <text x="52" y="88" fill="#3d495e" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">INTERACTIVE WORKSPACE · PREPARE, SPECIFY &amp; PROVE</text>
+
+  <!-- Zone 2: Independent Review & Owner Stops -->
+  <rect x="808" y="72" width="220" height="352" rx="8" fill="#fbf2ee" stroke="#d95424" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="5,4"/>
+  <rect x="820" y="76" width="166" height="16" rx="2" fill="#fbf2ee"/>
+  <text x="824" y="88" fill="#9a3412" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">REVIEW &amp; OWNER STOPS</text>
+
+  <!-- ==================== CONNECTORS (drawn before boxes) ==================== -->
+
+  <!-- extract -> map/plan -->
+  <line x1="248" y1="156" x2="290" y2="156" stroke="#3d495e" stroke-width="1.2" marker-end="url(#fc-arrow)"/>
+
+  <!-- map/plan -> specify -->
+  <line x1="488" y1="156" x2="530" y2="156" stroke="#3d495e" stroke-width="1.2" marker-end="url(#fc-arrow)"/>
+
+  <!-- specify -> lean-spec-review -->
+  <line x1="728" y1="156" x2="822" y2="156" stroke="#1e4280" stroke-width="1.2" marker-end="url(#fc-arrow-link)"/>
+  <rect x="752" y="134" width="48" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="776" y="144" fill="#1e4280" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">AUTO</text>
+
+  <!-- lean-spec-review -> specify (REVISE / BLOCKED <= 3 rounds) -->
+  <path d="M 868,200 V 224 Q 868,232 860,232 H 638 Q 630,232 630,224 V 202" fill="none" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#fc-arrow)"/>
+  <rect x="642" y="224" width="94" height="14" rx="2" fill="#efeff2"/>
+  <text x="689" y="234" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.04em">REVISE / BLOCKED</text>
+
+  <!-- lean-spec-review -> lean-verify (PASS + owner starts proof) -->
+  <path d="M 956,200 V 268 Q 956,276 948,276 H 158 Q 150,276 150,284 V 314" fill="none" stroke="#d95424" stroke-width="1.4" marker-end="url(#fc-arrow-accent)"/>
+  <rect x="424" y="268" width="172" height="14" rx="2" fill="#efeff2"/>
+  <text x="510" y="278" fill="#9a3412" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.05em">PASS · YOU START PROOF WORK</text>
+
+  <!-- lean-verify -> lean-refactor -->
+  <line x1="248" y1="360" x2="290" y2="360" stroke="#3d495e" stroke-width="1.2" marker-end="url(#fc-arrow)"/>
+
+  <!-- lean-refactor -> trust-audit -->
+  <line x1="488" y1="360" x2="530" y2="360" stroke="#d95424" stroke-width="1.4" marker-end="url(#fc-arrow-accent)"/>
+
+  <!-- trust-audit -> owner checkpoint -->
+  <line x1="728" y1="360" x2="822" y2="360" stroke="#1e4280" stroke-width="1.2" marker-end="url(#fc-arrow-link)"/>
+  <rect x="750" y="338" width="52" height="14" rx="2" fill="#f5f5f5"/>
+  <text x="776" y="348" fill="#1e4280" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">CLEAN</text>
+
+  <!-- ==================== NODE BOXES ==================== -->
+
+  <!-- Node 1: /fvs:aeneas-extract -->
+  <rect x="52" y="112" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="52" y="112" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="60" y="120" width="52" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="86" y="130" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">EXTRACT</text>
+  <text x="150" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:aeneas-extract</text>
+  <text x="150" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">Charon → Aeneas · patches</text>
+  <text x="150" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">or /fvs:model-external</text>
+
+  <!-- Node 2: /fvs:map-code & fc-plan (optional) -->
+  <rect x="292" y="112" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="292" y="112" width="196" height="88" rx="6" fill="#ffffff" stroke="#3d495e" stroke-width="1" stroke-dasharray="4,3"/>
+  <rect x="300" y="120" width="66" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="333" y="130" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">OPTIONAL</text>
+  <text x="390" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">map-code · fc-plan</text>
+  <text x="390" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">probe-aeneas · CODEMAP.md</text>
+  <text x="390" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">opt. /fvs:natural-language</text>
+
+  <!-- Node 3: /fvs:lean-specify -->
+  <rect x="532" y="112" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="532" y="112" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="540" y="120" width="52" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="566" y="130" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">SPECIFY</text>
+  <text x="630" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:lean-specify</text>
+  <text x="630" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">Specs/&lt;path&gt;/&lt;Fn&gt;.lean</text>
+  <text x="630" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">theorem statement + sorry</text>
+
+  <!-- Node 4 (FOCAL 1): /fvs:lean-spec-review -->
+  <rect x="824" y="112" width="188" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="824" y="112" width="188" height="88" rx="6" fill="#fef3ee" stroke="#d95424" stroke-width="1.4"/>
+  <rect x="832" y="120" width="76" height="14" rx="2" fill="none" stroke="#d95424" stroke-opacity="0.70" stroke-width="0.8"/>
+  <text x="870" y="130" fill="#9a3412" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">FRESH REVIEW</text>
+  <text x="918" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:lean-spec-review</text>
+  <text x="918" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">fresh read-only reviewer</text>
+  <text x="918" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">immutable review.md</text>
+
+  <!-- Node 5: /fvs:lean-verify -->
+  <rect x="52" y="316" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="52" y="316" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="60" y="324" width="44" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="82" y="334" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">PROVE</text>
+  <text x="150" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:lean-verify</text>
+  <text x="150" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">bounded budget (4h def.)</text>
+  <text x="150" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">VERIFIED after cheat audit</text>
+
+  <!-- Node 6: /fvs:lean-refactor -->
+  <rect x="292" y="316" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="292" y="316" width="196" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <rect x="300" y="324" width="58" height="14" rx="2" fill="none" stroke="#3d495e" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="329" y="334" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">REFACTOR</text>
+  <text x="390" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:lean-refactor</text>
+  <text x="390" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">protected boundary · LoC</text>
+  <text x="390" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">elaboration cost &amp; build</text>
+
+  <!-- Node 7 (FOCAL 2): /fvs:trust-audit -->
+  <rect x="532" y="316" width="196" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="532" y="316" width="196" height="88" rx="6" fill="#fef3ee" stroke="#d95424" stroke-width="1.4"/>
+  <rect x="540" y="324" width="72" height="14" rx="2" fill="none" stroke="#d95424" stroke-opacity="0.70" stroke-width="0.8"/>
+  <text x="576" y="334" fill="#9a3412" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">TRUST AUDIT</text>
+  <text x="630" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:trust-audit</text>
+  <text x="630" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">every sorry &amp; axiom listed</text>
+  <text x="630" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">CLEAN vs NOT-CLEAN table</text>
+
+  <!-- Node 8: Owner Checkpoint -->
+  <rect x="824" y="316" width="188" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="824" y="316" width="188" height="88" rx="6" fill="#ffffff" stroke="#1e2230" stroke-width="1.2"/>
+  <rect x="832" y="324" width="64" height="14" rx="2" fill="none" stroke="#1e2230" stroke-opacity="0.55" stroke-width="0.8"/>
+  <text x="864" y="334" fill="#1e2230" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">OWNER ONLY</text>
+  <text x="918" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Checkpoint &amp; Next</text>
+  <text x="918" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">/fvs:checkpoint (opt.)</text>
+  <text x="918" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">/fvs:ask-baif → next issue</text>
+
+  <!-- ==================== LEGEND STRIP ==================== -->
+  <line x1="36" y1="444" x2="1028" y2="444" stroke="#c5cbd6" stroke-width="1"/>
+  <text x="36" y="468" fill="#3d495e" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.12em">LEGEND</text>
+
+  <rect x="112" y="458" width="14" height="12" rx="2" fill="#fef3ee" stroke="#d95424" stroke-width="1.2"/>
+  <text x="134" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Focal gate (review / audit)</text>
+
+  <rect x="308" y="458" width="14" height="12" rx="2" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
+  <text x="330" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Core command</text>
+
+  <rect x="434" y="458" width="14" height="12" rx="2" fill="#ffffff" stroke="#3d495e" stroke-width="1" stroke-dasharray="3,2"/>
+  <text x="456" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Optional step</text>
+
+  <line x1="556" y1="464" x2="584" y2="464" stroke="#d95424" stroke-width="1.4" marker-end="url(#fc-arrow-accent)"/>
+  <text x="592" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Owner-gated progression</text>
+
+  <line x1="752" y1="464" x2="780" y2="464" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#fc-arrow)"/>
+  <text x="788" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Bounded revision loop</text>
+
+  <text x="36" y="492" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace">Interactive policy: FVS never pushes, merges, or opens PRs; /fvs:checkpoint commits only after you approve the staged diff.</text>
+</svg>

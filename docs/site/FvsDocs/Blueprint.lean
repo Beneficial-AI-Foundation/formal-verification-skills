@@ -4,6 +4,8 @@ import VersoBlueprint
 import FvsDocs.Chapters.QuickStart
 import FvsDocs.Chapters.AutoTrack
 import FvsDocs.Chapters.StarterKit
+import FvsDocs.Chapters.FunctionalCorrectness
+import FvsDocs.Chapters.PapersAndCrypto
 import FvsDocs.Chapters.AllTracks
 
 open Verso.Genre
@@ -16,26 +18,34 @@ shortTitle := "FVS 3.0.0 Docs"
 %%%
 
 Formal Verification Skills (FVS) helps AI coding assistants write checked Lean 4 specifications and
-proofs for Rust crates (via Charon and Aeneas) and mathematical or cryptographic papers. In FVS
-3.0.0, the SWVF auto track coordinates autonomous worktree workers behind clean-copy Lean
-acceptance checks and hands results back as draft pull requests or local branch handoffs (Specs PR
-and Proofs PR, plus an optional standalone Extraction PR).
+proofs across three tracks:
 
-Install FVS 3.0.0 globally where your agents run:
+* *Auto track (SWVF):* coordinates autonomous worktree workers on Aeneas-extracted Rust crates
+  behind clean-copy Lean acceptance checks, handing results back as draft pull requests or local
+  branch handoffs ([The Auto-Track Loop & Trust Boundary](auto-track/)).
+* *Functional correctness (FC):* interactive Rust-to-Lean verification for selected functions with
+  Aeneas extraction, optional `probe-aeneas` mapping, fresh statement review, bounded proving, and
+  trust audits ([Functional Correctness (FC)](fc-track/)).
+* *Papers & crypto formalisation:* direct paper formalisation (`/fvs:lean-formalise`) and bounded
+  protocol iterations with memory-blind plan review, whole-unit execution, and adversarial
+  evaluation ([Papers & Crypto](crypto-track/)).
+
+Install FVS 3.0.0 globally for each agent runtime you use:
 
 ```
 npx fv-skills-baif@3.0.0 --claude --global
-# Also supports: --codex, --antigravity, --opencode
-# For Pi (pin the Pi package version explicitly):
-# pi install npm:fv-skills-baif@3.0.0
-# or: npx fv-skills-baif@3.0.0 --pi --pi-version 3.0.0 --global
+npx fv-skills-baif@3.0.0 --codex --global
+npx fv-skills-baif@3.0.0 --antigravity --global
+pi install npm:fv-skills-baif@3.0.0
 ```
 
-Start with [Overview & Quick Start](quick-start/), read the visual lifecycle in
-[The Auto-Track Loop & Trust Boundary](auto-track/), copy templates from the
-[Copy-Paste Starter Kit](starter-kit/), or browse [All FVS Tracks at a Glance](all-tracks/).
+Start with [Overview & Quick Start](quick-start/), explore the [Auto-Track Loop & Trust Boundary](auto-track/)
+and [Copy-Paste Starter Kit](starter-kit/), read [Functional Correctness (FC)](fc-track/) or
+[Papers & Crypto](crypto-track/), or browse [All FVS Tracks at a Glance](all-tracks/).
 
 {include 0 FvsDocs.Chapters.QuickStart}
 {include 0 FvsDocs.Chapters.AutoTrack}
 {include 0 FvsDocs.Chapters.StarterKit}
+{include 0 FvsDocs.Chapters.FunctionalCorrectness}
+{include 0 FvsDocs.Chapters.PapersAndCrypto}
 {include 0 FvsDocs.Chapters.AllTracks}
