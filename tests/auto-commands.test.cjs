@@ -1563,7 +1563,24 @@ describe('auto command and workflow text', () => {
       assert.doesNotMatch(body, /libcrux|celabshq/, `${name} must not name a project`);
       assert.doesNotMatch(body, /\bgh (pr|issue) (comment|review)\b/, `${name} must not instruct posting`);
       assert.doesNotMatch(body, /milestone 2 functionality not yet available|Production driver|runPairedEffect|recordAfter|explicit execution grant/, name);
-      assert.doesNotMatch(body, /record-(roadmap|extraction|externals)|init-state/, name);
+      const flatCommand = flat(command);
+      const flatWorkflow = flat(workflow);
+      assert.doesNotMatch(flatCommand, /record-(roadmap|extraction|externals)|init-state/, `${name} command`);
+      if (name === 'auto-top-specs') {
+        const expectedSteps = [
+          /record it as open in the externals record \(kind `external` or `opaque`\) before you go on, with `node "\$HOME\/\.claude\/scripts\/fvs-auto\.mjs" record-externals --project-root \. --input "\$RECORDS"`/,
+          /After the owner rules, record the decision in the externals record with `node "\$HOME\/\.claude\/scripts\/fvs-auto\.mjs" record-externals --project-root \. --input "\$RECORDS"`/,
+        ];
+        let strippedWorkflow = flatWorkflow;
+        for (const stepRe of expectedSteps) {
+          const matches = [...flatWorkflow.matchAll(new RegExp(stepRe.source, 'g'))];
+          assert.equal(matches.length, 1, `${name} workflow must include exact step: ${stepRe}`);
+          strippedWorkflow = strippedWorkflow.replace(stepRe, '');
+        }
+        assert.doesNotMatch(strippedWorkflow, /record-(roadmap|extraction|externals)|init-state/, `${name} workflow`);
+      } else {
+        assert.doesNotMatch(flatWorkflow, /record-(roadmap|extraction|externals)|init-state/, `${name} workflow`);
+      }
     }
     assert.match(read('README.md'), /^### Auto track$/m);
   });

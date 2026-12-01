@@ -54,7 +54,7 @@ Beads (`bd`) is optional. If you use it, it holds decisions and pointers only; `
 | Script | Seat | Notes |
 |--------|------|-------|
 | `fvs-auto-agreement.mjs` | orchestrator drafts, owner records | Drafts the agreement fence and prints its digest. It never records. |
-| `fvs-auto-bundle.mjs` (`trust`, `rulings`) | orchestrator | Read the run records and print the trust section of the proof pull request body and the ruling list of the spec pull request body; they write nothing. |
+| `fvs-auto-bundle.mjs` (`trust`, `rulings`) | orchestrator | Read the run records and print the trust section of the proof pull request body and the ruling list of the spec pull request body to stdout by default (writing no run records; `--full-out FILE` exclusively creates a new file without overwriting). |
 
 What the agreement helper's path checks cover. `--out` must name a new file. The helper resolves the destination and the protected places through every link and compares real paths, so it refuses a destination inside the project's `.formalising` directory, inside its `auto-fv` area (each protected where it really lives, also when it is a link) or among the engine scripts. The dry run keeps its scratch copy in a temporary directory outside the project. A new file elsewhere, even inside the project, is allowed.
 

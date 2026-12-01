@@ -59,7 +59,8 @@ test('routes are real member commands with explicit source contracts and no shor
   }
   for (const name of ['roadmap', 'issues-setup', 'to-issues', 'map-code', 'fc-plan', 'lean-specify',
     'lean-spec-review', 'lean-verify', 'trust-audit', 'aeneas-extract', 'model-external',
-    'crypto-plan', 'crypto-review', 'crypto-execute', 'crypto-eval', 'crypto-followup', 'protocol-prose'])
+    'crypto-plan', 'crypto-review', 'crypto-execute', 'crypto-eval', 'crypto-followup', 'protocol-prose',
+    'auto-init', 'auto-extract', 'auto-top-specs', 'auto-execute'])
     assert.ok(names.includes(name), name);
   assert.match(section(3), /When selecting a member route, read the matching installed member command\/skill and its required workflow BEFORE recommending or invoking it/);
   assert.match(section(3), /cannot create missing CODEMAP/);
@@ -68,7 +69,8 @@ test('routes are real member commands with explicit source contracts and no shor
   assert.match(section(3), /explicit allowed unreviewed-proof grant/);
   assert.match(section(3), /zero-sorry inputs/);
   assert.match(section(3), /HUMAN_RULING waits for owner/);
-  assert.match(section(3), /future capabilities absent from the 2\.3\.9 inventory/);
+  assert.match(section(3), /In FVS 3\.0\.0, the auto-track router and commands/);
+  assert.match(section(3), /On older installs \(pre-3\.0\.0\) where those commands are absent, discover actual installed capability/);
 });
 
 test('optional checkpoints distinguish next obligation from whole-goal reassessment', () => {

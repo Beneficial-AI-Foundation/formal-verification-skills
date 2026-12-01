@@ -25,11 +25,17 @@ Output ONLY the reference content below. Do NOT add:
 <reference>
 # FVS Command Reference
 
-**FVS** (Formal Verification Skills) encodes the expert verification workflow for Lean 4 across two tracks: the **functional-correctness track** verifies Rust code via Aeneas (Rust → Charon → LLBC → Aeneas → Lean 4), and the **paper track** formalises maths/crypto papers directly into Lean.
+**FVS** (Formal Verification Skills) encodes the expert verification workflow for Lean 4 across three tracks: the **auto track (SWVF)** coordinates multi-agent Rust-to-Lean verification in git worktrees (`/skill:fvs-auto-init` → `/skill:fvs-auto-extract` → `/skill:fvs-auto-top-specs` → `/skill:fvs-auto-execute`), the **functional-correctness track** interactively verifies Rust code via Aeneas (Rust → Charon → LLBC → Aeneas → Lean 4), and the **paper track** formalises maths/crypto papers directly into Lean.
 
 Commands are grouped into six bundles. Each bundle has a router command (e.g. `/skill:fvs-fc`) that lists its members and forwards to the matched skill; the member commands are also directly typeable.
 
 ## Quick Start
+
+**From a Rust crate — auto track (SWVF):**
+1. `/skill:fvs-auto-init` - Run compatibility profile, record scope and owner agreement, configure permissions or local branch handoff
+2. `/skill:fvs-auto-extract <crate path>` - Extract Rust → Lean 4 in translation-patch mode and record externals boundaries
+3. `/skill:fvs-auto-top-specs` - Author and freshly review top-level specs per Rust file, check `--spec-only`, and open draft Specs PR
+4. `/skill:fvs-auto-execute` - After owner merges Specs PR, prove in parallel worktrees, run clean-copy build check, and open draft Proofs PR
 
 **From a Rust crate — functional-correctness track:**
 1. `/skill:fvs-aeneas-extract <path>` - Extract Rust → Lean 4 via the bounded Aeneas repair loop
@@ -48,6 +54,7 @@ Commands are grouped into six bundles. Each bundle has a router command (e.g. `/
 ## Core Workflow
 
 ```
+Auto track:  /skill:fvs-auto-init → /skill:fvs-auto-extract → /skill:fvs-auto-top-specs → /skill:fvs-auto-execute
 Code track:  /skill:fvs-aeneas-extract → [/skill:fvs-model-external when required] → /skill:fvs-map-code → /skill:fvs-fc-plan → /skill:fvs-lean-specify → /skill:fvs-lean-spec-review → /skill:fvs-lean-verify → /skill:fvs-lean-refactor → /skill:fvs-trust-audit
 Paper track: /skill:fvs-lean-formalise → /skill:fvs-lean-verify → /skill:fvs-lean-refactor
 Crypto loop: /skill:fvs-crypto-plan → /skill:fvs-crypto-review → /skill:fvs-crypto-execute → /skill:fvs-crypto-eval → /skill:fvs-crypto-followup → /skill:fvs-crypto-review → repeat
@@ -62,7 +69,7 @@ Six router commands group the skills. Invoke a router bare to print its routing 
 - `/skill:fvs-context` — Codebase context (map-code)
 - `/skill:fvs-fc` — Formal-correctness core (fc-plan, model-external, lean-specify, lean-spec-review, lean-verify, natural-language, lean-refactor, trust-audit)
 - `/skill:fvs-formalise` — Paper formalisation (lean-formalise, lean-refactor, protocol-prose, crypto loop)
-- `/skill:fvs-manage` — Management (help, update, checkpoint, pause-work, resume-work, reapply-patches, kb-setup, roadmap, issues-setup, to-issues, ask-baif, loop-me-in)
+- `/skill:fvs-manage` — Management (help, configure, update, checkpoint, pause-work, resume-work, reapply-patches, kb-setup, roadmap, issues-setup, to-issues, ask-baif, loop-me-in)
 
 ### Aeneas (`/skill:fvs-aeneas`)
 

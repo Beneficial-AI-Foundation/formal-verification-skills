@@ -10,7 +10,7 @@
       <polygon points="0 0, 8 3, 0 6" fill="#d95424"/>
     </marker>
     <marker id="swvf-lifecycle-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-      <polygon points="0 0, 8 3, 0 6" fill="#255099"/>
+      <polygon points="0 0, 8 3, 0 6" fill="#1e4280"/>
     </marker>
   </defs>
 
@@ -29,7 +29,7 @@
   <!-- Zone 2: Owner Authority Only -->
   <rect x="808" y="72" width="220" height="352" rx="8" fill="#fbf2ee" stroke="#d95424" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="5,4"/>
   <rect x="820" y="76" width="144" height="16" rx="2" fill="#fbf2ee"/>
-  <text x="824" y="88" fill="#b34018" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">OWNER AUTHORITY ONLY</text>
+  <text x="824" y="88" fill="#9a3412" font-size="8.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" letter-spacing="0.10em">OWNER AUTHORITY ONLY</text>
 
   <!-- ==================== CONNECTORS (drawn before boxes) ==================== -->
 
@@ -40,14 +40,14 @@
   <line x1="488" y1="156" x2="530" y2="156" stroke="#3d495e" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow)"/>
 
   <!-- auto-top-specs -> Owner Spec Gate -->
-  <line x1="728" y1="156" x2="822" y2="156" stroke="#255099" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow-link)"/>
+  <line x1="728" y1="156" x2="822" y2="156" stroke="#1e4280" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow-link)"/>
   <rect x="750" y="134" width="52" height="14" rx="2" fill="#f5f5f5"/>
-  <text x="776" y="144" fill="#255099" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">DRAFT PR</text>
+  <text x="776" y="144" fill="#1e4280" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">DRAFT PR</text>
 
   <!-- Owner Spec Merge -> auto-execute -->
   <path d="M 876,200 V 228 Q 876,236 868,236 H 132 Q 124,236 124,244 V 314" fill="none" stroke="#d95424" stroke-width="1.4" marker-end="url(#swvf-lifecycle-arrow-accent)"/>
   <rect x="424" y="214" width="128" height="14" rx="2" fill="#efeff2"/>
-  <text x="488" y="224" fill="#b34018" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">SPEC MERGE SHA</text>
+  <text x="488" y="224" fill="#9a3412" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">SPEC MERGE SHA</text>
 
   <!-- auto-execute -> Owner Spec Merge (dashed refactor PR return loop) -->
   <path d="M 192,316 V 288 Q 192,280 200,280 H 952 Q 960,280 960,272 V 202" fill="none" stroke="#3d495e" stroke-width="1.1" stroke-dasharray="5,4" marker-end="url(#swvf-lifecycle-arrow)"/>
@@ -61,9 +61,9 @@
   <line x1="488" y1="360" x2="530" y2="360" stroke="#d95424" stroke-width="1.4" marker-end="url(#swvf-lifecycle-arrow-accent)"/>
 
   <!-- Proof PR Bundle -> Final Owner Gate -->
-  <line x1="728" y1="360" x2="822" y2="360" stroke="#255099" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow-link)"/>
+  <line x1="728" y1="360" x2="822" y2="360" stroke="#1e4280" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow-link)"/>
   <rect x="750" y="338" width="52" height="14" rx="2" fill="#f5f5f5"/>
-  <text x="776" y="348" fill="#255099" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">DRAFT PR</text>
+  <text x="776" y="348" fill="#1e4280" font-size="8" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">DRAFT PR</text>
 
   <!-- ==================== NODE BOXES ==================== -->
 
@@ -83,7 +83,7 @@
   <text x="326" y="130" fill="#3d495e" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">EXTRACT</text>
   <text x="390" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">/fvs:auto-extract</text>
   <text x="390" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">patch copy · Charon → Aeneas</text>
-  <text x="390" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">externals.json · Extraction PR</text>
+  <text x="390" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">externals.json · opt. PR</text>
 
   <!-- Node 3: /fvs:auto-top-specs -->
   <rect x="532" y="112" width="196" height="88" rx="6" fill="#f5f5f5"/>
@@ -98,7 +98,7 @@
   <rect x="824" y="112" width="188" height="88" rx="6" fill="#f5f5f5"/>
   <rect x="824" y="112" width="188" height="88" rx="6" fill="#fef3ee" stroke="#d95424" stroke-width="1.4"/>
   <rect x="832" y="120" width="64" height="14" rx="2" fill="none" stroke="#d95424" stroke-opacity="0.70" stroke-width="0.8"/>
-  <text x="864" y="130" fill="#b34018" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">HUMAN GATE</text>
+  <text x="864" y="130" fill="#9a3412" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">HUMAN GATE</text>
   <text x="918" y="156" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Spec Review &amp; Merge</text>
   <text x="918" y="174" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">refine · rule on externals</text>
   <text x="918" y="188" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">merge Specs PR</text>
@@ -116,7 +116,7 @@
   <rect x="292" y="316" width="196" height="88" rx="6" fill="#f5f5f5"/>
   <rect x="292" y="316" width="196" height="88" rx="6" fill="#fef3ee" stroke="#d95424" stroke-width="1.4"/>
   <rect x="300" y="324" width="68" height="14" rx="2" fill="none" stroke="#d95424" stroke-opacity="0.70" stroke-width="0.8"/>
-  <text x="334" y="334" fill="#b34018" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">ACCEPTANCE</text>
+  <text x="334" y="334" fill="#9a3412" font-size="7.5" font-weight="600" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle" letter-spacing="0.06em">ACCEPTANCE</text>
   <text x="390" y="360" fill="#1e2230" font-size="13" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" text-anchor="middle">Clean-Copy Build Check</text>
   <text x="390" y="378" fill="#3d495e" font-size="9" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">fvs-build-check.mjs</text>
   <text x="390" y="392" fill="#434e63" font-size="8.5" font-family="'Geist Mono', 'SF Mono', Menlo, monospace" text-anchor="middle">--spec-base · semantic eq.</text>
@@ -149,7 +149,7 @@
   <rect x="324" y="458" width="14" height="12" rx="2" fill="#ffffff" stroke="#1e2230" stroke-width="1"/>
   <text x="346" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Auto-track command</text>
 
-  <line x1="472" y1="464" x2="500" y2="464" stroke="#255099" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow-link)"/>
+  <line x1="472" y1="464" x2="500" y2="464" stroke="#1e4280" stroke-width="1.2" marker-end="url(#swvf-lifecycle-arrow-link)"/>
   <text x="508" y="468" fill="#1e2230" font-size="9.5" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif">Draft PR or local handoff</text>
 
   <line x1="680" y1="464" x2="708" y2="464" stroke="#d95424" stroke-width="1.4" marker-end="url(#swvf-lifecycle-arrow-accent)"/>
