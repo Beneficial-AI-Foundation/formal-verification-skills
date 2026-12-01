@@ -16,8 +16,10 @@ and checked proofs, and it hands you the results as draft pull requests. It work
 IDE or agent development environment (ADE) that coordinates several agents in git worktrees. Herdr,
 T3-code, Agent Orchestrator and Orca are examples, and FVS needs none of them. You can add a sandbox,
 such as Docker sandboxes, to keep agent work apart from your machine, and plain Beads memory to keep
-decisions across sessions. Both are optional. The [setup guide](fv-skills/references/auto-setup.md)
-covers installation for each worker, including a checked installation from an exact source snapshot.
+decisions across sessions. Both are optional. Read the [SWVF auto-track guide](docs/auto-track.md)
+for the architecture, trust model, and four-command walkthrough; the
+[setup guide](fv-skills/references/auto-setup.md) covers installation for each worker, including a
+checked installation from an exact source snapshot.
 The agreed scope stays explicit. Project memory is optional. If you use Beads, keep one primary store for
 decisions and pointers; it is separate from the local issue tracker.
 

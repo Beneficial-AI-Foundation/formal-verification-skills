@@ -10,8 +10,10 @@ differently; the help entry for your runtime in the README shows the local spell
 ## Choose a starting point
 
 Most projects start with planning: a roadmap, then issues in batches. Each issue then takes one of
-three tracks, depending on the work it needs, and `/fvs:ask-baif` points you to the next issue or
-batch. Work that fits in one `/fvs:lean-specify` and one `/fvs:lean-verify` can skip the planning.
+three interactive tracks, depending on the work it needs, and `/fvs:ask-baif` points you to the next
+issue or batch. Work that fits in one `/fvs:lean-specify` and one `/fvs:lean-verify` can skip the
+planning. For multi-agent autonomous Rust-to-Lean verification in git worktrees, start with the
+[SWVF auto-track guide](auto-track.md) instead (`/fvs:auto-init`).
 
 ```mermaid
 flowchart TD
@@ -43,6 +45,7 @@ planned.
 
 | You have | Start with | Then |
 |---|---|---|
+| A Rust crate for multi-agent autonomous verification (SWVF) | `/fvs:auto-init` | [SWVF auto-track guide](auto-track.md) |
 | Anything larger than one spec and one proof | `/fvs:roadmap` | [Plan the project](#plan-the-project), then a track for each issue |
 | A Rust crate to verify | `/fvs:aeneas-extract` | [Functional correctness](#functional-correctness-fc) |
 | Aeneas output already (`Types.lean`, `Funs.lean`) | `/fvs:lean-specify`, or `/fvs:map-code` first for a dependency graph | [Functional correctness](#functional-correctness-fc) |
