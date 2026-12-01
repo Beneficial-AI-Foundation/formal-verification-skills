@@ -5,7 +5,8 @@ track verifies Rust translated by Aeneas. The paper track formalises mathematics
 directly from papers. You choose the targets, review the statements and decide when proof work begins.
 
 [![npm version](https://img.shields.io/npm/v/fv-skills-baif?style=for-the-badge&logo=npm&logoColor=white&color=CB3837)](https://www.npmjs.com/package/fv-skills-baif)
-[Pi package](https://pi.dev/packages/fv-skills-baif) · [MIT license](LICENSE)
+[![Documentation](https://img.shields.io/badge/docs-FVS%203.0.0-2563EB?style=for-the-badge&logo=readthedocs&logoColor=white)](https://beneficial-ai-foundation.github.io/formal-verification-skills/)
+[Docs site](https://beneficial-ai-foundation.github.io/formal-verification-skills/) · [SWVF guide](docs/auto-track.md) · [Pi package](https://pi.dev/packages/fv-skills-baif) · [MIT license](LICENSE)
 
 ![FVS Install](assets/terminal.svg)
 
@@ -17,9 +18,9 @@ It works in any multi-agent IDE or agent development environment (ADE) that coor
 agents in git worktrees. Herdr, T3-code, Agent Orchestrator and Orca are examples, and FVS needs
 none of them. Adding a sandbox (such as Docker sandboxes) to isolate agent work from your machine is
 optional. Read the [SWVF auto-track guide](docs/auto-track.md) for the short walkthrough, diagrams,
-and optional [starter examples](docs/examples/) (sandbox setup skill, `/goal` templates, and generic
-ADE council skill), browse the [Verso Blueprint docs site](docs/site/) (published to GitHub Pages
-once enabled in repository settings), or follow the
+and optional [starter examples](docs/examples/) (sandbox setup skill, `/goal` templates, and council
+skill), browse the [FVS 3.0.0 docs site](https://beneficial-ai-foundation.github.io/formal-verification-skills/)
+([source](docs/site/)), or follow the
 [setup guide](fv-skills/references/auto-setup.md) for per-worker installation, including a checked
 installation from an exact source snapshot.
 The agreed scope stays explicit. Project memory is optional. If you use Beads, keep one primary store for

@@ -15,8 +15,8 @@ issue or batch. Work that fits in one `/fvs:lean-specify` and one `/fvs:lean-ver
 planning. For multi-agent autonomous Rust-to-Lean verification in git worktrees, start with the
 [SWVF auto-track guide](auto-track.md) and the
 [auto-track setup walkthrough](../fv-skills/references/auto-setup.md) (or the
-[Verso Blueprint docs site](site/), which goes live on GitHub Pages once enabled in repository
-settings) instead (`/fvs:auto-init`). On the tested host matrix, only the confined `probe-aeneas`
+[FVS 3.0.0 docs site](https://beneficial-ai-foundation.github.io/formal-verification-skills/),
+[source](site/)) instead (`/fvs:auto-init`). On the tested host matrix, only the confined `probe-aeneas`
 inventory on the listed tuples and platforms is qualified by a recorded confined run; the release
 run tuple has build-level evidence only (not a test of an auto-track operation).
 
