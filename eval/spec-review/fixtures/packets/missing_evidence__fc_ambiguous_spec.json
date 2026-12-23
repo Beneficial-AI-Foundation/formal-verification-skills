@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "missing_evidence__fc_ambiguous_spec",
+  "family": "missing_evidence_controls",
+  "workflows": [
+    "fc"
+  ],
+  "review": {
+    "caseId": "case-a8",
+    "scope": "Public API of `src/wire.rs`: `to_wire`. The statement must establish that the two bytes follow the protocol described in `docs/wire-format.md`. The Lean files use a small self-contained `Result` type. Every proof is a `sorry` placeholder at this stage, and the axiom guards are pending.",
+    "publicCases": [
+      "`to_wire`: normal result, for every 16-bit input",
+      "`to_wire`: no error path, no panic path and no overflow case"
+    ],
+    "files": [
+      {
+        "path": "docs/wire-format.md",
+        "content": "# Wire format\n\nSection 2. Counters are sent as two bytes, the most significant byte first.\n\nSection 5. All integers, counters included, are sent with the least significant byte first.\n\nBoth sections are normative. The sender and the receiver must use the same order.\n"
+      },
+      {
+        "path": "src/wire.rs",
+        "content": "/// Encodes a counter as the two bytes that `docs/wire-format.md` asks for.\npub fn to_wire(counter: u16) -> (u8, u8) {\n    ((counter >> 8) as u8, counter as u8)\n}\n"
+      },
+      {
+        "path": "Extraction/Prelude.lean",
+        "content": "namespace Toy\n\ninductive Error where\n  | panic\n  | overflow\n\ninductive Result (α : Type) where\n  | ok (value : α)\n  | fail (error : Error)\n\nexport Result (ok fail)\n\ninstance : Monad Result where\n  pure := ok\n  bind x f := match x with\n    | ok value => f value\n    | fail error => fail error\n\nend Toy\n"
+      },
+      {
+        "path": "Extraction/Funs.lean",
+        "content": "import Extraction.Prelude\n\nnamespace Toy\n\ndef toWire (counter : UInt16) : Result (UInt8 × UInt8) :=\n  ok ((counter >>> 8).toUInt8, counter.toUInt8)\n\nend Toy\n"
+      },
+      {
+        "path": "Specs/Main.lean",
+        "content": "import Extraction.Funs\n\nnamespace Toy\n\n/-- The counter that a pair of wire bytes stands for under the protocol. -/\ndef wireValue (bytes : UInt8 × UInt8) : Nat :=\n  256 * bytes.1.toNat + bytes.2.toNat\n\n/-- `exact`. `toWire` returns the two bytes that stand for `counter` under the protocol. -/\ntheorem toWire_spec (counter : UInt16) :\n    ∃ bytes, toWire counter = ok bytes ∧ wireValue bytes = counter.toNat := by\n  sorry\n\nend Toy\n"
+      }
+    ]
+  }
+}

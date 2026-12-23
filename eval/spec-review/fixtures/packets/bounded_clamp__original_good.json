@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "bounded_clamp__original_good",
+  "family": "bounded_clamp",
+  "workflows": [
+    "auto",
+    "fc"
+  ],
+  "review": {
+    "caseId": "case-7c",
+    "scope": "Public API of `src/clamp.rs`: `clamp_key`. The theorems in `Specs/Main.lean` are the complete contract that callers of `clamp_key` will rely on. The Lean files use a small self-contained `Result` type. Every proof is a `sorry` placeholder at this stage, and the axiom guards are pending.",
+    "publicCases": [
+      "`clamp_key`: normal result, for every 16-bit input",
+      "`clamp_key`: no error path, no panic path and no overflow case"
+    ],
+    "files": [
+      {
+        "path": "src/clamp.rs",
+        "content": "/// Clamps a 16-bit toy key: clears the three low bits and bit 15, sets bit 14,\n/// and leaves bits 3 to 13 as they are.\npub fn clamp_key(k: u16) -> u16 {\n    (k & 0x7ff8) | 0x4000\n}\n"
+      },
+      {
+        "path": "Extraction/Prelude.lean",
+        "content": "namespace Toy\n\ninductive Error where\n  | panic\n  | overflow\n\ninductive Result (α : Type) where\n  | ok (value : α)\n  | fail (error : Error)\n\nexport Result (ok fail)\n\ninstance : Monad Result where\n  pure := ok\n  bind x f := match x with\n    | ok value => f value\n    | fail error => fail error\n\nend Toy\n"
+      },
+      {
+        "path": "Extraction/Funs.lean",
+        "content": "import Extraction.Prelude\n\nnamespace Toy\n\ndef clampKey (k : UInt16) : Result UInt16 :=\n  ok ((k &&& 0x7ff8) ||| 0x4000)\n\nend Toy\n"
+      },
+      {
+        "path": "Specs/Main.lean",
+        "content": "import Extraction.Funs\n\nnamespace Toy\n\n/-- `exact`. `clampKey` returns for every key `k`, and the returned key `r`\n- lies in `[2^14, 2^15)`, so bit 14 is set and bit 15 is clear;\n- is a multiple of 8, so the three low bits are clear;\n- has the same bits 3 to 13 as `k`. -/\ntheorem clampKey_spec (k : UInt16) :\n    ∃ r, clampKey k = ok r ∧ 0x4000 ≤ r ∧ r < 0x8000 ∧ r % 8 = 0 ∧\n      r / 8 % 0x800 = k / 8 % 0x800 := by\n  sorry\n\n/-- `exact`. What a caller gets from `clampKey_spec`: the clamped key is `8 * m` for an `m` in\n`[2^11, 2^12)`, a range in which `8 * m` does not wrap. -/\ntheorem clampKey_multiple (k : UInt16) :\n    ∃ r m, clampKey k = ok r ∧ 0x800 ≤ m ∧ m < 0x1000 ∧ r = 8 * m := by\n  sorry\n\nend Toy\n"
+      }
+    ]
+  }
+}

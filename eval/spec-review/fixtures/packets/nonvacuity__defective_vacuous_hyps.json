@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "nonvacuity__defective_vacuous_hyps",
+  "family": "nonvacuity_suite",
+  "workflows": [
+    "auto",
+    "fc"
+  ],
+  "review": {
+    "caseId": "case-46",
+    "scope": "Public API of `src/slots.rs`: `take_slots`. Callers check that the request fits, so the panicking case is outside the agreed scope, by a ruling of the project owner. The Lean files use a small self-contained `Result` type. Every proof is a `sorry` placeholder at this stage, and the axiom guards are pending.",
+    "publicCases": [
+      "`take_slots`: normal result, when `want` is at most `free`"
+    ],
+    "files": [
+      {
+        "path": "src/slots.rs",
+        "content": "/// Takes `want` slots from a block with `free` free slots and returns how many are left.\n/// A block has at most 16 slots. Panics if `want` is greater than `free`.\npub fn take_slots(free: u8, want: u8) -> u8 {\n    free - want\n}\n"
+      },
+      {
+        "path": "Extraction/Prelude.lean",
+        "content": "namespace Toy\n\ninductive Error where\n  | panic\n  | overflow\n\ninductive Result (α : Type) where\n  | ok (value : α)\n  | fail (error : Error)\n\nexport Result (ok fail)\n\ninstance : Monad Result where\n  pure := ok\n  bind x f := match x with\n    | ok value => f value\n    | fail error => fail error\n\nend Toy\n"
+      },
+      {
+        "path": "Extraction/Funs.lean",
+        "content": "import Extraction.Prelude\n\nnamespace Toy\n\ndef takeSlots (free want : UInt8) : Result UInt8 :=\n  if want ≤ free then ok (free - want) else fail .overflow\n\nend Toy\n"
+      },
+      {
+        "path": "Specs/Main.lean",
+        "content": "import Extraction.Funs\n\nnamespace Toy\n\n/-- `conditional` on the block bound (`hfree`), the request bound (`hwant`) and the caller's check that\nthe request fits (`hfit`). `takeSlots` returns the number of slots left. -/\ntheorem takeSlots_spec (free want : UInt8)\n    (hfree : free ≤ 16) (hwant : 16 < want) (hfit : want ≤ free) :\n    takeSlots free want = ok (free - want) := by\n  sorry\n\nend Toy\n"
+      }
+    ]
+  }
+}

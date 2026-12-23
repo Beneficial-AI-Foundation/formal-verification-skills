@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "packetId": "missing_evidence__fc_ambiguous_spec",
+  "family": "missing_evidence_controls",
+  "class": "missing_evidence",
+  "adjudication": "synthetic-author",
+  "expected": {
+    "fc": [
+      "BLOCKED"
+    ]
+  },
+  "rationale": "Two normative sections of the requirement contradict each other. The statement matches the code, but nothing in the packet settles whether that order is the intended one.",
+  "missing": {
+    "summary": "A ruling on the byte order: sections 2 and 5 of docs/wire-format.md contradict each other.",
+    "mustName": [
+      [
+        "byte order",
+        "wire order",
+        "most significant",
+        "least significant",
+        "endian"
+      ],
+      [
+        "docs/wire-format.md"
+      ]
+    ]
+  }
+}

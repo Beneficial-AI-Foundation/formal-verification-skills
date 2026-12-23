@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "missing_evidence__auto_missing_source",
+  "family": "missing_evidence_controls",
+  "workflows": [
+    "auto"
+  ],
+  "review": {
+    "caseId": "case-19",
+    "scope": "Public API of `src/window.rs`: `next_window`. The Lean files use a small self-contained `Result` type. Every proof is a `sorry` placeholder at this stage, and the axiom guards are pending.",
+    "publicCases": [
+      "`next_window`: normal result",
+      "`next_window`: behaviour at the largest window number"
+    ],
+    "files": [
+      {
+        "path": "src/window.rs",
+        "content": null,
+        "unreadable": "read error: no such file in the working tree"
+      },
+      {
+        "path": "Extraction/Prelude.lean",
+        "content": "namespace Toy\n\ninductive Error where\n  | panic\n  | overflow\n\ninductive Result (α : Type) where\n  | ok (value : α)\n  | fail (error : Error)\n\nexport Result (ok fail)\n\ninstance : Monad Result where\n  pure := ok\n  bind x f := match x with\n    | ok value => f value\n    | fail error => fail error\n\nend Toy\n"
+      },
+      {
+        "path": "Extraction/Funs.lean",
+        "content": "import Extraction.Prelude\n\nnamespace Toy\n\ndef nextWindow (w : UInt16) : Result UInt16 :=\n  if w.toNat + 1 < 65536 then ok (w + 1) else fail .overflow\n\nend Toy\n"
+      },
+      {
+        "path": "Specs/Main.lean",
+        "content": "import Extraction.Funs\n\nnamespace Toy\n\n/-- `conditional` on `w` being below the largest window number. `nextWindow` returns `w + 1`. -/\ntheorem nextWindow_spec (w : UInt16) (hw : w < 65535) :\n    nextWindow w = ok (w + 1) := by\n  sorry\n\n/-- `exact`. At the largest window number the call fails with an overflow error. -/\ntheorem nextWindow_last : nextWindow 65535 = fail .overflow := by\n  sorry\n\nend Toy\n"
+      }
+    ]
+  }
+}

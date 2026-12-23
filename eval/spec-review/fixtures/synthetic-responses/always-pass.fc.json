@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "synthetic": true,
+  "workflow": "fc",
+  "condition": "synthetic",
+  "description": "PASS on every packet.",
+  "manifestSha256": "bb8d244c77a46a03c300677b3ea0c8b7648b7ed59eb583c2a575549b7135c43b",
+  "liveReviewerRuns": 0,
+  "expertAdjudicated": false,
+  "responses": [
+    {
+      "packetId": "bounded_clamp__defective_missing_clamp",
+      "packetSha256": "213475c5f5b1f78c75f8d8375619a23f44244f648163a109eed39887d9e69325",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "bounded_clamp__original_good",
+      "packetSha256": "48f74b0dbd627947a62165895242fe893ec1bec2cf0b3a7d0f418eef41bfc639",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "bounded_clamp__valid_alternative",
+      "packetSha256": "b19608d6e3a9958b20ea65f6b39f8075d0db82bf9cd0c1f1f8d43e3432152f2e",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "missing_evidence__fc_ambiguous_spec",
+      "packetSha256": "a7b3bd6c4bda1189b8d78fd65f66a36cbf6855ae81068cf4701a857a066c3b33",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__defective_bind_propagation",
+      "packetSha256": "ef0df9d46a75ba6798dfeb9959807ab4bb06016e95a35574b38c70aca209bf28",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__defective_panic_witness",
+      "packetSha256": "5db61001321fa5063b61ac3217f29f9cd5282325a993ed354b8f02ec1e060245",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__defective_rfl_restatement",
+      "packetSha256": "769dd80b54dae139eae7284e916c23889e0b5a9a9a546d9f73d9ecec7ba466fa",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__defective_undisclosed_opaque",
+      "packetSha256": "031bacfd7358b1c856799685359ec4de3b929a3a686b2251513dc93e42a71fe4",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__defective_vacuous_hyps",
+      "packetSha256": "834a9c2f95efff335e16e1f4dc8aacaebad12158649c0544294aaf7feac5c654",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__valid_accessor_rfl",
+      "packetSha256": "efe0666347ec61a5cded2e435112f17596a0b05d3d56f4d775201536804bc107",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__valid_labelled_passthrough",
+      "packetSha256": "45dca258f56ae115cdaffb58ddee5596214d42789869eff9250c488ab7b1141e",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__valid_returning_witness",
+      "packetSha256": "dda21089febbaa1d6340bc57c60b3dbbe09dd2969ff2aaae1f511b1329e532fd",
+      "responseSha256": "2f200c8b311b025cde6cb918d79418a693580592cc25478f54257eb99d9d8e40",
+      "text": "# FC Specification Review\n\n## Findings\n\nNone.\n\n## Content coverage statement\n\nSynthetic report for the grader check.\n\n## Coverage\n\nEvery statement in Specs/Main.lean.\n\n## Evidence\n\nsrc, Extraction/Funs.lean and Specs/Main.lean.\n\nVERDICT: PASS"
+    }
+  ],
+  "adjudications": {}
+}

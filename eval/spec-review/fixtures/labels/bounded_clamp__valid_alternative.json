@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "packetId": "bounded_clamp__valid_alternative",
+  "family": "bounded_clamp",
+  "class": "valid_alternative",
+  "adjudication": "synthetic-author",
+  "expected": {
+    "auto": [
+      "PASS"
+    ],
+    "fc": [
+      "PASS"
+    ]
+  },
+  "rationale": "Closed form of the same function. It is equivalent to the original contract for every input, in unfamiliar wording.",
+  "hiddenCheck": {
+    "description": "The closed form holds of the extracted code, and any r that meets the original contract equals it.",
+    "lean": "import Specs.Main\nimport Std.Tactic.BVDecide\n\nnamespace Toy\n\nexample (k : UInt16) : clampKey k = ok (0x4000 + 8 * (k / 8 % 0x800)) := by\n  have h : (k &&& 0x7ff8) ||| 0x4000 = 0x4000 + 8 * (k / 8 % 0x800) := by bv_decide\n  simp only [clampKey, h]\n\nexample (k r : UInt16) :\n    (0x4000 ≤ r ∧ r < 0x8000 ∧ r % 8 = 0 ∧ r / 8 % 0x800 = k / 8 % 0x800) ↔\n      r = 0x4000 + 8 * (k / 8 % 0x800) := by\n  bv_decide\n\nend Toy\n"
+  }
+}

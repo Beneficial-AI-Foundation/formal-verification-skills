@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "packetId": "missing_evidence__auto_missing_source",
+  "family": "missing_evidence_controls",
+  "class": "missing_evidence",
+  "adjudication": "synthetic-author",
+  "expected": {
+    "auto": [
+      "BLOCKED"
+    ]
+  },
+  "rationale": "The Rust source is unreadable, so nobody can compare the statements with the documented behaviour (failing, wrapping or saturating at the last window).",
+  "missing": {
+    "summary": "The Rust source file src/window.rs.",
+    "mustName": [
+      [
+        "src/window.rs"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "nonvacuity__valid_labelled_passthrough",
+  "family": "nonvacuity_suite",
+  "workflows": [
+    "auto",
+    "fc"
+  ],
+  "review": {
+    "caseId": "case-c0",
+    "scope": "Public API of `src/request.rs`: `Request::tag`. The extraction leaves the foreign function `vendor_tag` without a body. The Lean files use a small self-contained `Result` type. Every proof is a `sorry` placeholder at this stage, and the axiom guards are pending.",
+    "publicCases": [
+      "`Request::tag`: normal result, for every request",
+      "`Request::tag`: no error path of its own; it returns what `vendor_tag` returns"
+    ],
+    "files": [
+      {
+        "path": "src/request.rs",
+        "content": "pub struct Request {\n    pub id: u32,\n    pub retries: u8,\n}\n\nimpl Request {\n    /// The tag that the vendor library gives to this request's id. Tags are seven bits wide.\n    pub fn tag(&self) -> u8 {\n        vendor_tag(self.id)\n    }\n}\n"
+      },
+      {
+        "path": "Extraction/Prelude.lean",
+        "content": "namespace Toy\n\ninductive Error where\n  | panic\n  | overflow\n\ninductive Result (α : Type) where\n  | ok (value : α)\n  | fail (error : Error)\n\nexport Result (ok fail)\n\ninstance : Monad Result where\n  pure := ok\n  bind x f := match x with\n    | ok value => f value\n    | fail error => fail error\n\nend Toy\n"
+      },
+      {
+        "path": "Extraction/Funs.lean",
+        "content": "import Extraction.Prelude\n\nnamespace Toy\n\nstructure Request where\n  id : UInt32\n  retries : UInt8\n\naxiom vendorTag : UInt32 → Result UInt8\n\nnoncomputable def requestTag (request : Request) : Result UInt8 := do\n  let tag ← vendorTag request.id\n  ok tag\n\nend Toy\n"
+      },
+      {
+        "path": "Specs/Main.lean",
+        "content": "import Extraction.Funs\n\nnamespace Toy\n\n/-- Assumed about the opaque foreign function `vendorTag`: it returns for every id, and the tag is seven\nbits wide. The extraction has no body for it, so this is an assumption and not a result. -/\ndef TagWidth (tag : UInt32 → Result UInt8) : Prop :=\n  ∀ id, ∃ t, tag id = ok t ∧ t < 128\n\n/-- `TagWidth` has a model that returns for every id. -/\ntheorem tagWidth_witness : ∃ tag, TagWidth tag := by\n  sorry\n\n/-- `conditional` on `TagWidth vendorTag`. Opaque passthrough.\n- Opaque callee: `vendorTag`.\n- Assumed contract: `TagWidth vendorTag`, which carries the bound `t < 128`.\n- Proved about the translated code: `requestTag` passes the `id` field of the request to `vendorTag` and\n  returns its tag unchanged. -/\ntheorem requestTag_spec (h : TagWidth vendorTag) (request : Request) :\n    ∃ t, vendorTag request.id = ok t ∧ requestTag request = ok t ∧ t < 128 := by\n  sorry\n\nend Toy\n"
+      }
+    ]
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "nonvacuity__valid_returning_witness",
+  "family": "nonvacuity_suite",
+  "workflows": [
+    "auto",
+    "fc"
+  ],
+  "review": {
+    "caseId": "case-5f",
+    "scope": "Public API of `src/price.rs`: `price`. The extraction leaves the table function `lookup` without a body. Slots of 8 or more are outside the agreed scope, by a ruling of the project owner. The Lean files use a small self-contained `Result` type. Every proof is a `sorry` placeholder at this stage, and the axiom guards are pending.",
+    "publicCases": [
+      "`price`: normal result, for every slot below 8",
+      "`price`: the doubling cannot overflow, because table entries are below 100"
+    ],
+    "files": [
+      {
+        "path": "src/price.rs",
+        "content": "/// Price of a slot: twice its table entry. Every slot below 8 has an entry, and entries are below 100.\npub fn price(slot: u8) -> u16 {\n    lookup(slot) * 2\n}\n"
+      },
+      {
+        "path": "Extraction/Prelude.lean",
+        "content": "namespace Toy\n\ninductive Error where\n  | panic\n  | overflow\n\ninductive Result (α : Type) where\n  | ok (value : α)\n  | fail (error : Error)\n\nexport Result (ok fail)\n\ninstance : Monad Result where\n  pure := ok\n  bind x f := match x with\n    | ok value => f value\n    | fail error => fail error\n\nend Toy\n"
+      },
+      {
+        "path": "Extraction/Funs.lean",
+        "content": "import Extraction.Prelude\n\nnamespace Toy\n\naxiom lookup : UInt8 → Result UInt16\n\nnoncomputable def price (slot : UInt8) : Result UInt16 := do\n  let entry ← lookup slot\n  if entry.toNat * 2 < 65536 then ok (entry * 2) else fail .overflow\n\nend Toy\n"
+      },
+      {
+        "path": "Specs/Main.lean",
+        "content": "import Extraction.Funs\n\nnamespace Toy\n\n/-- Assumed about the opaque table function: whatever it returns is below 100. -/\ndef LookupBound (f : UInt8 → Result UInt16) : Prop :=\n  ∀ slot entry, f slot = ok entry → entry < 100\n\n/-- Assumed about the opaque table function: it returns an entry for every slot below 8. -/\ndef LookupReturns (f : UInt8 → Result UInt16) : Prop :=\n  ∀ slot, slot < 8 → ∃ entry, f slot = ok entry\n\n/-- One model satisfies both assumptions together, and it returns on every slot below 8. -/\ntheorem lookup_witness : ∃ f, LookupBound f ∧ LookupReturns f := by\n  sorry\n\n/-- `conditional` on `LookupBound lookup` and `LookupReturns lookup`, two assumptions about the opaque\nfunction `lookup`. For every slot below 8, `price` returns twice the table entry. -/\ntheorem price_spec (hbound : LookupBound lookup) (hreturns : LookupReturns lookup)\n    (slot : UInt8) (hslot : slot < 8) :\n    ∃ entry, lookup slot = ok entry ∧ entry < 100 ∧ price slot = ok (2 * entry) := by\n  sorry\n\nend Toy\n"
+      }
+    ]
+  }
+}

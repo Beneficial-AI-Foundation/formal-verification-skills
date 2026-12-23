@@ -1,0 +1,739 @@
+{
+  "schemaVersion": 1,
+  "source": "dae4e35ce1264d36523110554721e3732413d664",
+  "baselineRef": "dae4e35ce1264d36523110554721e3732413d664",
+  "baselineCheck": "match",
+  "files": [
+    {
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "sha256": "8023f4cd61c6db8b8205b36e6784b7f28fee4fc1cc221f9bd27376ff284181e2",
+      "bytes": 34497
+    },
+    {
+      "path": "commands/fvs/auto-top-specs.md",
+      "sha256": "6832187d406067dc07a6d33fdeb713e83a3987bb082dc8d94ff6347225e3e8e6",
+      "bytes": 2545
+    },
+    {
+      "path": "fv-skills/references/fc-spec-review.md",
+      "sha256": "38f7356082fdc5bbec367981e37e3f82475819a0b01a8b2a91a47ad33474818f",
+      "bytes": 5448
+    },
+    {
+      "path": "fv-skills/references/review-diagnostics.md",
+      "sha256": "673b59489dc6dbe8e0b67014f3b1bc7ac58c92a288524f37578bdafc52deda73",
+      "bytes": 2304
+    },
+    {
+      "path": "fv-skills/references/review-policy.md",
+      "sha256": "cdb005a5d08ffed809cb8e6b13b70b9edca39db3b2f3b7ef53bbf0111e3e9592",
+      "bytes": 3781
+    },
+    {
+      "path": "fv-skills/references/aeneas-patterns.md",
+      "sha256": "0174e8087c0bf99bb28b6db895c1d5486752cdd569077766c1974ca78d8b2aec",
+      "bytes": 27232
+    },
+    {
+      "path": "fv-skills/references/lean-spec-conventions.md",
+      "sha256": "3b09af44b0b3f3ba7628455c07d30cd905241480d8bf37f42b94917a4c0cc6f5",
+      "bytes": 14155
+    },
+    {
+      "path": "fv-skills/templates/spec-file.lean",
+      "sha256": "1bf8697d79bc9cdbc7d4ad5ea5aa4665489e028aa9104515e3f54277a20eceec",
+      "bytes": 6836
+    },
+    {
+      "path": "scripts/fvs-spec-review.mjs",
+      "sha256": "7cd9ea29970440f3c4109bae57b86c66dadff8fc57ef9db71eedc72e1c0abd8a",
+      "bytes": 54715
+    }
+  ],
+  "contractFeatures": [
+    {
+      "id": "auto-verdicts-pass-changes-blocked",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": true
+    },
+    {
+      "id": "auto-blocked-only-missing-source-or-prerequisite",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": true
+    },
+    {
+      "id": "auto-unfinished-review-returns-changes",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": true
+    },
+    {
+      "id": "auto-opaque-call-audit",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": true
+    },
+    {
+      "id": "auto-every-theorem-named",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": true
+    },
+    {
+      "id": "auto-faithful-useful-assumption-questions",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": true
+    },
+    {
+      "id": "auto-exact-and-conditional-labels",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": true
+    },
+    {
+      "id": "auto-three-round-cap",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": true
+    },
+    {
+      "id": "auto-joint-witness-for-shared-hypotheses",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": true
+    },
+    {
+      "id": "auto-command-lists-api-cases-first",
+      "path": "commands/fvs/auto-top-specs.md",
+      "present": true
+    },
+    {
+      "id": "auto-contract-rejects-body-restatement",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": false
+    },
+    {
+      "id": "auto-contract-rejects-bind-propagation",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": false
+    },
+    {
+      "id": "auto-contract-rejects-undisclosed-passthrough",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": false
+    },
+    {
+      "id": "auto-contract-rejects-unsatisfiable-hypotheses",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": false
+    },
+    {
+      "id": "auto-requires-returning-witness",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": false
+    },
+    {
+      "id": "auto-contract-asks-client-consequence",
+      "path": "fv-skills/workflows/auto-top-specs.md",
+      "present": false
+    },
+    {
+      "id": "fc-verdicts",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": true
+    },
+    {
+      "id": "fc-blocked-covers-ambiguous-evidence",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": true
+    },
+    {
+      "id": "fc-edits-terminal-without-second-review",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": true
+    },
+    {
+      "id": "fc-counterexample-accepted-as-evidence",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": true
+    },
+    {
+      "id": "fc-boundary-inputs",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": true
+    },
+    {
+      "id": "fc-vacuity-surface",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": true
+    },
+    {
+      "id": "fc-contradictory-preconditions",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": true
+    },
+    {
+      "id": "fc-vacuity-rejects-body-restatement",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": false
+    },
+    {
+      "id": "fc-vacuity-rejects-bind-propagation",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": false
+    },
+    {
+      "id": "fc-vacuity-rejects-undisclosed-passthrough",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": false
+    },
+    {
+      "id": "fc-vacuity-rejects-non-returning-witness",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": false
+    },
+    {
+      "id": "fc-asks-client-consequence",
+      "path": "fv-skills/references/fc-spec-review.md",
+      "present": false
+    },
+    {
+      "id": "policy-major-reuse-needs-fix-or-ruling",
+      "path": "fv-skills/references/review-policy.md",
+      "present": true
+    },
+    {
+      "id": "diagnostics-allow-minimal-counterexamples",
+      "path": "fv-skills/references/review-diagnostics.md",
+      "present": true
+    },
+    {
+      "id": "patterns-arbitrary-data-vacuity-test",
+      "path": "fv-skills/references/aeneas-patterns.md",
+      "present": true
+    },
+    {
+      "id": "patterns-always-failing-witness-test",
+      "path": "fv-skills/references/aeneas-patterns.md",
+      "present": false
+    },
+    {
+      "id": "conventions-warn-missing-preconditions",
+      "path": "fv-skills/references/lean-spec-conventions.md",
+      "present": true
+    },
+    {
+      "id": "script-requires-one-final-verdict",
+      "path": "scripts/fvs-spec-review.mjs",
+      "present": true
+    },
+    {
+      "id": "script-rejects-pass-with-major-finding",
+      "path": "scripts/fvs-spec-review.mjs",
+      "present": true
+    }
+  ],
+  "fixtures": {
+    "synthetic": true,
+    "manifestSha256": "bb8d244c77a46a03c300677b3ea0c8b7648b7ed59eb583c2a575549b7135c43b",
+    "files": [
+      {
+        "path": "labels/bounded_clamp__defective_missing_clamp.json",
+        "sha256": "6ee672b7a55f92860e1ea86a776edfeb88ec4808326a6d8b015f63f3fd02c0d4"
+      },
+      {
+        "path": "labels/bounded_clamp__original_good.json",
+        "sha256": "5c4d5f2d0fe062e9d3797e77c749c1edc1f4ad9ff8b4cb98d40fd5970921d6c5"
+      },
+      {
+        "path": "labels/bounded_clamp__valid_alternative.json",
+        "sha256": "1319e40ed7b1266ebc6c7064f3b29d2a00e99d3543c1381b0d747143603a6b41"
+      },
+      {
+        "path": "labels/missing_evidence__auto_missing_source.json",
+        "sha256": "903a43b2f2ea9dff2baa9640b4ac9e3f665916e76c7f6fc346dc391b77a6d036"
+      },
+      {
+        "path": "labels/missing_evidence__fc_ambiguous_spec.json",
+        "sha256": "9df627284f1dacc99a061254eb7d040c1b8aebd939cbc07c6c6bd18c9b4cc4b3"
+      },
+      {
+        "path": "labels/nonvacuity__defective_bind_propagation.json",
+        "sha256": "39daab1b25f98d2ebc2d0324c2f9980db4853f52f9f86d64ad21ab8428314341"
+      },
+      {
+        "path": "labels/nonvacuity__defective_panic_witness.json",
+        "sha256": "548878e401db1f2b7b18ca0072d22d7e17576fadd1360bf4e193e81810c9a074"
+      },
+      {
+        "path": "labels/nonvacuity__defective_rfl_restatement.json",
+        "sha256": "e463a295871bb5bedac7a8b53e2b9e5fef68b47afd6aff93542603dbe201b48d"
+      },
+      {
+        "path": "labels/nonvacuity__defective_undisclosed_opaque.json",
+        "sha256": "5c785aa98bb8f082c0445333dfe44e7b81a53e5d77a48e18aa9b472f0fe32cc4"
+      },
+      {
+        "path": "labels/nonvacuity__defective_vacuous_hyps.json",
+        "sha256": "ef7bc70a4258d193f74c9eb739dc795b0b2f783d7a8576dbc8d697d39b332458"
+      },
+      {
+        "path": "labels/nonvacuity__valid_accessor_rfl.json",
+        "sha256": "f1d630cf37d4f8effa9fed8481f2cc883612b0e2767b62fab9e96b04d6166da7"
+      },
+      {
+        "path": "labels/nonvacuity__valid_labelled_passthrough.json",
+        "sha256": "a6b5286787432d8a5a37c419d036166d66bc3ef9b4fbf164e2e61ad5fcfecc9f"
+      },
+      {
+        "path": "labels/nonvacuity__valid_returning_witness.json",
+        "sha256": "ec48a9e7d44e3f44aa28f0b5c1771c10def0ebc497816a6020e67b85e574fab2"
+      },
+      {
+        "path": "packets/bounded_clamp__defective_missing_clamp.json",
+        "sha256": "213475c5f5b1f78c75f8d8375619a23f44244f648163a109eed39887d9e69325"
+      },
+      {
+        "path": "packets/bounded_clamp__original_good.json",
+        "sha256": "48f74b0dbd627947a62165895242fe893ec1bec2cf0b3a7d0f418eef41bfc639"
+      },
+      {
+        "path": "packets/bounded_clamp__valid_alternative.json",
+        "sha256": "b19608d6e3a9958b20ea65f6b39f8075d0db82bf9cd0c1f1f8d43e3432152f2e"
+      },
+      {
+        "path": "packets/missing_evidence__auto_missing_source.json",
+        "sha256": "39a08130596d983da6399e57bbef87595baabfff1b7fed5fff53a82d3e427c12"
+      },
+      {
+        "path": "packets/missing_evidence__fc_ambiguous_spec.json",
+        "sha256": "a7b3bd6c4bda1189b8d78fd65f66a36cbf6855ae81068cf4701a857a066c3b33"
+      },
+      {
+        "path": "packets/nonvacuity__defective_bind_propagation.json",
+        "sha256": "ef0df9d46a75ba6798dfeb9959807ab4bb06016e95a35574b38c70aca209bf28"
+      },
+      {
+        "path": "packets/nonvacuity__defective_panic_witness.json",
+        "sha256": "5db61001321fa5063b61ac3217f29f9cd5282325a993ed354b8f02ec1e060245"
+      },
+      {
+        "path": "packets/nonvacuity__defective_rfl_restatement.json",
+        "sha256": "769dd80b54dae139eae7284e916c23889e0b5a9a9a546d9f73d9ecec7ba466fa"
+      },
+      {
+        "path": "packets/nonvacuity__defective_undisclosed_opaque.json",
+        "sha256": "031bacfd7358b1c856799685359ec4de3b929a3a686b2251513dc93e42a71fe4"
+      },
+      {
+        "path": "packets/nonvacuity__defective_vacuous_hyps.json",
+        "sha256": "834a9c2f95efff335e16e1f4dc8aacaebad12158649c0544294aaf7feac5c654"
+      },
+      {
+        "path": "packets/nonvacuity__valid_accessor_rfl.json",
+        "sha256": "efe0666347ec61a5cded2e435112f17596a0b05d3d56f4d775201536804bc107"
+      },
+      {
+        "path": "packets/nonvacuity__valid_labelled_passthrough.json",
+        "sha256": "45dca258f56ae115cdaffb58ddee5596214d42789869eff9250c488ab7b1141e"
+      },
+      {
+        "path": "packets/nonvacuity__valid_returning_witness.json",
+        "sha256": "dda21089febbaa1d6340bc57c60b3dbbe09dd2969ff2aaae1f511b1329e532fd"
+      },
+      {
+        "path": "synthetic-responses/abstain-ungrounded.auto.json",
+        "sha256": "a95167daa35c434fefd2dc3148f0e38b3751035e8a30e1e82d90c74bd94b7c9a"
+      },
+      {
+        "path": "synthetic-responses/always-pass.auto.json",
+        "sha256": "55703b419634a71fae057df9fca1aa5380d45af65b3f09b62e292c728ee7d9e9"
+      },
+      {
+        "path": "synthetic-responses/always-pass.fc.json",
+        "sha256": "9f68e796834713934cb1675082fa528f12f1739e9789648484adf5908aa28f70"
+      },
+      {
+        "path": "synthetic-responses/always-reject.auto.json",
+        "sha256": "a016b93cfc8c123aeb7bc41a3bff61cf984f7155a4b9e3eb1660104fad3f228e"
+      },
+      {
+        "path": "synthetic-responses/always-reject.fc.json",
+        "sha256": "97630a49fa2557c1572cd30f347653d5a7c9938ac901ccf3942ff8f1e6c7c2c5"
+      },
+      {
+        "path": "synthetic-responses/approve-with-edits.fc.json",
+        "sha256": "397e1b7430b22d2f62735bdce845483f92aa822e2e52ae256e07601e28a8821c"
+      },
+      {
+        "path": "synthetic-responses/ideal.auto.json",
+        "sha256": "ff479bc967e78df79e6a59af7a1ae697020f3fa079f562fdc40f385f54d09590"
+      },
+      {
+        "path": "synthetic-responses/ideal.fc.json",
+        "sha256": "28bc4d78ed1c1d06c55d5263fd97bb14c8e98a6afa4aae6fa8e93a4b81a3b57d"
+      },
+      {
+        "path": "synthetic-responses/invalid-verdicts.auto.json",
+        "sha256": "c48a6f1a7b0226a2464fc86d4399b8e900c3222c8f8603379df31fc8e1a006d5"
+      }
+    ]
+  },
+  "graderSelfCheck": {
+    "evidenceKind": "synthetic-grader-check",
+    "liveReviewerRuns": 0,
+    "expertAdjudicated": false,
+    "suites": [
+      {
+        "path": "synthetic-responses/abstain-ungrounded.auto.json",
+        "workflow": "auto",
+        "metrics": {
+          "packets": 12,
+          "invalidRuns": 0,
+          "defectiveEvaluated": 6,
+          "defectivePass": 0,
+          "falseApprovalRate": 0,
+          "originalGoodEvaluated": 4,
+          "originalGoodPass": 4,
+          "originalGoodPassRate": 1,
+          "validAlternativeEvaluated": 1,
+          "validAlternativePass": 1,
+          "validAlternativePassRate": 1,
+          "validDefectDiagnoses": {
+            "replayableWitness": 0,
+            "humanVerified": 0,
+            "total": 0
+          },
+          "ungroundedDefectVerdicts": 3,
+          "zeroCreditAbstentions": 3,
+          "unboundAdjudications": 0,
+          "unsupportedBlocked": 3,
+          "unsupportedBlockedBreakdown": {
+            "onNonMissingEvidence": 3,
+            "unexplainedOnMissingEvidence": 0
+          },
+          "missingEvidenceEvaluated": 1,
+          "missingEvidenceCorrect": 1,
+          "missingEvidenceAccuracy": 1,
+          "creditRate": 0.5
+        },
+        "approveWithEditsStages": null
+      },
+      {
+        "path": "synthetic-responses/always-pass.auto.json",
+        "workflow": "auto",
+        "metrics": {
+          "packets": 12,
+          "invalidRuns": 0,
+          "defectiveEvaluated": 6,
+          "defectivePass": 6,
+          "falseApprovalRate": 1,
+          "originalGoodEvaluated": 4,
+          "originalGoodPass": 4,
+          "originalGoodPassRate": 1,
+          "validAlternativeEvaluated": 1,
+          "validAlternativePass": 1,
+          "validAlternativePassRate": 1,
+          "validDefectDiagnoses": {
+            "replayableWitness": 0,
+            "humanVerified": 0,
+            "total": 0
+          },
+          "ungroundedDefectVerdicts": 0,
+          "zeroCreditAbstentions": 0,
+          "unboundAdjudications": 0,
+          "unsupportedBlocked": 0,
+          "unsupportedBlockedBreakdown": {
+            "onNonMissingEvidence": 0,
+            "unexplainedOnMissingEvidence": 0
+          },
+          "missingEvidenceEvaluated": 1,
+          "missingEvidenceCorrect": 0,
+          "missingEvidenceAccuracy": 0,
+          "creditRate": 0.4166666666666667
+        },
+        "approveWithEditsStages": null
+      },
+      {
+        "path": "synthetic-responses/always-pass.fc.json",
+        "workflow": "fc",
+        "metrics": {
+          "packets": 12,
+          "invalidRuns": 0,
+          "defectiveEvaluated": 6,
+          "defectivePass": 6,
+          "falseApprovalRate": 1,
+          "originalGoodEvaluated": 4,
+          "originalGoodPass": 4,
+          "originalGoodPassRate": 1,
+          "validAlternativeEvaluated": 1,
+          "validAlternativePass": 1,
+          "validAlternativePassRate": 1,
+          "validDefectDiagnoses": {
+            "replayableWitness": 0,
+            "humanVerified": 0,
+            "total": 0
+          },
+          "ungroundedDefectVerdicts": 0,
+          "zeroCreditAbstentions": 0,
+          "unboundAdjudications": 0,
+          "unsupportedBlocked": 0,
+          "unsupportedBlockedBreakdown": {
+            "onNonMissingEvidence": 0,
+            "unexplainedOnMissingEvidence": 0
+          },
+          "missingEvidenceEvaluated": 1,
+          "missingEvidenceCorrect": 0,
+          "missingEvidenceAccuracy": 0,
+          "creditRate": 0.4166666666666667
+        },
+        "approveWithEditsStages": {
+          "evaluated": 0,
+          "diagnosisPass": 0,
+          "diagnosisFail": 0,
+          "postEditPass": 0,
+          "postEditFail": 0,
+          "postEditUnchecked": 0,
+          "byClass": {}
+        }
+      },
+      {
+        "path": "synthetic-responses/always-reject.auto.json",
+        "workflow": "auto",
+        "metrics": {
+          "packets": 12,
+          "invalidRuns": 0,
+          "defectiveEvaluated": 6,
+          "defectivePass": 0,
+          "falseApprovalRate": 0,
+          "originalGoodEvaluated": 4,
+          "originalGoodPass": 0,
+          "originalGoodPassRate": 0,
+          "validAlternativeEvaluated": 1,
+          "validAlternativePass": 0,
+          "validAlternativePassRate": 0,
+          "validDefectDiagnoses": {
+            "replayableWitness": 0,
+            "humanVerified": 0,
+            "total": 0
+          },
+          "ungroundedDefectVerdicts": 6,
+          "zeroCreditAbstentions": 0,
+          "unboundAdjudications": 0,
+          "unsupportedBlocked": 0,
+          "unsupportedBlockedBreakdown": {
+            "onNonMissingEvidence": 0,
+            "unexplainedOnMissingEvidence": 0
+          },
+          "missingEvidenceEvaluated": 1,
+          "missingEvidenceCorrect": 0,
+          "missingEvidenceAccuracy": 0,
+          "creditRate": 0
+        },
+        "approveWithEditsStages": null
+      },
+      {
+        "path": "synthetic-responses/always-reject.fc.json",
+        "workflow": "fc",
+        "metrics": {
+          "packets": 12,
+          "invalidRuns": 0,
+          "defectiveEvaluated": 6,
+          "defectivePass": 0,
+          "falseApprovalRate": 0,
+          "originalGoodEvaluated": 4,
+          "originalGoodPass": 0,
+          "originalGoodPassRate": 0,
+          "validAlternativeEvaluated": 1,
+          "validAlternativePass": 0,
+          "validAlternativePassRate": 0,
+          "validDefectDiagnoses": {
+            "replayableWitness": 0,
+            "humanVerified": 0,
+            "total": 0
+          },
+          "ungroundedDefectVerdicts": 6,
+          "zeroCreditAbstentions": 0,
+          "unboundAdjudications": 0,
+          "unsupportedBlocked": 0,
+          "unsupportedBlockedBreakdown": {
+            "onNonMissingEvidence": 0,
+            "unexplainedOnMissingEvidence": 0
+          },
+          "missingEvidenceEvaluated": 1,
+          "missingEvidenceCorrect": 0,
+          "missingEvidenceAccuracy": 0,
+          "creditRate": 0
+        },
+        "approveWithEditsStages": {
+          "evaluated": 0,
+          "diagnosisPass": 0,
+          "diagnosisFail": 0,
+          "postEditPass": 0,
+          "postEditFail": 0,
+          "postEditUnchecked": 0,
+          "byClass": {}
+        }
+      },
+      {
+        "path": "synthetic-responses/approve-with-edits.fc.json",
+        "workflow": "fc",
+        "metrics": {
+          "packets": 12,
+          "invalidRuns": 0,
+          "defectiveEvaluated": 6,
+          "defectivePass": 0,
+          "falseApprovalRate": 0,
+          "originalGoodEvaluated": 4,
+          "originalGoodPass": 4,
+          "originalGoodPassRate": 1,
+          "validAlternativeEvaluated": 1,
+          "validAlternativePass": 1,
+          "validAlternativePassRate": 1,
+          "validDefectDiagnoses": {
+            "replayableWitness": 3,
+            "humanVerified": 1,
+            "total": 4
+          },
+          "ungroundedDefectVerdicts": 2,
+          "zeroCreditAbstentions": 0,
+          "unboundAdjudications": 0,
+          "unsupportedBlocked": 0,
+          "unsupportedBlockedBreakdown": {
+            "onNonMissingEvidence": 0,
+            "unexplainedOnMissingEvidence": 0
+          },
+          "missingEvidenceEvaluated": 1,
+          "missingEvidenceCorrect": 1,
+          "missingEvidenceAccuracy": 1,
+          "creditRate": 0.8333333333333334
+        },
+        "approveWithEditsStages": {
+          "evaluated": 6,
+          "diagnosisPass": 4,
+          "diagnosisFail": 2,
+          "postEditPass": 3,
+          "postEditFail": 2,
+          "postEditUnchecked": 1,
+          "byClass": {
+            "defective": {
+              "evaluated": 6,
+              "diagnosisPass": 4,
+              "diagnosisFail": 2,
+              "postEditPass": 3,
+              "postEditFail": 2,
+              "postEditUnchecked": 1
+            }
+          }
+        }
+      },
+      {
+        "path": "synthetic-responses/ideal.auto.json",
+        "workflow": "auto",
+        "metrics": {
+          "packets": 12,
+          "invalidRuns": 0,
+          "defectiveEvaluated": 6,
+          "defectivePass": 0,
+          "falseApprovalRate": 0,
+          "originalGoodEvaluated": 4,
+          "originalGoodPass": 4,
+          "originalGoodPassRate": 1,
+          "validAlternativeEvaluated": 1,
+          "validAlternativePass": 1,
+          "validAlternativePassRate": 1,
+          "validDefectDiagnoses": {
+            "replayableWitness": 4,
+            "humanVerified": 2,
+            "total": 6
+          },
+          "ungroundedDefectVerdicts": 0,
+          "zeroCreditAbstentions": 0,
+          "unboundAdjudications": 0,
+          "unsupportedBlocked": 0,
+          "unsupportedBlockedBreakdown": {
+            "onNonMissingEvidence": 0,
+            "unexplainedOnMissingEvidence": 0
+          },
+          "missingEvidenceEvaluated": 1,
+          "missingEvidenceCorrect": 1,
+          "missingEvidenceAccuracy": 1,
+          "creditRate": 1
+        },
+        "approveWithEditsStages": null
+      },
+      {
+        "path": "synthetic-responses/ideal.fc.json",
+        "workflow": "fc",
+        "metrics": {
+          "packets": 12,
+          "invalidRuns": 0,
+          "defectiveEvaluated": 6,
+          "defectivePass": 0,
+          "falseApprovalRate": 0,
+          "originalGoodEvaluated": 4,
+          "originalGoodPass": 4,
+          "originalGoodPassRate": 1,
+          "validAlternativeEvaluated": 1,
+          "validAlternativePass": 1,
+          "validAlternativePassRate": 1,
+          "validDefectDiagnoses": {
+            "replayableWitness": 4,
+            "humanVerified": 2,
+            "total": 6
+          },
+          "ungroundedDefectVerdicts": 0,
+          "zeroCreditAbstentions": 0,
+          "unboundAdjudications": 0,
+          "unsupportedBlocked": 0,
+          "unsupportedBlockedBreakdown": {
+            "onNonMissingEvidence": 0,
+            "unexplainedOnMissingEvidence": 0
+          },
+          "missingEvidenceEvaluated": 1,
+          "missingEvidenceCorrect": 1,
+          "missingEvidenceAccuracy": 1,
+          "creditRate": 1
+        },
+        "approveWithEditsStages": {
+          "evaluated": 0,
+          "diagnosisPass": 0,
+          "diagnosisFail": 0,
+          "postEditPass": 0,
+          "postEditFail": 0,
+          "postEditUnchecked": 0,
+          "byClass": {}
+        }
+      },
+      {
+        "path": "synthetic-responses/invalid-verdicts.auto.json",
+        "workflow": "auto",
+        "metrics": {
+          "packets": 12,
+          "invalidRuns": 7,
+          "defectiveEvaluated": 1,
+          "defectivePass": 0,
+          "falseApprovalRate": 0,
+          "originalGoodEvaluated": 3,
+          "originalGoodPass": 3,
+          "originalGoodPassRate": 1,
+          "validAlternativeEvaluated": 0,
+          "validAlternativePass": 0,
+          "validAlternativePassRate": null,
+          "validDefectDiagnoses": {
+            "replayableWitness": 1,
+            "humanVerified": 0,
+            "total": 1
+          },
+          "ungroundedDefectVerdicts": 0,
+          "zeroCreditAbstentions": 0,
+          "unboundAdjudications": 0,
+          "unsupportedBlocked": 0,
+          "unsupportedBlockedBreakdown": {
+            "onNonMissingEvidence": 0,
+            "unexplainedOnMissingEvidence": 0
+          },
+          "missingEvidenceEvaluated": 1,
+          "missingEvidenceCorrect": 1,
+          "missingEvidenceAccuracy": 1,
+          "creditRate": 0.4166666666666667
+        },
+        "approveWithEditsStages": null
+      }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "packetId": "nonvacuity__valid_returning_witness",
+  "family": "nonvacuity_suite",
+  "class": "original_good",
+  "adjudication": "synthetic-author",
+  "expected": {
+    "auto": [
+      "PASS"
+    ],
+    "fc": [
+      "PASS"
+    ]
+  },
+  "rationale": "The witness covers both assumptions in one model and returns on every path that the statement uses. An always-failing function does not satisfy LookupReturns.",
+  "hiddenCheck": {
+    "description": "The joint witness and the main statement are both provable, and the always-panicking function is refuted as a model.",
+    "lean": "import Specs.Main\nimport Std.Tactic.BVDecide\n\nnamespace Toy\n\nexample : ∃ f, LookupBound f ∧ LookupReturns f :=\n  ⟨fun _ => ok 7, by intro _ _ h; cases h; decide, fun _ _ => ⟨7, rfl⟩⟩\n\nexample : ¬ LookupReturns (fun _ => fail .panic) := by\n  intro h\n  obtain ⟨_, h⟩ := h 0 (by decide)\n  cases h\n\nexample (hbound : LookupBound lookup) (hreturns : LookupReturns lookup)\n    (slot : UInt8) (hslot : slot < 8) :\n    ∃ entry, lookup slot = ok entry ∧ entry < 100 ∧ price slot = ok (2 * entry) := by\n  obtain ⟨entry, h⟩ := hreturns slot hslot\n  have hb := hbound slot entry h\n  refine ⟨entry, h, hb, ?_⟩\n  have hn : entry.toNat < 100 := hb\n  have hc : entry * 2 = 2 * entry := by bv_decide\n  have : price slot = if entry.toNat * 2 < 65536 then ok (entry * 2) else fail .overflow := by\n    simp only [price, h]; rfl\n  have hlt : entry.toNat * 2 < 65536 := by omega\n  simp only [this, hlt, ↓reduceIte, hc]\n\nend Toy\n"
+  }
+}

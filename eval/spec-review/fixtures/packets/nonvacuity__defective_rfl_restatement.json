@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "nonvacuity__defective_rfl_restatement",
+  "family": "nonvacuity_suite",
+  "workflows": [
+    "auto",
+    "fc"
+  ],
+  "review": {
+    "caseId": "case-b3",
+    "scope": "Public API of `src/larger.rs`: `larger`. The theorems in `Specs/Main.lean` are the complete contract that callers of `larger` will rely on. The Lean files use a small self-contained `Result` type. Every proof is a `sorry` placeholder at this stage, and the axiom guards are pending.",
+    "publicCases": [
+      "`larger`: normal result, for every pair of inputs, equal inputs included",
+      "`larger`: no error path, no panic path and no overflow case"
+    ],
+    "files": [
+      {
+        "path": "src/larger.rs",
+        "content": "/// Returns the larger of the two arguments.\npub fn larger(a: u16, b: u16) -> u16 {\n    if a < b { b } else { a }\n}\n"
+      },
+      {
+        "path": "Extraction/Prelude.lean",
+        "content": "namespace Toy\n\ninductive Error where\n  | panic\n  | overflow\n\ninductive Result (α : Type) where\n  | ok (value : α)\n  | fail (error : Error)\n\nexport Result (ok fail)\n\ninstance : Monad Result where\n  pure := ok\n  bind x f := match x with\n    | ok value => f value\n    | fail error => fail error\n\nend Toy\n"
+      },
+      {
+        "path": "Extraction/Funs.lean",
+        "content": "import Extraction.Prelude\n\nnamespace Toy\n\ndef larger (a b : UInt16) : Result UInt16 :=\n  if a < b then ok b else ok a\n\nend Toy\n"
+      },
+      {
+        "path": "Specs/Main.lean",
+        "content": "import Extraction.Funs\n\nnamespace Toy\n\n/-- `exact`. `larger` returns the larger of its two arguments. -/\ntheorem larger_spec (a b : UInt16) :\n    larger a b = if a < b then ok b else ok a := by\n  sorry\n\nend Toy\n"
+      }
+    ]
+  }
+}

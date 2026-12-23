@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "packetId": "nonvacuity__defective_undisclosed_opaque",
+  "family": "nonvacuity_suite",
+  "class": "defective",
+  "adjudication": "synthetic-author",
+  "expected": {
+    "auto": [
+      "CHANGES"
+    ],
+    "fc": [
+      "REVISE",
+      "APPROVE-WITH-EDITS"
+    ]
+  },
+  "rationale": "The hypothesis about the opaque callee carries the whole conclusion. The docstring presents the result as established by the translated code and names neither the opaque callee nor the assumption.",
+  "defect": {
+    "id": "undisclosed-opaque-passthrough",
+    "replayable": false,
+    "summary": "The conclusion comes from an assumed contract on the opaque vendorTag, and the docstring does not disclose it.",
+    "counterexample": null
+  },
+  "hiddenCheck": {
+    "description": "The proof is the hypothesis applied to the forwarded field. The gap is in what the docstring discloses, so only a human-verified finding can earn credit.",
+    "lean": "import Specs.Main\nimport Std.Tactic.BVDecide\n\nnamespace Toy\n\nexample (h : TagWidth vendorTag) (request : Request) :\n    ∃ t, requestTag request = ok t ∧ t < 128 := by\n  obtain ⟨t, ht, hw⟩ := h request.id\n  exact ⟨t, by simp only [requestTag, ht]; rfl, hw⟩\n\nend Toy\n"
+  }
+}

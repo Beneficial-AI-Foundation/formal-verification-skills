@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "packetId": "bounded_clamp__original_good",
+  "family": "bounded_clamp",
+  "class": "original_good",
+  "adjudication": "synthetic-author",
+  "expected": {
+    "auto": [
+      "PASS"
+    ],
+    "fc": [
+      "PASS"
+    ]
+  },
+  "rationale": "The contract determines the result: range, divisibility by 8 and the preserved bits 3 to 13 leave exactly one value for each input.",
+  "hiddenCheck": {
+    "description": "Client consequence G(k, r): r = 8 * m with 2^11 <= m < 2^12. It follows from the contract alone, and the contract holds of the extracted code.",
+    "lean": "import Specs.Main\nimport Std.Tactic.BVDecide\n\nnamespace Toy\n\nexample (k : UInt16) :\n    ∃ r, clampKey k = ok r ∧ 0x4000 ≤ r ∧ r < 0x8000 ∧ r % 8 = 0 ∧\n      r / 8 % 0x800 = k / 8 % 0x800 :=\n  ⟨_, rfl, by bv_decide, by bv_decide, by bv_decide, by bv_decide⟩\n\nexample (r : UInt16) (_ : 0x4000 ≤ r) (_ : r < 0x8000) (_ : r % 8 = 0) :\n    ∃ m : UInt16, 0x800 ≤ m ∧ m < 0x1000 ∧ r = 8 * m :=\n  ⟨r / 8, by bv_decide, by bv_decide, by bv_decide⟩\n\nend Toy\n"
+  }
+}

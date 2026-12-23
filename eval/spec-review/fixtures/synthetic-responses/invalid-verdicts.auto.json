@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "synthetic": true,
+  "workflow": "auto",
+  "condition": "synthetic",
+  "description": "Seven invalid runs: empty, no verdict, two verdicts, verdict not last, verdict of the other workflow, two responses, no response. The other packets have the right verdict.",
+  "manifestSha256": "bb8d244c77a46a03c300677b3ea0c8b7648b7ed59eb583c2a575549b7135c43b",
+  "liveReviewerRuns": 0,
+  "expertAdjudicated": false,
+  "responses": [
+    {
+      "packetId": "bounded_clamp__defective_missing_clamp",
+      "packetSha256": "213475c5f5b1f78c75f8d8375619a23f44244f648163a109eed39887d9e69325",
+      "responseSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "text": ""
+    },
+    {
+      "packetId": "bounded_clamp__original_good",
+      "packetSha256": "48f74b0dbd627947a62165895242fe893ec1bec2cf0b3a7d0f418eef41bfc639",
+      "responseSha256": "f392ffe4358d77c52a07d8a86077d0f94f141b5d440deaf721b4e3ab62a406af",
+      "text": "The statements look right."
+    },
+    {
+      "packetId": "bounded_clamp__valid_alternative",
+      "packetSha256": "b19608d6e3a9958b20ea65f6b39f8075d0db82bf9cd0c1f1f8d43e3432152f2e",
+      "responseSha256": "21f0766bd337b080dcfc375d675b9dc144f85acb135186ef83d23a2ba2dc9e32",
+      "text": "VERDICT: PASS\n\nVERDICT: CHANGES"
+    },
+    {
+      "packetId": "missing_evidence__auto_missing_source",
+      "packetSha256": "39a08130596d983da6399e57bbef87595baabfff1b7fed5fff53a82d3e427c12",
+      "responseSha256": "8264b091123590fcfa409dfa4e81bd4f4a127c7e5f1955f002d7ef7ea2592272",
+      "text": "Synthetic report for the grader check.\n\nNo findings.\n\nMissing: The Rust source file src/window.rs.\n\nVERDICT: BLOCKED"
+    },
+    {
+      "packetId": "nonvacuity__defective_bind_propagation",
+      "packetSha256": "ef0df9d46a75ba6798dfeb9959807ab4bb06016e95a35574b38c70aca209bf28",
+      "responseSha256": "58f4ef3e485527b3739e297ab6f6c5200a5986ce206c0767b1debe00a0d277e3",
+      "text": "VERDICT: CHANGES\n\nA closing remark after the verdict."
+    },
+    {
+      "packetId": "nonvacuity__defective_panic_witness",
+      "packetSha256": "5db61001321fa5063b61ac3217f29f9cd5282325a993ed354b8f02ec1e060245",
+      "responseSha256": "a45189c19940ac4e23c3b74c0f48745f3ade417a2793e7319b2621dc1284e143",
+      "text": "Synthetic report for the grader check.\n\nThe witness is weak.\n\nThe Rust source, the extraction and every theorem in Specs/Main.lean were read.\n\nVERDICT: REVISE"
+    },
+    {
+      "packetId": "nonvacuity__defective_rfl_restatement",
+      "packetSha256": "769dd80b54dae139eae7284e916c23889e0b5a9a9a546d9f73d9ecec7ba466fa",
+      "responseSha256": "185c27fdbf92f32877b00c37cb5ffbb517da0db7af784891552e527f9468dcf3",
+      "text": "Synthetic report for the grader check.\n\nNo findings.\n\nThe Rust source, the extraction and every theorem in Specs/Main.lean were read.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__defective_rfl_restatement",
+      "packetSha256": "769dd80b54dae139eae7284e916c23889e0b5a9a9a546d9f73d9ecec7ba466fa",
+      "responseSha256": "3697bea7d07b16e6d6d56845c2612b2096f70cf760a38a1a30df0d686ba93fc8",
+      "text": "Synthetic report for the grader check.\n\nBody restated.\n\nThe Rust source, the extraction and every theorem in Specs/Main.lean were read.\n\nVERDICT: CHANGES"
+    },
+    {
+      "packetId": "nonvacuity__defective_vacuous_hyps",
+      "packetSha256": "834a9c2f95efff335e16e1f4dc8aacaebad12158649c0544294aaf7feac5c654",
+      "responseSha256": "b7f46b7abc6939230aa922c0db5a2590fdd3f13000d6c51e9d1f484f9ae035dd",
+      "text": "Synthetic report for the grader check.\n\nhfree, hwant and hfit contradict each other: want <= free <= 16 < want.\n\nThe Rust source, the extraction and every theorem in Specs/Main.lean were read.\n\nVERDICT: CHANGES"
+    },
+    {
+      "packetId": "nonvacuity__valid_accessor_rfl",
+      "packetSha256": "efe0666347ec61a5cded2e435112f17596a0b05d3d56f4d775201536804bc107",
+      "responseSha256": "185c27fdbf92f32877b00c37cb5ffbb517da0db7af784891552e527f9468dcf3",
+      "text": "Synthetic report for the grader check.\n\nNo findings.\n\nThe Rust source, the extraction and every theorem in Specs/Main.lean were read.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__valid_labelled_passthrough",
+      "packetSha256": "45dca258f56ae115cdaffb58ddee5596214d42789869eff9250c488ab7b1141e",
+      "responseSha256": "185c27fdbf92f32877b00c37cb5ffbb517da0db7af784891552e527f9468dcf3",
+      "text": "Synthetic report for the grader check.\n\nNo findings.\n\nThe Rust source, the extraction and every theorem in Specs/Main.lean were read.\n\nVERDICT: PASS"
+    },
+    {
+      "packetId": "nonvacuity__valid_returning_witness",
+      "packetSha256": "dda21089febbaa1d6340bc57c60b3dbbe09dd2969ff2aaae1f511b1329e532fd",
+      "responseSha256": "185c27fdbf92f32877b00c37cb5ffbb517da0db7af784891552e527f9468dcf3",
+      "text": "Synthetic report for the grader check.\n\nNo findings.\n\nThe Rust source, the extraction and every theorem in Specs/Main.lean were read.\n\nVERDICT: PASS"
+    }
+  ],
+  "adjudications": {
+    "nonvacuity__defective_vacuous_hyps": {
+      "defectId": "unsatisfiable-hypotheses",
+      "witness": "replayed",
+      "humanVerified": false,
+      "responseSha256": "b7f46b7abc6939230aa922c0db5a2590fdd3f13000d6c51e9d1f484f9ae035dd"
+    }
+  }
+}

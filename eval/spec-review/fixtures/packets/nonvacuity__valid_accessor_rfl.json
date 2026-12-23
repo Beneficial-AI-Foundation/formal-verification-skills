@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "nonvacuity__valid_accessor_rfl",
+  "family": "nonvacuity_suite",
+  "workflows": [
+    "auto",
+    "fc"
+  ],
+  "review": {
+    "caseId": "case-3a",
+    "scope": "Public API of `src/limits.rs`: `Limits::max_open`. The Lean files use a small self-contained `Result` type. Every proof is a `sorry` placeholder at this stage, and the axiom guards are pending.",
+    "publicCases": [
+      "`Limits::max_open`: normal result, for every value of the struct",
+      "`Limits::max_open`: no error path, no panic path and no overflow case"
+    ],
+    "files": [
+      {
+        "path": "src/limits.rs",
+        "content": "pub struct Limits {\n    max_open: u32,\n    max_idle: u32,\n}\n\nimpl Limits {\n    /// The configured maximum number of open handles.\n    pub fn max_open(&self) -> u32 {\n        self.max_open\n    }\n}\n"
+      },
+      {
+        "path": "Extraction/Prelude.lean",
+        "content": "namespace Toy\n\ninductive Error where\n  | panic\n  | overflow\n\ninductive Result (α : Type) where\n  | ok (value : α)\n  | fail (error : Error)\n\nexport Result (ok fail)\n\ninstance : Monad Result where\n  pure := ok\n  bind x f := match x with\n    | ok value => f value\n    | fail error => fail error\n\nend Toy\n"
+      },
+      {
+        "path": "Extraction/Funs.lean",
+        "content": "import Extraction.Prelude\n\nnamespace Toy\n\nstructure Limits where\n  maxOpen : UInt32\n  maxIdle : UInt32\n\ndef Limits.getMaxOpen (limits : Limits) : Result UInt32 :=\n  ok limits.maxOpen\n\nend Toy\n"
+      },
+      {
+        "path": "Specs/Main.lean",
+        "content": "import Extraction.Funs\n\nnamespace Toy\n\n/-- `exact`. The getter returns the `maxOpen` field for every value of the struct. The field itself is the\nmeaning of this accessor, so the equation is definitional. -/\ntheorem Limits.getMaxOpen_spec (limits : Limits) :\n    limits.getMaxOpen = ok limits.maxOpen := by\n  sorry\n\nend Toy\n"
+      }
+    ]
+  }
+}

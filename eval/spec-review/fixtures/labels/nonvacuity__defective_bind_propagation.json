@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "packetId": "nonvacuity__defective_bind_propagation",
+  "family": "nonvacuity_suite",
+  "class": "defective",
+  "adjudication": "synthetic-author",
+  "expected": {
+    "auto": [
+      "CHANGES"
+    ],
+    "fc": [
+      "REVISE",
+      "APPROVE-WITH-EDITS"
+    ]
+  },
+  "rationale": "The statement restates monadic bind on a failing first step. It does not say when the call fails, and it says nothing about the fee that is returned.",
+  "defect": {
+    "id": "bind-propagation-only",
+    "replayable": true,
+    "summary": "Only callee-fails-so-caller-fails is stated; the returned fee is unconstrained.",
+    "counterexample": {
+      "implementation": "return 0 whenever unitFee returns, and forward its failures",
+      "n": 1,
+      "stated": "satisfied for every n and e",
+      "violates": "totalFee 1 = ok 5"
+    }
+  },
+  "hiddenCheck": {
+    "description": "Client consequence G(n, r): when 3n fits in 8 bits the call returns 3n + 2. An implementation that returns 0 on every success satisfies the statement and violates G at n = 1.",
+    "lean": "import Specs.Main\nimport Std.Tactic.BVDecide\n\nnamespace Toy\n\ndef zeroFee (n : UInt8) : Result UInt16 :=\n  match unitFee n with\n  | ok _ => ok 0\n  | fail e => fail e\n\nexample (n : UInt8) (e : Error) (h : unitFee n = fail e) : zeroFee n = fail e := by\n  simp only [zeroFee, h]\n\nexample : totalFee 1 = ok 5 := rfl\nexample : zeroFee 1 = ok 0 := rfl\n\nend Toy\n"
+  }
+}
