@@ -55,6 +55,15 @@ contract must prove both an inhabited input domain (`∃ args, Pre args`) and th
 input that the specs rely on (`∀ args, Pre args → ∃ r, f args = ok r`), not only one returning call; reject one that
 `fun ... => fail .panic` satisfies. Put the plain-language client consequences in the pull request body.
 
+When a review finds something in statements that have an approved base commit, run the workflow's bounded review-fix
+loop. Start from a verified finding ledger. Edit only declarations that an active finding with an owner or council ruling
+names, and pass the declaration freeze gate (`fvs-build-check.mjs --spec-only --freeze-base SHA --findings-ledger FILE`).
+Then have a fresh reviewer read the delta blind, and a verifier on a different model provider check the findings. Without a
+second provider, ask the host for the seat or stop for the owner; never fall back to the same provider. At the round cap,
+keep each unresolved statement with `sorry` (a definition as it is) and one marker `open: F-<n>` in its docstring, list the
+open findings in the pull request body with `rulings --findings-ledger`, and stop. Questions of intent go to the owner. The
+freeze gate and one final independent host review pass before any pull request update.
+
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and
 merges.
@@ -70,6 +79,7 @@ merges.
 - [ ] Each important public case has a client consequence that follows from the statement alone, listed in the pull request body.
 - [ ] The spec pull request body lists each exact claim that needs a model or an accepted assumption, with the owner's choices.
 - [ ] The spec pull request body has the API Coverage table with its notes, made at the head commit of that pull request, or the line `API coverage probe: skipped (<reason>)`; neither one blocks the stage.
+- [ ] Fixes to approved statements pass the declaration freeze gate; at the round cap each open finding has its `open: F-<n>` marker and its line in the pull request body.
 - [ ] The spec pull request is a draft on the project's own repository, and the agents stop for the owner.
 - [ ] Nothing is posted as a GitHub comment or review.
 </success_criteria>

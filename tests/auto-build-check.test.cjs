@@ -2912,6 +2912,25 @@ describe('--spec-only', () => {
     assert.match(result.stderr, /no receipt and no build log were written/);
   });
 
+  test('builds a commit that keeps the declaration freeze, reports it, and still writes no receipt', async () => {
+    const { findingsEvidenceDigest } = await import(require('node:url').pathToFileURL(SCRIPT).href);
+    const fx = stage();
+    const freezeBase = fx.commit;
+    write(path.join(fx.lean, 'Proofs/P.lean'), 'theorem foo : True := by\n  sorry -- ruled\n');
+    git(fx.repo, 'commit', '-qam', 'fix');
+    const commit = git(fx.repo, 'rev-parse', 'HEAD');
+    const body = { freezeBase, baseTreeSha: git(fx.repo, 'rev-parse', `${freezeBase}^{tree}`), roundCap: 3, findings: [{ id: 'F-1', severity: 'MAJOR', status: 'active', file: 'Proofs/P.lean', declaration: 'foo', requestedAction: 'Say it.', ruling: { by: 'council', decisionId: 'D-1', domain: 'technical-spec-edit', scope: 'the text of foo', kind: 'spec-edit', at: '2026-12-01T09:00:00Z' } }] };
+    const ledger = path.join(fx.base, 'ledger.json');
+    write(ledger, JSON.stringify({ schema: 'fvs/spec-findings-ledger', schemaVersion: 1, ...body, evidenceDigest: findingsEvidenceDigest(body) }));
+    const result = specOnly(fx, { commit, args: ['--spec-only', '--freeze-base', freezeBase, '--findings-ledger', ledger] });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.json.passed, true);
+    assert.deepEqual([result.json.freeze.ok, result.json.freeze.freezeBase, result.json.freeze.edited], [true, freezeBase, [{ file: 'Proofs/P.lean', declaration: 'foo' }]]);
+    assert.match(seen(fx, 'build-args'), /^build --no-ansi$/, 'the freeze does not replace the build');
+    assert.equal(fs.existsSync(fx.receipts), false);
+    assert.equal(Object.hasOwn(specOnly(fx, { commit }).json, 'freeze'), false, 'without the flags the result is as before');
+  });
+
   test('prints a result that is not shaped like a receipt, so nothing can read it as an acceptance', () => {
     const result = specOnly(stage());
     for (const key of ['kind', 'accepted', 'schema', 'receipt']) assert.equal(Object.hasOwn(result.json, key), false, key);

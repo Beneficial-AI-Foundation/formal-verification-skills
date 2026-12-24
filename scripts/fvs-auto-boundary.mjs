@@ -11,7 +11,8 @@
 //     protection is that the host state directory is outside every sandbox mount. It checks the checkout, the outbox and the
 //     inbox; keep the host state out of any other mount yourself.
 //   - It runs no build and trusts none, and nobody should build sandbox code on the host because of it. A build result from
-//     the sandbox is always labelled `sandbox-claimed`.
+//     the sandbox is always labelled `sandbox-claimed`. The one thing it takes from fvs-build-check.mjs is the declaration
+//     freeze gate, which only compares files that git holds.
 //   - It contains no publisher and no reviewer. `redeemPublish` and `runSeat` call the adapter they are given.
 //   - Its path checks run before every read and write, but they are static, like those of the other helpers: a process of
 //     the same host user that swaps a directory between a check and the use is outside what it defends against.
@@ -22,6 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WORD, addressOf, checkPrefixShape, cleanEnvironment, scrub, stripCredential } from './fvs-auto-push.mjs';
+import { FINDING_ID, OWNER_DOMAINS, Refusal, checkDeclarationFreeze, validateFindingsLedger } from './fvs-build-check.mjs';
 
 export const SCHEMA_VERSION = 'experimental/v1';
 export const MAX_ENVELOPE_BYTES = 1024 * 1024;
@@ -29,13 +31,14 @@ const MAX_STATE_BYTES = 64 * 1024 * 1024;
 const MAX_CLAIMS = 200;
 const LIMITS = { maxResumesPerPacket: 5, maxResumesPerDay: 3, maxNewRequestsPerTick: 200, maxConcurrentSeats: 2, seatTimeoutMs: 30 * 60 * 1000 };
 
-export const OWNER_DOMAINS = ['intent-modelling', 'security-classification', 'github-write', 'review-waiver'];
+export { OWNER_DOMAINS };
 export const DECISION_DOMAINS = [...OWNER_DOMAINS, 'mechanical'];
 export const STOP_CODES = ['awaiting-owner-ruling', 'awaiting-publish-approval', 'claim-mismatch-cap', 'provider-refused',
   'counterexample-held', 'loop-cap', 'unchanged-evidence-parked', 'ready-for-resume', 'completed'];
 // A sandbox may say why it paused. It may not say that it is done or that the host parked it.
 const SANDBOX_STOP_CODES = ['awaiting-owner-ruling', 'awaiting-publish-approval', 'ready-for-resume'];
 export const SEAT_KINDS = ['spec-review', 'adversarial-review', 'assumption-falsification', 'final-host-review'];
+const SEAT_VERDICTS = ['pass', 'fail', 'inconclusive'];
 // Abstract names. The runner of the host maps each one to a provider, so a sandbox can only pick from this list.
 export const PROVIDER_SLOTS = ['provider-a', 'provider-b', 'reviewer-seat', 'verifier-seat'];
 export const PUBLISH_OPERATIONS = ['push', 'pr-create', 'pr-edit'];
@@ -248,7 +251,8 @@ const LEDGERS = {
     && (entry.status !== 'answered' || (plain(entry.answer) && text(entry.answer.ruling) && entry.answer.questionDigest === entry.questionDigest)),
   // Its own slot counts as allowed here, so that a shorter list of slots does not make old records unreadable. `runSeat` checks the list.
   seats: (entry) => text(entry.packageId) && ['queued', 'blocked', 'completed', 'held', 'waived-by-owner'].includes(entry.status) && canonicalJson(validateSeatRequest(entry.seat, [entry.seat.providerSlot])) === canonicalJson(entry.seat)
-    && (Object.hasOwn(entry, 'holdId') ? text(entry.holdId) : entry.status !== 'held'),
+    && (Object.hasOwn(entry, 'holdId') ? text(entry.holdId) : entry.status !== 'held')
+    && (!Object.hasOwn(entry, 'verdict') || (entry.status === 'completed' && SEAT_VERDICTS.includes(entry.verdict))),
   holds: (entry, id) => entry.holdId === id && ['packageId', 'seatRequestId', 'kind', 'reason'].every((key) => text(entry[key])) && isSha(entry.commitSha) && hex(entry.reportSha256)
     && (entry.status === HELD ? entry.classification === undefined : Object.hasOwn(CLASSIFIED, entry.status) && isClassified(entry)),
   previews: (entry) => text(entry.packageId) && ['pending', 'approved', 'declined', 'superseded'].includes(entry.status) && fromEnvelope(entry) && (entry.requestId === null ? entry.requestFile === null : text(entry.requestFile)) && canonicalJson(publishRequestOf(entry.request)) === canonicalJson(entry.request)
@@ -409,11 +413,11 @@ function readPolicy(ctx, given) {
 
 // Reads objects by id from the host's own bare store. Nothing here names the sandbox's checkout, and no GIT_* variable of
 // the calling session, configuration outside the store, hook, external diff, replacement object or network fetch applies.
-function hostGit(ctx, args) {
+function hostGit(ctx, args, { input, encoding = 'utf8', maxBuffer = 32 * 1024 * 1024 } = {}) {
   assertBoundary(ctx);
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('GIT_')));
   const run = spawnSync('git', ['--git-dir', ctx.hostGitDir, '--literal-pathspecs', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'protocol.allow=never', ...args], {
-    cwd: ctx.hostStateDir, encoding: 'utf8', timeout: 30000, maxBuffer: 32 * 1024 * 1024,
+    cwd: ctx.hostStateDir, input, encoding, timeout: 30000, maxBuffer,
     env: { ...env, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
   });
   // The sandbox chooses the size of its files, so this one is a fault of the request and not of the host.
@@ -478,7 +482,7 @@ function linesAt(ctx, sha, file) {
 }
 
 function claimsOf(claims) {
-  only(claims, ['addedLines', 'markers', 'buildClaim'], 'claims');
+  only(claims, ['addedLines', 'markers', 'buildClaim', 'declarationFreeze'], 'claims');
   const list = (name, field) => {
     const items = claims[name] ?? [];
     if (!Array.isArray(items) || items.length > MAX_CLAIMS) fail('invalid-request', `claims.${name} must be a list of at most ${MAX_CLAIMS} claims`);
@@ -493,7 +497,32 @@ function claimsOf(claims) {
     found.buildClaim = { status: oneOf(['passed', 'failed', 'not-run'], 'claims.buildClaim.status')(claims.buildClaim.status) };
     if (claims.buildClaim.detail !== undefined) found.buildClaim.detail = textOf(claims.buildClaim.detail, 'claims.buildClaim.detail');
   }
+  if (claims.declarationFreeze !== undefined) {
+    only(claims.declarationFreeze, ['freezeBase', 'ledgerSha256'], 'claims.declarationFreeze');
+    found.declarationFreeze = { freezeBase: shaOf(claims.declarationFreeze.freezeBase), ledgerSha256: ledgerDigestOf(claims.declarationFreeze.ledgerSha256) };
+  }
   return found;
+}
+
+const ledgerDigestOf = matching(/^[0-9a-f]{64}$/, 'ledgerSha256');
+// A finding ledger that the owner put into the host state, under its own digest. A sandbox can name one and cannot make one.
+const heldLedger = (ctx, ledgerSha256) => readRegular(ctx, ctx.hostStateDir, `findings-ledger-${ledgerSha256}.json`, MAX_STATE_BYTES, { authority: true });
+
+// The declaration freeze gate of fvs-build-check.mjs on the host's own Git objects. It runs no build and reads no checkout.
+// The ledger is the host's: the one given here, or the one that the host state holds under `ledgerSha256`.
+export function verifyBoundaryFreeze(ctx, input) {
+  only(input, ['freezeBase', 'headSha', 'ledger', 'ledgerSha256'], 'the freeze to verify');
+  const [freezeBase, headSha] = [shaOf(input.freezeBase), shaOf(input.headSha)];
+  const ledgerSha256 = input.ledgerSha256 === undefined && input.ledger !== undefined ? undefined : ledgerDigestOf(input.ledgerSha256);
+  const ledger = input.ledger ?? heldLedger(ctx, ledgerSha256) ?? fail('freeze-ledger-not-held', 'the host state holds no finding ledger with this digest');
+  assertHostGit(ctx);
+  const run = (args, stdin) => hostGit(ctx, args, { input: stdin && Buffer.from(stdin), encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 });
+  try {
+    return checkDeclarationFreeze({ run, freezeBase, headSha, ledger, expectedLedgerSha256: ledgerSha256 });
+  } catch (error) {
+    if (error instanceof Refusal) damaged('the files of a commit');
+    throw error;
+  }
 }
 
 // The ref whose tip the head must be. A request that names a branch is always held to that branch: the sandbox can neither
@@ -547,6 +576,15 @@ export function verifyClaims(ctx, input) {
     });
     // A marker is literal text. A pattern from the sandbox is never compiled as a regular expression.
     claims.markers.forEach(({ file, pattern }, index) => check(at(headSha, file).lines.some((line) => line.includes(pattern)), 'marker-missing', 'the marker is in the file at the head', { claim: 'markers', index, file }));
+    if (claims.declarationFreeze) {
+      const { freezeBase, ledgerSha256 } = claims.declarationFreeze;
+      const where = { claim: 'declarationFreeze' };
+      if (check(heldLedger(ctx, ledgerSha256) !== null, 'freeze-ledger-not-held', `the host holds the finding ledger ${ledgerSha256}`, where)) {
+        const freeze = verifyBoundaryFreeze(ctx, { freezeBase, headSha, ledgerSha256 });
+        if (freeze.ok) facts.push({ fact: `every declaration outside the ruled findings of that ledger is byte for byte as at ${freezeBase}`, ...where });
+        else mismatches.push({ code: 'declaration-freeze-broken', ...where, kinds: [...new Set(freeze.problems.map(({ kind }) => kind))].sort() });
+      }
+    }
   }
   return {
     ok: mismatches.length === 0, headSha, baseSha, mismatches,
@@ -812,16 +850,35 @@ const COMMAND_FIELDS = /^(?:commands?|cmd|shell|argv|args?|arguments|env|environ
 export function validateSeatRequest(seat, allowedProviderSlots = PROVIDER_SLOTS) {
   if (!plain(seat)) fail('invalid-request', 'a seat request must be an object');
   if (Object.keys(seat).some((key) => COMMAND_FIELDS.test(key))) fail('free-form-command-rejected', 'a seat request cannot carry a command, arguments, an environment, a script or a prompt');
-  only(seat, ['kind', 'commitSha', 'targetSymbol', 'assumptionId', 'files', 'providerSlot'], 'a seat request');
+  only(seat, ['kind', 'commitSha', 'targetSymbol', 'assumptionId', 'files', 'providerSlot', 'ledgerSha256', 'findingIds'], 'a seat request');
   if ((seat.targetSymbol === undefined) === (seat.assumptionId === undefined)) fail('invalid-request', 'a seat request names either a targetSymbol or an assumptionId');
   if (!Array.isArray(seat.files) || seat.files.length === 0 || seat.files.length > MAX_CLAIMS) fail('invalid-request', `files must be a list of 1 to ${MAX_CLAIMS} paths`);
   if (!allowedProviderSlots.includes(slotOf(seat.providerSlot))) fail('provider-slot-not-allowed', 'the host has no such provider slot');
+  const { findingIds } = seat;
+  if (findingIds !== undefined) {
+    if (seat.ledgerSha256 === undefined) fail('invalid-request', 'findingIds need the ledgerSha256 of the finding ledger that has them');
+    if (!Array.isArray(findingIds) || findingIds.length === 0 || findingIds.length > MAX_CLAIMS || new Set(findingIds).size !== findingIds.length) fail('invalid-request', `findingIds must be a list of 1 to ${MAX_CLAIMS} different ids`);
+  }
   return {
     kind: oneOf(SEAT_KINDS, 'kind')(seat.kind), commitSha: shaOf(seat.commitSha),
     ...(seat.targetSymbol !== undefined ? { targetSymbol: matching(/^[\p{L}_][\p{L}\p{N}_'.:!?]{0,255}$/u, 'targetSymbol')(seat.targetSymbol) }
       : { assumptionId: matching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, 'assumptionId')(seat.assumptionId) }),
     files: seat.files.map(repoPathOf), providerSlot: seat.providerSlot,
+    ...(seat.ledgerSha256 === undefined ? {} : { ledgerSha256: ledgerDigestOf(seat.ledgerSha256) }),
+    ...(findingIds === undefined ? {} : { findingIds: findingIds.map(matching(FINDING_ID, 'a finding id (F- and a number)')) }),
   };
+}
+
+// What does not fit in the finding ledger that a seat names: the host state must hold it, and it must have each finding.
+function seatLedgerMismatches(ctx, { ledgerSha256, findingIds = [] }) {
+  if (ledgerSha256 === undefined) return [];
+  try {
+    const { ledger } = validateFindingsLedger(heldLedger(ctx, ledgerSha256), { expectedLedgerSha256: ledgerSha256 });
+    return findingIds.flatMap((id, index) => (ledger.findings.some((finding) => finding.id === id) ? [] : [{ code: 'finding-not-in-ledger', claim: 'findingIds', index }]));
+  } catch (error) {
+    if (error instanceof Refusal) return [{ code: 'freeze-ledger-not-held', claim: 'ledgerSha256' }];
+    throw error;
+  }
 }
 
 // The files of a seat request as blobs of the host's store. A name that is no regular file of the commit goes back to the
@@ -853,7 +910,7 @@ function holdReason(kind, result) {
   if (result.containsCounterexample === true) return 'counterexample';
   if (result.containsCounterexample !== false) return 'counterexample-flag-missing';
   if (Object.keys(result).some((key) => !['status', 'providerSlot', 'containsCounterexample', 'verdict', 'report'].includes(key))) return 'unknown-result-field';
-  if (result.status !== 'completed' || !['pass', 'fail', 'inconclusive'].includes(result.verdict) || typeof result.report !== 'string') return 'malformed-result';
+  if (result.status !== 'completed' || !SEAT_VERDICTS.includes(result.verdict) || typeof result.report !== 'string') return 'malformed-result';
   return kind === 'assumption-falsification' && result.verdict === 'fail' ? 'falsified-without-flag' : null;
 }
 
@@ -896,7 +953,9 @@ export const recordSeatResult = (ctx, { requestId, result }) => locked(ctx, () =
   }
   if (reason === null) {
     reply(ctx, `${requestId}.result.json`, seatReply(requestId, seat.kind, result));
-    entry.status = 'completed';
+    // The verdict stays with the seat, because the copy in the inbox is in reach of the sandbox. A report that was held and
+    // released later leaves none.
+    Object.assign(entry, { status: 'completed', verdict: result.verdict });
     save(ctx, 'seats', seats);
     freshInput(ctx, packageId, 'provider-refused');
     return { requestId, status: 'completed', verdict: result.verdict, wakeOwner: false };
@@ -926,7 +985,8 @@ async function whenUnlocked(body) {
 }
 
 // Runs one accepted seat request through `runner`, an adapter of the host that holds no credential of the owner:
-//   runner({ kind, commitSha, targetSymbol | assumptionId, files: [{ path, blob }], providerSlot, hostGitDir, signal }) -> the seat result.
+//   runner({ kind, commitSha, targetSymbol | assumptionId, files: [{ path, blob }], providerSlot, ledgerSha256?, findingIds?, hostGitDir, signal }) -> the seat result.
+// `ledgerSha256` names a finding ledger that the host state holds (findings-ledger-<ledgerSha256>.json), `findingIds` findings in it.
 // Those fields are all it gets: each passed its pattern, and each file is a blob of the host's own store. The run is not
 // under the state lock, so other commands go on. A run that fails or takes too long leaves the seat as it was.
 export async function runSeat(ctx, { requestId, runner }) {
@@ -944,7 +1004,8 @@ export async function runSeat(ctx, { requestId, runner }) {
     if (running.length >= ctx.limits.maxConcurrentSeats) fail('seat-limit-reached', `${running.length} seat(s) are running already`);
     assertHostGit(ctx);
     const { blobs, mismatches } = seatFiles(ctx, seat);
-    if (mismatches.length) fail('claim-mismatch', 'the host object store does not hold every file of this seat', { mismatches });
+    mismatches.push(...seatLedgerMismatches(ctx, seat));
+    if (mismatches.length) fail('claim-mismatch', 'the host does not hold every file and the finding ledger of this seat', { mismatches });
     entry.runningUntil = time + ctx.limits.seatTimeoutMs;
     save(ctx, 'seats', seats);
     return { ...seat, files: blobs, hostGitDir: ctx.hostGitDir };
@@ -1096,6 +1157,15 @@ function assertClaims(ctx, request) {
   return verification;
 }
 
+// A request that claims the declaration freeze comes from the review-fix loop, and that loop ends with a final review outside the
+// sandbox. The host state must hold its pass for exactly this commit and package. A recorded fail stands: asking again at the
+// same commit does not get around it.
+function assertFinalReview(ctx, packageId, { headSha, claims }) {
+  if (!claims.declarationFreeze) return;
+  const verdicts = Object.values(load(ctx, 'seats')).filter((entry) => entry.packageId === packageId && entry.seat.kind === 'final-host-review' && entry.seat.commitSha === headSha).map((entry) => entry.verdict);
+  if (!verdicts.includes('pass') || verdicts.includes('fail')) fail('final-host-review-required', 'a pull request after a review-fix loop needs a final-host-review seat of this package that passed at this very commit, and none that failed');
+}
+
 // Records the owner's approval of one preview, in the host state only. The digest is the one the owner saw.
 export const approvePublish = (ctx, { previewId, bundleDigest, reference }) => locked(ctx, () => {
   const previews = load(ctx, 'previews');
@@ -1103,6 +1173,7 @@ export const approvePublish = (ctx, { previewId, bundleDigest, reference }) => l
   if (preview.status !== 'pending') fail('preview-not-pending', `this preview is ${preview.status}; make a new one`);
   if (bundleDigest !== preview.bundleDigest) fail('digest-mismatch', 'the approval does not name the digest of this preview');
   const { packageId } = preview;
+  assertFinalReview(ctx, packageId, preview.request);
   const approvals = load(ctx, 'approvals');
   approvals[previewId] = { ...approvalFields(previewId, preview), reference: textOf(reference, 'reference'), at: ctx.now().toISOString() };
   preview.status = 'approved';
@@ -1151,6 +1222,7 @@ export const redeemPublish = async (ctx, { previewId, op, request, file, publish
   if (!current.operations.includes(op)) fail('operation-not-approved', `the approval does not cover ${op}`);
   if (hasOpenDecision(ctx, packageId)) fail('package-blocked-by-pending-ruling', 'a question of this package still waits for the owner');
   if (hasHeldReport(ctx, packageId)) fail('package-blocked-by-held-counterexample', 'a report of this package is held for classification');
+  assertFinalReview(ctx, packageId, current);
   const digest = operationDigest(op, preview);
   const ledger = load(ctx, 'publish-ledger');
   const key = `${previewId}:${op}`;
@@ -1244,7 +1316,7 @@ const HANDLERS = {
   'seat-request'(ctx, { packageId, seat: asked }, requestId) {
     const seat = validateSeatRequest(asked, ctx.allowedProviderSlots);
     const verification = verifyClaims(ctx, { headSha: seat.commitSha });
-    if (verification.ok) verification.mismatches.push(...seatFiles(ctx, seat).mismatches);
+    if (verification.ok) verification.mismatches.push(...seatFiles(ctx, seat).mismatches, ...seatLedgerMismatches(ctx, seat));
     if (verification.mismatches.length) return bounce(ctx, packageId, verification);
     const seats = load(ctx, 'seats');
     // Asking again under a new id, also for another provider or package, does not get around a refusal.
@@ -1502,6 +1574,7 @@ const COMMANDS = {
   resume: planResume,
   release: releasePackage,
   schedule: scheduleEligiblePackages,
+  'verify-freeze': verifyBoundaryFreeze,
 };
 const USAGE = `node fvs-auto-boundary.mjs doctor|${Object.keys(COMMANDS).join('|')} --outbox DIR --inbox DIR --host-state DIR --checkout DIR [--host-git DIR] [--input JSON_FILE] [--file REQUEST_NAME] [--publisher MODULE] [--runner MODULE]
 Opt-in sandbox-to-host boundary (${SCHEMA_VERSION}, experimental). See auto-seats.md.`;
@@ -1548,6 +1621,7 @@ export async function main(argv) {
       const input = flags.input ? hostInput(ctx, flags.input) : {};
       if (!plain(input)) fail('usage', '--input must hold a JSON object');
       result = await COMMANDS[command](ctx, input, flags);
+      if (command === 'verify-freeze' && !result.ok) process.exitCode = 1;
     }
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } catch (error) {

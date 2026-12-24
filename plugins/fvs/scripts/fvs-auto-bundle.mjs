@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { specStatus, buildCheckReceipt, unverifiedRetiredRecords } from './fvs-auto.mjs';
+import { validateFindingsLedger } from './fvs-build-check.mjs';
 
 export class BundleError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -418,7 +419,19 @@ const CHOICES = [
 ];
 const NO_CLAIMS_STATED = 'NOT STATED. Name the exact claims that need it, or say that none does.';
 
-export function rulingList({ projectRoot, notes = null, full = false, fullOut = null, lenient = false }) {
+// The findings that a review-fix loop left open at its round cap, from its finding ledger (fvs-build-check.mjs). The ledger
+// is checked on its own here; that it fits the commit is what the declaration freeze gate checks.
+function openFindingsOf(file) {
+  let bytes;
+  try { bytes = fs.readFileSync(file); } catch (e) { fail('findings-ledger-unreadable', `cannot read the finding ledger ${file} (${e.code})`); }
+  try {
+    const { ledger, ledgerSha256 } = validateFindingsLedger(bytes);
+    const open = ledger.findings.filter(f => f.status === 'open').map(({ id, severity, file: leanFile, declaration, requestedAction, ruling }) => ({ id, severity, file: leanFile, declaration, requestedAction, ruling }));
+    return { open, ledgerSha256, freezeBase: ledger.freezeBase, roundCap: ledger.roundCap };
+  } catch (e) { fail(e.code ?? 'findings-ledger-invalid', e.message); }
+}
+
+export function rulingList({ projectRoot, notes = null, findingsLedger = null, full = false, fullOut = null, lenient = false }) {
   const root = projectRootOf(projectRoot), autoDir = path.join(root, AUTO_DIR);
   const records = loadExternals(root, autoDir);
   if (records === null) fail('trust-externals-missing', 'externals.json is absent; run /fvs:auto-extract before listing the claims that need a ruling');
@@ -430,12 +443,30 @@ export function rulingList({ projectRoot, notes = null, full = false, fullOut = 
   const decided = { accepted: count('assumption-accepted'), blocked: count('blocked'), retired: count('retired') };
   const blocked = records.filter(r => r.status === 'blocked').map(r => r.id);
   const unlisted = Object.keys(checked.claims).filter(id => !open.some(r => r.id === id));
-  const model = { open, decided, blocked, unlisted, unverified };
+  const findings = findingsLedger === null ? null : openFindingsOf(findingsLedger);
+  const model = { open, decided, blocked, unlisted, unverified, findings };
   const fullText = finish(renderRulings(model, { full: true }));
   const markdown = bounded({ what: 'ruling list', full, fullOut, lenient, fullText, render: tier => renderRulings(model, tier), incomplete: () => incompleteRulings(model),
     tiers: [{ cap: 300 }, { cap: 160 }, { cap: 80 }, { cap: 40 }] });
   return withFull({ schema: 'fvs/auto-pr-rulings', schemaVersion: 1, authority: 'text for a pull request body; no proof, acceptance or dispatch authority',
-    open, decided, blocked, unlistedClaims: unlisted, unverifiedRetired: unverified, markdown }, fullText);
+    open, decided, blocked, unlistedClaims: unlisted, unverifiedRetired: unverified, ...(findings ? { openFindings: findings.open, findingsLedgerSha256: findings.ledgerSha256 } : {}), markdown }, fullText);
+}
+
+// A list and not a table, with every text of the ledger in a code span of its own: there no link, image or HTML in it is
+// read as Markdown, and no bar can end a cell.
+function renderFindings({ open, ledgerSha256, freezeBase, roundCap }, cap) {
+  const out = ['', '## Open review findings (at round cap)', ''];
+  const from = `Finding ledger ${code(ledgerSha256)}, freeze base ${code(freezeBase)}`;
+  if (!open.length) return [...out, `No review finding is open. ${from}.`];
+  let clipped = 0;
+  const shown = v => { const t = clip(v, cap); if (t !== v) clipped++; return code(defang(t, false)); };
+  out.push(`The review rounds stopped (round cap ${roundCap}) with ${open.length} finding${open.length === 1 ? '' : 's'} open. The declaration freeze gate checks that each declaration below keeps its intended text, a theorem with ${code('sorry')} as its proof, and names its finding in an ${code('open:')} line of its docstring. ${from}.`, '');
+  for (const f of open) {
+    out.push(`- **${f.id}** (${f.severity}) ${code(defang(f.declaration, false))} in ${code(defang(f.file, false))}: ${shown(f.requestedAction)}`,
+      `  - Ruling: ${f.ruling ? `${f.ruling.kind} by the ${f.ruling.by}, decision ${shown(f.ruling.decisionId)}: ${shown(f.ruling.scope)}` : 'none yet'}`);
+  }
+  if (clipped) out.push('', `${clipped} texts of these findings are shortened; run the command again with --full to print them in full, or with --full-out FILE to write them to a file.`);
+  return out;
 }
 
 // Each claim is neutralised by itself: a stray backtick in one claim must not change what counts as code in the next.
@@ -473,6 +504,7 @@ function renderRulings(m, { full = false, cap = Infinity } = {}) {
   if ((m.unverified ?? []).length) out.push(unverifiedNote(m.unverified), '');
   if (m.blocked.length) out.push(`Blocked records, on which the run stops until you decide: ${m.blocked.map(code).join(', ')}.`, '');
   out.push(`${m.decided.accepted} records already hold an accepted assumption and ${m.decided.blocked} are blocked${m.decided.retired ? ', and ' + m.decided.retired + ' are retired' : ''}; they are not asked again. This list is only as complete as the records: a function the extraction left without a model that no record names is not here, so the reviewers confirm before this pull request opens that each such function has a record.`);
+  if (m.findings) out.push(...renderFindings(m.findings, cap));
   return out.join('\n');
 }
 
@@ -481,15 +513,15 @@ function renderRulings(m, { full = false, cap = Infinity } = {}) {
 function incompleteRulings(m) {
   const unstated = m.open.filter(r => r.claims === null).length;
   return ['## Claims that need a model or an accepted assumption (INCOMPLETE: do not paste this text)', '',
-    `${m.open.length} claims are open (${unstated} of them with the claims that rest on them NOT STATED) and ${m.blocked.length} records are blocked. Their text is over ${BUNDLE_LIMITS.textBytes} bytes even with every text shortened, so none of it is shown here. The complete list is in the file given with --full-out.`, '',
+    `${m.open.length} claims are open (${unstated} of them with the claims that rest on them NOT STATED) and ${m.blocked.length} records are blocked.${m.findings ? ` ${m.findings.open.length} review findings are open at the round cap.` : ''} Their text is over ${BUNDLE_LIMITS.textBytes} bytes even with every text shortened, so none of it is shown here. The complete list is in the file given with --full-out.`, '',
     '### Your choices for every claim', '', ...CHOICES.map((choice, i) => `${i + 1}. ${choice}`)].join('\n');
 }
 
 // trust and rulings: markdown by default (paste it into the body), or the record as JSON. --full prints the
 // complete text and --full-out FILE writes it to a new file; the default text stays within the byte limit.
 function textCli(command, args) {
-  const allowed = command === 'trust' ? ['--project-root', '--commit', '--notes', '--format', '--full-out', '--full'] : ['--project-root', '--notes', '--format', '--full-out', '--full'], flags = {};
-  const usage = command + ' --project-root DIR' + (command === 'trust' ? ' --commit SHA' : '') + ' [--notes FILE] [--format markdown|json] [--full] [--full-out FILE]';
+  const allowed = command === 'trust' ? ['--project-root', '--commit', '--notes', '--format', '--full-out', '--full'] : ['--project-root', '--notes', '--findings-ledger', '--format', '--full-out', '--full'], flags = {};
+  const usage = command + ' --project-root DIR' + (command === 'trust' ? ' --commit SHA' : '') + ' [--notes FILE]' + (command === 'trust' ? '' : ' [--findings-ledger FILE]') + ' [--format markdown|json] [--full] [--full-out FILE]';
   while (args.length) {
     const k = args.shift();
     if (!allowed.includes(k) || Object.hasOwn(flags, k)) fail('bundle-usage', usage);
@@ -501,7 +533,7 @@ function textCli(command, args) {
   if (!flags['--project-root'] || !['markdown', 'json', undefined].includes(flags['--format'])) fail('bundle-usage', usage);
   const options = { projectRoot: flags['--project-root'], notes: flags['--notes'] && path.resolve(flags['--notes']), full: flags['--full'] === true,
     fullOut: flags['--full-out'] ?? null, lenient: flags['--format'] === 'json' };
-  const result = command === 'trust' ? trustSection({ ...options, commit: flags['--commit'] }) : rulingList(options);
+  const result = command === 'trust' ? trustSection({ ...options, commit: flags['--commit'] }) : rulingList({ ...options, findingsLedger: flags['--findings-ledger'] ?? null });
   return flags['--format'] === 'json' ? result : result.markdown;
 }
 

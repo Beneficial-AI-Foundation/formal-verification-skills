@@ -94,10 +94,14 @@ translated logic, 6 `opaque-passthrough`".
 For the spec pull request, `rulings` prints the claims that need a ruling before any proof starts:
 
 ```text
-node <installed-scripts>/fvs-auto-bundle.mjs rulings --project-root DIR [--notes FILE] [--format markdown|json] [--full] [--full-out FILE]
+node <installed-scripts>/fvs-auto-bundle.mjs rulings --project-root DIR [--notes FILE] [--findings-ledger FILE] [--format markdown|json] [--full] [--full-out FILE]
 ```
 
-It needs only `externals.json`. Each open record is listed with its layer, the behaviour it
+It needs only `externals.json`. With `--findings-ledger FILE` it also lists every finding that the review-fix loop left
+`open` at its round cap, under "Open review findings (at round cap)": the id, the severity, the declaration and its file, the requested
+action and any ruling (`openFindings` in the JSON). The ledger is refused when it is malformed or its `evidenceDigest`
+is wrong. The command does not compare it with a commit; the declaration freeze gate does (`auto-top-specs.md`,
+"The bounded review-fix loop"). Each open record is listed with its layer, the behaviour it
 assumes, why it has no model, the claims the caller names for it and the owner's four choices (accept
 it as a named assumption, have it modelled, narrow the claim, block it). A record with no claim named
 reads `NOT STATED`. The list is as complete as the records are: a function that no record names is
