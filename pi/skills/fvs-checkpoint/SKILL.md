@@ -110,7 +110,30 @@ Draft a commit message following these rules:
 - Add a body only if changes are complex (wrap at 72 chars)
 - Focus on WHAT changed and WHY, not how
 - Be as SHORT as possible while remaining descriptive
-- NEVER add "Co-Authored-By" lines or reference AI tools/assistants
+- AI disclosure follows `git_identity` in `.formalising/fvs-config.json`, and nothing else:
+  - `git_identity` missing, `disclosure` `null`, or `disclosure` `"none"`: add NO AI trailer and NO
+    `Co-Authored-By` line, and do not mention AI tools or assistants. This is the default.
+  - `disclosure` `"pipeline"` or `"custom"` with a valid `trailer`: append that exact `trailer` line
+    (for example `Co-authored-by: SWVF`) after a blank line at the end of the message, unchanged. Add no
+    other trailer. A valid trailer is one `Name: value` line: the name starts with a letter and has only
+    letters, digits and hyphens, a value follows the colon and one space, and there is no control character
+    anywhere (no line break, NUL or escape).
+  - `disclosure` `"pipeline"` or `"custom"` with any other `trailer`, also an empty one: do not repair it and
+    do not commit. Say what is wrong and stop.
+  - `/fvs:configure` (Advanced defaults, Project policies) edits `git_identity`. Do not change it here.
+
+Check who the commit will name before you propose it:
+
+```bash
+git var GIT_AUTHOR_IDENT
+git var GIT_COMMITTER_IDENT
+```
+
+These are the identities git will use, with `author.*`, `committer.*` and the `GIT_AUTHOR_*` and
+`GIT_COMMITTER_*` variables counted. Stop before the commit when either command fails, or when either one is
+anonymous: the name `agent`, or an address that ends in `docker.internal` or has no domain. When
+`git_identity` sets `user_name` and `user_email`, stop also when either one differs from them. Name the
+identity you found and send the user to `/fvs:configure`.
 
 Present the proposed message and staged diff to the user for approval:
 
@@ -121,18 +144,38 @@ checkpoint({framework}): {description}
 
 {body, only if needed}
 
+{the configured trailer line, only if git_identity discloses one}
+
 Staged files:
 {git diff --staged --stat output}
 
 Approve this commit message, or provide an alternative:
 ```
 
-Wait for user confirmation. If the user provides an alternative message, use that instead.
+Wait for user confirmation. If the user provides an alternative message, check the alternative again before
+you use it: the subject format above, no control character, and exactly the trailer that `git_identity`
+discloses, or none. Add a missing disclosed trailer, leave out any other AI trailer, show the final message
+when it differs from what the user wrote, and wait for a yes to it.
+
+With no user to ask, for example in a non-interactive run, commit only when the description was given and all
+the checks above pass. An unset or `null` `disclosure` adds no trailer. A missing or anonymous identity stops
+the run before the commit. Never choose an identity or a disclosure yourself.
 
 ## Step 5: Commit and confirm
 
+Pass the message on standard input with the quoted delimiter exactly as below. The shell then reads nothing in
+it, so `$()`, backticks and `$NAME` stay plain text. Never put the message inside quotes on the command line. If
+a line of the message is exactly `EOF`, use another word that is no line of the message, in both places.
+
 ```bash
-git commit -m "{approved message}"
+git commit -F - <<'EOF'
+{approved message}
+EOF
+```
+
+When the commit succeeded:
+
+```bash
 COMMIT_HASH=$(git rev-parse --short HEAD)
 ```
 
@@ -150,5 +193,8 @@ Progress: {complete}/{total} proof files complete, {gap_count} gaps remaining
 - [ ] Proof gap count tracked for progress reporting
 - [ ] Verification-related files staged automatically
 - [ ] Structured commit with framework-adaptive prefix created
+- [ ] The commit message carries exactly the trailer that `git_identity` discloses, or none, also when the user wrote the message
+- [ ] The author and the committer that git uses are not anonymous and match `git_identity` when it is set
+- [ ] The message reached git through a quoted heredoc, never inside quotes on the command line
 - [ ] Progress summary displayed
 </success_criteria>

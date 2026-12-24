@@ -719,7 +719,7 @@ describe('Upgrade from a release that shipped scripts this release no longer has
     install();
     const scripts = path.join(dir, 'scripts');
     assert.deepEqual(fs.readdirSync(scripts).sort(), shipped);
-    assert.equal(shipped.length, 21);
+    assert.equal(shipped.length, 22);
 
     const manifestPath = path.join(dir, MANIFEST);
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));

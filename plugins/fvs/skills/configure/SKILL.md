@@ -117,7 +117,9 @@ Never replace the whole file with a partial settings object.
 
 Add missing current-schema containers without deleting old settings: `stage_overrides`,
 `model_overrides`, `effort_overrides`, `spec_review`, and `crypto_review`. A missing top-level
-`native_decide` value defaults to `ask`; reject values outside `avoid | ask | allow`.
+`native_decide` value defaults to `ask`; reject values outside `avoid | ask | allow`. A missing
+`git_identity` reads as four `null` fields, which means not configured; do not write it unless the user
+sets it in this run.
 
 ## 2. Detect runtime, provider, and catalog
 
@@ -143,7 +145,7 @@ custom-answer path. Present at most these four choices:
 
 - **Profile** — choose `quality`, `balanced`, or `budget`.
 - **Stage overrides** — configure one exact canonical stage for the active runtime.
-- **Advanced defaults** — open agent-compatibility or review-default settings.
+- **Advanced defaults** — open agent-compatibility, review-default or project-policy settings.
 - **Save/exit** — preview, save, discard, or continue.
 
 If structured questions are unavailable, print the same numbered choices plus a notes/custom line,
@@ -181,7 +183,8 @@ stage.
 ## 5. Configure advanced defaults
 
 Use a submenu with at most four choices: **Agent compatibility**, **Review defaults**,
-**Proof policy**, **Back**.
+**Project policies**, **Back**. **Project policies** opens three choices: **Proof policy
+(`native_decide`)**, **Commit identity & disclosure (`git_identity`)**, **Back**.
 
 ### Agent compatibility
 
@@ -208,6 +211,48 @@ Choose the project-scoped top-level `native_decide` value:
 
 Default to `ask`. Explain that a command may confirm a one-run override, but a one-run choice never
 persists; only this configuration menu changes the stored policy.
+
+### Commit identity & disclosure
+
+Edit the top-level `git_identity` section, which `/fvs:auto-init` asks for once and `/fvs:checkpoint`
+reads:
+
+| Field | Meaning |
+|---|---|
+| `user_name`, `user_email` | The commit author for this repository, or `null` while unset. |
+| `disclosure` | `null` (unset, no AI trailer), `"none"`, `"pipeline"` or `"custom"`. |
+| `trailer` | The exact trailer line for `"pipeline"` and `"custom"`; `null` otherwise. |
+
+1. **Author.** Show the current `git config --get user.name` and `git config --get user.email`, and offer
+   them as the default only when they name a person or a team. Never offer or accept a container default
+   such as `agent <agent@<sandbox-host>.docker.internal>`, an address without a domain, or an empty value.
+2. **AI disclosure.** Ask which one applies:
+   - **Disclose nothing (`"none"`, default)**: commits carry no AI trailer.
+   - **Pipeline identity (`"pipeline"`)**: one trailer that names the pipeline, for example
+     `Co-authored-by: SWVF`.
+   - **Custom trailer (`"custom"`)**: one `Name: value` line in the user's own words.
+3. **Preview.** Show the exact `git_identity` JSON section, the exact trailer line (or "no trailer") and the
+   two git commands below. If `git config --local --get-all` shows another `user.name` or `user.email`, or more
+   than one, show the old and the new value and ask about the replacement. Check all four fields first: a
+   control character, comma, angle bracket or double quote in the author, or a trailer that is not one
+   `Name: value` line, is refused before anything is written. Stop also when the repository's `.git` folder or
+   its `config` file is a symbolic link or the file has a second name (a hard link).
+4. **Write, only after confirmation.** Change only `git_identity` and preserve every other key, unknown ones
+   and unknown nested ones included. Then set the author in the repository's own configuration:
+
+   ```bash
+   git config --local --replace-all user.name "$USER_NAME"
+   git config --local --replace-all user.email "$USER_EMAIL"
+   git var GIT_AUTHOR_IDENT
+   git var GIT_COMMITTER_IDENT
+   ```
+
+   The last two print the author and the committer that git will really use. When either one is anonymous or not
+   the confirmed identity, say which setting or variable overrides it (`author.*`, `committer.*`,
+   `GIT_AUTHOR_*`, `GIT_COMMITTER_*`) and do not report the identity as set.
+
+   Never run `git config --global` and never edit `~/.gitconfig`. Warn that linked worktrees share the
+   repository-local `.git/config`, so the change applies to all of them.
 
 ### Review defaults
 
@@ -244,8 +289,8 @@ Create `.formalising/` if needed, serialize with two-space indentation and a tra
 validate the complete JSON in a temporary file, then atomically replace
 `.formalising/fvs-config.json`. On validation or write failure, leave the old file untouched.
 
-Report runtime/provider, profile, stored `native_decide` policy, changed stage/agent/review
-settings, and precedence:
+Report runtime/provider, profile, stored `native_decide` policy, commit identity and disclosure when
+they changed, changed stage/agent/review settings, and precedence:
 
 1. explicit one-run selection;
 2. saved review value for review stages;
@@ -267,5 +312,6 @@ fail before dispatch with exact remediation.
 - [ ] Choice menus expose notes and reconfirm after notes change the preview.
 - [ ] Review defaults may remain null so opposite-runtime profile routing stays active.
 - [ ] `native_decide` is one of `avoid | ask | allow`, defaults to `ask`, and one-run overrides never persist.
+- [ ] `git_identity` was written and `git config --local` run only after the exact preview was confirmed; global git configuration was not touched.
 - [ ] Unknown config keys were preserved and malformed JSON was never overwritten.
 </success_criteria>

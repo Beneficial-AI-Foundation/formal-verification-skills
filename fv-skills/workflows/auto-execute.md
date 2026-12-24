@@ -326,6 +326,18 @@ Agents may open draft pull requests and edit a pull request body. They never pos
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and
 merges.
 
+## Optional sandbox-to-host boundary (experimental)
+
+Only when the owner set it up at `/fvs:auto-init`: a session in the sandbox writes a `pr-request`, `pause`,
+`seat-request` or `decision-request` file into the outbox in place of opening the pull request, and reads the reply in
+the inbox (`auto-seats.md`, "Sandbox-to-host boundary (experimental)"). The host checks commits and added lines in its own Git
+store, and nothing else. Never run the build check of step 3, Lake or any other build of the sandbox's code on the host:
+a build runs that code with the host's rights. Step 3 runs in the sandbox, in its clean worktree, and its result stays
+`sandbox-claimed` and unverified until the owner accepts it or a separate, isolated build environment repeats it. The owner approves the exact preview of each push and pull request edit. A refused review
+seat stays blocked and is never given to another provider, a report with a counterexample is held on the host, and no
+policy or deadline answers for the owner. On `parked`, stop and report the stop code; do not send the same evidence again.
+Without this setup, step 4 stays as it is.
+
 ## Probes
 
 No probe is needed for this pipeline. The optional API Coverage table of step 4 is its one use, and a

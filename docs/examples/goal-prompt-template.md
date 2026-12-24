@@ -92,6 +92,25 @@ Stop condition (counts as DONE for this turn):
   ruling. Never comment on GitHub, mark ready, or merge.
 ```
 
+## Optional: runs that use the experimental boundary
+
+Only when the owner set up `fvs-auto-boundary.mjs` (`experimental/v1`, opt-in; see the
+[sandbox setup skill](sandbox-setup-skill/SKILL.md), section 7), add these rules to either template. Without it,
+keep the handoff note as written above.
+
+```text
+Boundary rules:
+- Write each request as one new JSON file in <OUTBOX> (kinds: pause, pr-request, seat-request,
+  decision-request) and read the reply in <INBOX>. Never reuse a requestId for other content.
+- State only claims the host can check: full headSha and baseSha, exact added lines, exact markers. Report a
+  build only as buildClaim; it stays "sandbox-claimed", and the host never builds your code to check it.
+- On "bounced", correct the claim and send a new request. On "parked", stop with `PAUSED:` and the stop code.
+  Never send the same evidence again to get past a stop.
+- An unanswered question is not a yes. Go on only with packages that do not depend on it.
+- A refused review seat stays blocked. Never ask another provider in its place.
+- Never write an approval, a ruling or a classification into <OUTBOX>; the owner records those on the host.
+```
+
 ## Adapting across runtimes
 
 | Runtime | How to launch the template |

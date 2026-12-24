@@ -211,8 +211,11 @@ ssh -L 1455:localhost:1455 <name>.sbx
 ```
 
 Inside the sandbox session, sign in to each chosen CLI (`claude` then `/login`, `codex login`, or
-`agy`), configure git author identity (`git config --global user.name` and `user.email`) so commits
-carry the owner's author metadata, and install FVS 3.0.0 globally so every worktree shares one copy:
+`agy`) and install FVS 3.0.0 globally so every worktree shares one copy. Do not set a global git
+identity: `/fvs:auto-init` asks once for the commit author and the AI disclosure, records them as
+`git_identity` in `.formalising/fvs-config.json`, and sets `user.name` and `user.email` in the sandbox
+clone's own configuration, which its worktrees share. Commits then never carry the anonymous container
+identity (`agent <agent@<sandbox-host>.docker.internal>`). `/fvs:configure` changes it later.
 
 ```bash
 set -euo pipefail
@@ -353,3 +356,37 @@ MERGE_SHA="<owner-confirmed-spec-merge-sha>"
 git fetch --no-tags host "${MERGE_SHA}"   # or fetch the host ref carrying it (e.g. refs/remotes/origin/<BASE>)
 git cat-file -e "${MERGE_SHA}^{commit}"
 ```
+
+## 7. Optional: the experimental boundary protocol (on the host)
+
+Section 6 is the default handoff. `fvs-auto-boundary.mjs` (`experimental/v1`, opt-in) does the same checks from
+typed request files, keeps receipts, and publishes only what the owner approved by digest. It needs folders
+outside the checkout. Choose a `$BOUNDARY` folder outside `$PRIMARY`, mount `outbox` read-write and `inbox`
+read-only into the sandbox, and never mount `host-state` or `mirror.git`:
+
+```bash
+set -euo pipefail
+
+PRIMARY="/absolute/path/to/your/repo"
+BOUNDARY="/absolute/path/outside/your/repo/boundary"
+SANDBOX_NAME="my-project-sbx"
+
+mkdir "$BOUNDARY" "$BOUNDARY/outbox" "$BOUNDARY/inbox"
+mkdir -m 700 "$BOUNDARY/host-state"
+git init --bare "$BOUNDARY/mirror.git"
+
+# Repeat before each check: copy the run's branches, with the base commits they contain, into the host's own store.
+# --prune drops a branch that the sandbox deleted
+git --git-dir "$BOUNDARY/mirror.git" -c core.hooksPath=/dev/null fetch --prune --no-tags \
+  "ssh://${SANDBOX_NAME}.sbx${PRIMARY}/.sbx/repo" "+refs/heads/fvs/*:refs/heads/fvs/*"
+
+node <FVS_SCRIPTS>/fvs-auto-boundary.mjs doctor --outbox "$BOUNDARY/outbox" --inbox "$BOUNDARY/inbox" \
+  --host-state "$BOUNDARY/host-state" --checkout "$PRIMARY/.sbx/repo" --host-git "$BOUNDARY/mirror.git"
+```
+
+A timer may run `tick`, which verifies and previews and never publishes. The owner approves one preview digest at a
+time. Pushes, draft pull requests and body edits are the only operations; comments, reviews and merges are always
+refused. Build results from the sandbox stay `sandbox-claimed`: never run Lake or the build check on that code on the
+host, use a separate, isolated build environment when you want a second build. A report that holds a counterexample stays in
+`host-state` until the owner classifies it. The full rules are in
+[auto-seats.md](../../../fv-skills/references/auto-seats.md), "Sandbox-to-host boundary (experimental)".

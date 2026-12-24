@@ -138,6 +138,7 @@ describe('published FVS plugin package', () => {
       filesUnder(path.join(PLUGIN_ROOT, 'scripts')),
       [
         'fvs-execution.mjs', 'fvs-auto.mjs', 'fvs-auto-bundle.mjs', 'fvs-auto-agreement.mjs', 'fvs-auto-permissions.mjs', 'fvs-auto-push.mjs',
+        'fvs-auto-boundary.mjs',
         'fvs-checker.mjs',
         'fvs-build-check.mjs',
         'fvs-checker-build.mjs',

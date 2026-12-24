@@ -51,6 +51,12 @@
   "behavior": {
     "mode": "interactive"
   },
+  "git_identity": {
+    "user_name": null,
+    "user_email": null,
+    "disclosure": null,
+    "trailer": null
+  },
   "knowledge_bases": [],
   "issues": {
     "provider": null

@@ -142,6 +142,17 @@ printed. Never paste a recorded reason or a line of a log into a pull request bo
 one short line of code text, in which links, images, HTML, backticks, `@` mentions and issue references (so also
 closing keywords such as `Fixes #12`) do nothing.
 
+## Bodies that cross the sandbox boundary
+
+In the opt-in `experimental/v1` boundary mode (`fvs-auto-boundary.mjs`; `auto-seats.md`, "Sandbox-to-host boundary
+(experimental)") the pull request body travels as the `body` of a `pr-request`. Paste the sections above into it
+unchanged, as in the direct route. The preview shows the whole body as an `Untrusted Sandbox Claim`, the trust section
+included, because the host did not write it: it checks the commits, the added lines and the markers, and labels a build
+result `sandbox-claimed`. The host reads Git objects only. Never run the build check or Lake on the host to confirm the
+trust section, because a build runs the sandbox's code there. The section stays unverified until the owner accepts it, or
+until a separate, isolated build environment builds the same commit and its receipt agrees. The owner's approval covers the exact body, so any later change, also a
+regenerated section, needs a new preview and a new approval. Never put the text of a held counterexample report in a body.
+
 ## Size of the text
 
 The default markdown of both commands stays within 45 KB (45,000 bytes), so a pull request body can hold
