@@ -25,6 +25,25 @@ merge and the proof pull request").
    translation changes and better factored into lemmas. The statements do not change in either phase.
    A statement that turns out wrong or too weak is noted for a refactor pull request, never edited in
    a proof.
+
+   **`step` first.** For an `@[step]` goal, `unfold f` and then `step*`, or a `step with ... as ⟨...⟩` chain, is
+   the default from the first pass, in place of manual `rw [bind_ok]` chains. A caller's proof file imports its
+   callees' proof files, bottom-up and without cycles; add an import that a stub lacks, because `step` sees only
+   imported `@[step]` specs. Any other proof is fine in the first pass if `step` gets stuck. Before you open
+   the draft proof pull request, make one `step` pass over the proofs that do not use it. For each one that
+   still does not, record the blocking goal, or that its frozen contract is an equation that `step` cannot
+   apply. That record goes in the pull request body and never holds the draft back.
+
+   **Pinned Aeneas skills.** Point each worker to the guides of the project's own Aeneas version, in this order:
+   `.lake/packages/aeneas/.claude/skills/` (`<name>/SKILL.md`), then
+   `.lake/packages/aeneas/documentation/skills/` (`<name>.instructions.md`), then the snapshot
+   `${CLAUDE_PLUGIN_ROOT}/fv-skills/upstream/aeneas/`. A worker opens the relevant sections of
+   `aeneas-lean-core.instructions.md`, `aeneas-tactics-quickref.instructions.md` and
+   `proof-patterns.instructions.md` by heading, and FVS's own `tactic-usage.md` and `proof-strategies.md`. FVS
+   policy wins when upstream advice conflicts: trust boundaries, frozen statements, the clean-copy build
+   check, the bounded `LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}" nice -n 19 lake build`, and the
+   `native_decide` and `bv_decide` rules in step 2. `auto-execution.md`, "Worker brief rules", has the text for
+   the briefs.
 2. **Axioms.** Lean's three standard axioms are always fine, and so are the hand-written axioms that
    the statement's spec file lists. In a multi-crate run that holds only for axioms on the engine's
    allowed list (step 3): a statement that rests on an axiom about a function of another targeted
@@ -45,7 +64,10 @@ merge and the proof pull request").
    axiom citing that record is refused.
    `native_decide` and `bv_decide` are fine in scratch work, but the check refuses a statement that
    now rests on an axiom they add (their generated axioms, or Lean's `ofReduceBool` and `trustCompiler`)
-   and did not rest on it at the merged spec, so remove them before it runs. A statement that already
+   and did not rest on it at the merged spec, so remove them before it runs. Aeneas's `bv_tac` can
+   close a goal in its preprocessing with standard axioms only, and that is fine. When it falls back to the SAT
+   solver of `bv_decide`, it adds the same axiom, and the same rule holds. `#print axioms` shows which one
+   happened. A statement that already
    rested on one at the merged spec keeps it, and the receipt flags it (`flags`) instead of refusing:
    the owner accepted that spec as it was. `auto-top-specs.md`, "Assumptions and Trusted axioms", states
    the same rules for the spec author.

@@ -132,6 +132,9 @@ Upstream sources (both AeneasVerif):
   `CONTRIBUTING.md` + `.github/ISSUE_TEMPLATE/{bug_report,unsupported-language-feature}.md`.
 - Aeneas docs: `documentation/*.md` + `documentation/skills/*.instructions.md` (the source-of-truth
   files, NOT the symlinks) + `README.md` + `tests/README.md`.
+- Aeneas skill index: `<aeneas-repo>/.claude/skills/`, one folder per skill (`<aeneas-repo>` is the root of the
+  upstream repository). Its `SKILL.md` is usually a symlink to a file in `documentation/skills/`. List both
+  folders to find new skills; sync the content from the source file.
 - Tactic/Lean-syntax mapping: `fv-skills/upstream/aeneas/_sync-meta.json`
   (the `mapping` array + the `tactic_renames` table).
 
@@ -277,6 +280,23 @@ commit exists, otherwise read-only `gh api` / `curl`), computes a SECTION-LEVEL 
 sections via `merge_strategy` (`enrich` / `replace_section` / `defer`), checks the
 `tactic_renames` table, and PROPOSES each change for the user to approve / skip / edit. Snapshot and
 derived-reference writes remain separate from the final metadata write.
+
+The worker also looks for new skills. It lists `<aeneas-repo>/.claude/skills/` alongside `documentation/skills/` at
+`FROZEN_AENEAS_SHA` and applies these rules:
+
+1. **Resolve symlinks, then deduplicate.** The source of a symlinked `SKILL.md` is its target in
+   `documentation/skills/`. Index each source file once, however many folders lead to it. A `SKILL.md` that is a
+   regular file is its own source.
+2. **Record the exact path in `extraction_inputs`.** A source is new when no row has its repo-relative path as
+   `upstream_path`. Propose one row for it, with that exact path and a `snapshot_target` that no other row uses.
+3. **Put only a unique basename in `mapping`.** `mapping.upstream` holds a basename, not a path, and it must match
+   exactly one Aeneas row with disposition `sync`. Propose a mapping entry only when that holds.
+4. **Never map a shared basename.** When several regular files share one, such as several `SKILL.md` files, give each
+   row its own `snapshot_target` (`fv-skills/upstream/aeneas/<skill>.SKILL.md`) and disposition `review`, propose no
+   mapping entry for any of them, and report the collision to the user. A distinct snapshot name alone does not make
+   the basename unique.
+
+An approved entry follows the normal order: snapshot first, metadata last.
 
 ## Step 6: Fan out to fvs-doc-syncer in mode (b) extraction-docs
 

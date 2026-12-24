@@ -40,7 +40,18 @@ The parent provides a `<sync_mode>` tag. Execute the matching mode.
    FVS additions; `replace_section` = replace mapped sections; `defer` = no derived write).
 5. Check `tactic_renames`; propose any new old->new rename and, on approval, grep
    `fv-skills/ commands/ agents/` and update before adding the rename.
-6. PROPOSE each snapshot and derived change individually (current vs proposed, yes / skip / edit).
+6. List `<aeneas-repo>/.claude/skills/` alongside `documentation/skills/` at `FROZEN_AENEAS_SHA`
+   (`<aeneas-repo>` is the root of the upstream repository), and look for new skills:
+   - Resolve each symlinked `SKILL.md` to its target, and index each source file once. A regular `SKILL.md` is
+     its own source.
+   - For a source that no `extraction_inputs` row holds, propose one row with its exact repo-relative path as
+     `upstream_path` and a `snapshot_target` that no other row uses.
+   - `mapping.upstream` holds a basename that must match exactly one Aeneas row with disposition `sync`. Propose
+     a mapping entry only when that holds.
+   - When regular files share a basename, such as several `SKILL.md` files, never put it in `mapping.upstream`.
+     Give each row its own `snapshot_target` (`fv-skills/upstream/aeneas/<skill>.SKILL.md`) and disposition
+     `review`, and report the collision.
+7. PROPOSE each snapshot and derived change individually (current vs proposed, yes / skip / edit).
    Write only approved changes. Verify approved snapshots and derived targets. Do not update
    `_sync-meta.json` in this mode; return verified hashes and proposed metadata to the parent.
 </mode>

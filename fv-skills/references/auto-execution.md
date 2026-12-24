@@ -57,6 +57,36 @@ claim. The evidence named here is what the orchestrator keeps.
   with `;`, and never filter the build's output through a pipe in a way that hides its exit status.
   Keep the build's exit status and its full log as evidence, and quote the status in the report. Use
   a hash, never two equal file sizes, for a claim that a build is reproducible.
+- **A compiled file is the evidence for a proof.** Compile the whole file with `lake env lean FILE`, or run
+  `LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}" nice -n 19 lake build`. A tactic run on one goal, or an editor with
+  no red marks, is not evidence: a partial run can skip the termination check.
+- **Read the pinned Aeneas skills.** Look in `.lake/packages/aeneas/.claude/skills/` (`<name>/SKILL.md`), then
+  `.lake/packages/aeneas/documentation/skills/` (`<name>.instructions.md`), then the snapshot
+  `~/.claude/fv-skills/upstream/aeneas/`. Open the relevant sections of `aeneas-lean-core.instructions.md`,
+  `aeneas-tactics-quickref.instructions.md` and `proof-patterns.instructions.md` by heading; do not paste whole
+  files into the brief. FVS policy wins when that advice conflicts. The FVS trust boundaries, frozen statements,
+  clean-copy build check, bounded builds, and `native_decide` and `bv_decide` rules stand. For example, some
+  upstream skills forbid `lake build` during development and use `native_decide`: FVS allows the bounded build,
+  and its build check refuses a new native-decision axiom.
+- **Use `step` first.** On an `@[step]` goal, start with `unfold f`, then `step*` or a `step with g_spec as ⟨x, hx⟩`
+  chain. `tactic-usage.md` has the six rules for `step*`, and `proof-strategies.md` says which style fits
+  which function. Complete first, improve later: any proof is fine in the first pass. Before the proof pull
+  request opens, make a `step` pass, and record the blocking goal, or the frozen equation-shaped contract, for each
+  proof that still cannot use `step`. This never blocks the draft.
+- **Import the callees' proofs.** A caller's proof file imports the proof files of its callees, bottom-up and
+  without cycles. Without the import, `step` does not find their `@[step]` specs, and the worker proves them again.
+- **Share the adapters.** Put reusable `@[step]` adapters for common external assumptions (logging, formatting,
+  deref) in one file, `Proofs/Lemmas/StepAdapters.lean`, that the proof files import. Keep this helper there for
+  a contract that is an equation about an earlier call's result:
+
+  ```lean
+  theorem spec_with_eq {α : Type} {m : Result α} {p : α → Prop} (h : m ⦃ r => p r ⦄) :
+      m ⦃ r => m = ok r ∧ p r ⦄ := by
+    cases m <;> simp_all [Std.WP.spec_ok]
+  ```
+
+  It needs `open Aeneas Aeneas.Std Result`. `step with spec_with_eq h as ⟨r, h_eq, h_post⟩` then keeps the
+  equation `h_eq : m = ok r` next to the postcondition.
 - **Test vectors.** Take every vector from the project repository or from an official source, such
   as a standard or a vendor's published test suite, and name the source next to the vector. Never
   write a vector from memory. Add a negative control: one case with a changed input that must give a

@@ -76,6 +76,21 @@ translation (Aeneas, Charon and the Lean backend) is trusted by every statement 
 A patch changes generated code and is not an axiom, so the records table shows no per-statement link
 for it. An open or blocked record is shown next to every spec file whose statements reach it.
 
+### Opaque passthroughs
+
+A theorem whose docstring carries the label `opaque-passthrough` proves only thin translated logic, such as
+forwarding or dereferencing. Its main postcondition comes from a contract that the theorem assumes for an opaque
+callee. That contract is a hypothesis, so it does **not** appear in `#print axioms`, and the trust section
+cannot count it. The person or agent who writes the pull request body states the count, outside the pasted section:
+
+- In the **spec** pull request, give two numbers: the `opaque-passthrough` theorems, and the other statements.
+  List each passthrough with its opaque callee and the contract it assumes.
+- In the **proof** pull request, report the same two numbers for the proved theorems. Never add passthroughs to
+  the count of proved logic.
+
+Take the numbers from the docstring labels, not from memory. For example, "40 theorems proved: 34 about
+translated logic, 6 `opaque-passthrough`".
+
 For the spec pull request, `rulings` prints the claims that need a ruling before any proof starts:
 
 ```text

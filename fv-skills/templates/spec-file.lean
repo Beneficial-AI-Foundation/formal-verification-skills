@@ -20,7 +20,7 @@ import {PROJECT}.Defs
 Source: "{RUST_CRATE}/src/{RUST_MODULE_PATH}"
 -/
 
-open Aeneas.Std Result
+open Aeneas Aeneas.Std Result
 namespace {LEAN_NAMESPACE}
 {OPEN_STATEMENTS}
 
@@ -42,8 +42,8 @@ natural language specs:
 @[step]
 theorem {FUNCTION_NAME}_spec ({PARAMS})
     ({PRECONDITIONS}) :
-    {EXISTS_RESULT} {LEAN_FUNCTION_CALL} = ok {RESULT_BINDING} {AND}
-    {POSTCONDITIONS} := by
+    {LEAN_FUNCTION_CALL} ⦃ (result : {RESULT_TYPE}) =>
+      {POSTCONDITIONS} ⦄ := by
   sorry
 
 end {LEAN_NAMESPACE}
@@ -88,16 +88,19 @@ Project-specific struct types are mapped by Aeneas in Types.lean.
 ### {PRECONDITIONS}
 Hypotheses about input bounds, derived from careful Rust source analysis
 (see lean-spec-conventions.md, "Choosing bound values"). Common patterns:
-  - Array element bounds: (h_bounds : forall i < N, a[i]!.val < 2 ^ K)
+  - Array element bounds: (h_bounds : ∀ i < N, a[i]!.val < 2 ^ K)
   - Scalar bounds: (h_bound : x.val < LIMIT)
   - Non-zero: (h_nz : x.val != 0)
 Name preconditions h_bounds_a, h_bounds_b, etc. for clarity.
 
 ### {POSTCONDITIONS}
 Properties the result must satisfy. Common patterns:
-  - Element-wise bounds: (forall i < N, result[i]!.val < 2 ^ K)
+  - Element-wise bounds: (∀ i < N, result[i]!.val < 2 ^ K)
   - Mathematical via interpretation function: InterpFn result % C = expected % C
   - Boolean: result.val = 1#u8 <-> condition
+  - Rust Result, Option or enum: one exhaustive `match result with`, every constructor covered
+Do not restate the function body, and do not assume the conclusion
+(see lean-spec-conventions.md, "anti_patterns").
 Use project-specific interpretation functions and constants from the definitions file.
 
 ### Natural Language Block
@@ -153,7 +156,7 @@ Subtracts two field elements with a bias that prevents underflow.
 Source: "curve25519-dalek/src/backend/serial/u64/field.rs"
 -/
 
-open Aeneas.Std Result
+open Aeneas Aeneas.Std Result
 namespace curve25519_dalek.backend.serial.u64.field.SubShared0FieldElement51SharedAFieldElement51FieldElement51
 open curve25519_dalek.backend.serial.u64.field.FieldElement51
 
@@ -175,11 +178,11 @@ natural language specs:
 
 @[step]
 theorem sub_spec (a b : Array U64 5#usize)
-    (h_bounds_a : forall i < 5, a[i]!.val < 2 ^ 63)
-    (h_bounds_b : forall i < 5, b[i]!.val < 2 ^ 54) :
-    exists d, sub a b = ok d /\
-    (forall i < 5, d[i]!.val < 2 ^ 52) /\
-    (Field51_as_Nat d + Field51_as_Nat b) % p = Field51_as_Nat a % p := by
+    (h_bounds_a : ∀ i < 5, a[i]!.val < 2 ^ 63)
+    (h_bounds_b : ∀ i < 5, b[i]!.val < 2 ^ 54) :
+    sub a b ⦃ (d : Array U64 5#usize) =>
+      (∀ i < 5, d[i]!.val < 2 ^ 52) /\
+      (Field51_as_Nat d + Field51_as_Nat b) % p = Field51_as_Nat a % p ⦄ := by
   sorry -- proof omitted for template; see Sub.lean for full proof
 
 end curve25519_dalek.backend.serial.u64.field.SubShared0FieldElement51SharedAFieldElement51FieldElement51

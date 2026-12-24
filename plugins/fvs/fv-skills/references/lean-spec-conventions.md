@@ -124,20 +124,32 @@ composition via the `step` tactic.
 theorem function_name_spec (param1 : Type1) (param2 : Type2)
     (h_precondition1 : precondition_expression)
     (h_precondition2 : precondition_expression) :
-    ∃ result, function_name param1 param2 = ok result ∧
-    postcondition_1 ∧
-    postcondition_2 ∧
-    postcondition_3 := by
+    function_name param1 param2 ⦃ (result : ResultType) =>
+      postcondition_1 ∧
+      postcondition_2 ∧
+      postcondition_3 ⦄ := by
   sorry
 ```
+
+This is the built-in default. A recorded target style guide overrides its names and layout.
 
 Key structural requirements:
 - **`@[step]` attribute**: Registers the theorem for use by the `step` tactic.
   Without this, callers cannot automatically apply this spec.
-- **Existential result**: `∃ result, ... = ok result ∧ ...` proves the function does not
-  panic and binds the return value.
+- **Name**: `<function>_spec`, inside the function's extracted namespace.
+- **Hoare triple**: `f args ⦃ (result : T) => ... ⦄` proves the function does not panic and
+  binds the return value with its type. Do not write the older equation form
+  `∃ result, f args = ok result ∧ ...`: `step` works on triples.
 - **Conjunction of postconditions**: Each property is a separate conjunct for easy
   extraction by callers.
+- **Exhaustive `match`**: When the function returns a Rust `Result`, `Option` or another enum,
+  the postcondition is one `match result with` that covers every constructor.
+- **One tagged theorem per function**: Add an untagged equation (`f args = fail e`) only for a
+  panic or failure path, which a triple cannot express.
+- **External contracts as triples**: Assume `∀ x, Pre x → g x ⦃ r => P x r ⦄` for an external
+  function `g`, so that `step` can apply the assumption directly.
+- **Bottom-up imports**: A caller's file imports the files of its callees' specs, without
+  cycles. `step` sees only the `@[step]` theorems that are imported.
 - **Hypothesis naming**: Prefix with `h_` (e.g., `h_bounds_a`, `h_qX_bounds`).
 
 **Real example -- FieldElement51::add:**
@@ -147,9 +159,9 @@ Key structural requirements:
 theorem add_spec (a b : Array U64 5#usize)
     (ha : ∀ i < 5, a[i]!.val < 2 ^ 53)
     (hb : ∀ i < 5, b[i]!.val < 2 ^ 53) :
-    ∃ result, add a b = ok result ∧
-    (∀ i < 5, result[i]!.val = a[i]!.val + b[i]!.val) ∧
-    (∀ i < 5, result[i]!.val < 2 ^ 54) := by
+    add a b ⦃ (result : Array U64 5#usize) =>
+      (∀ i < 5, result[i]!.val = a[i]!.val + b[i]!.val) ∧
+      (∀ i < 5, result[i]!.val < 2 ^ 54) ⦄ := by
   unfold add
   step*
 ```
@@ -246,8 +258,8 @@ signature approach handles this iteratively:
 ```lean
 -- Try the direct signature first
 @[step]
-theorem f_spec (x : T) : ∃ r, f x = ok r ∧ P r := by
-  unfold f; step
+theorem f_spec (x : T) : f x ⦃ (r : R) => P r ⦄ := by
+  unfold f; step*
 ```
 
 **Step 2:** If unprovable, analyze why. Common issues:
@@ -262,8 +274,7 @@ theorem f_spec (x : T) : ∃ r, f x = ok r ∧ P r := by
 @[step]
 theorem f_spec (x : T)
     (h_bounds : ∀ i < n, x[i]!.val < bound) :
-    ∃ r, f x = ok r ∧
-    Interpret r % p = expected % p := by
+    f x ⦃ (r : R) => Interpret r % p = expected % p ⦄ := by
   ...
 ```
 
@@ -323,19 +334,21 @@ well enough to formalize it.
 -- WRONG: no preconditions (will fail on overflow)
 @[step]
 theorem add_spec (a b : Array U64 5#usize) :
-    ∃ result, add a b = ok result ∧ ... := by sorry
+    add a b ⦃ (result : Array U64 5#usize) => ... ⦄ := by sorry
 
 -- CORRECT: state the bounds that prevent overflow
 @[step]
 theorem add_spec (a b : Array U64 5#usize)
     (ha : ∀ i < 5, a[i]!.val < 2 ^ 53)
     (hb : ∀ i < 5, b[i]!.val < 2 ^ 53) :
-    ∃ result, add a b = ok result ∧ ... := by sorry
+    add a b ⦃ (result : Array U64 5#usize) => ... ⦄ := by sorry
 ```
 
-Without preconditions, the theorem is either unprovable (because overflow can occur)
-or vacuously true (because the function returns an error). Both are useless. State
-the bounds that the Rust code implicitly relies on.
+Without preconditions, this triple is false, so it is unprovable: overflow can occur, and a call that
+fails falsifies a triple, even `fn args ⦃ _ => True ⦄`. The guarded equation form
+`fn args = ok r → P args r` hides the same gap: on such an input it is trivially
+or vacuously true (because the function returns an error). That is why a guarded contract needs a returning
+witness (see below). State the bounds that the Rust code implicitly relies on.
 
 ## Do not mix element-wise and mathematical postconditions without both
 
@@ -351,12 +364,89 @@ Field51_as_Nat result % p = (Field51_as_Nat a + Field51_as_Nat b) % p
 Omitting the element-wise bounds makes the spec unusable as a precondition for downstream
 functions. Omitting the mathematical property makes the spec meaningless for correctness.
 
+## Do not restate the function body
+
+```lean
+-- WRONG: `wrapper x` is defined as `inner x`, so this repeats the code
+theorem wrapper_spec (x : U32) : wrapper x = inner x := rfl
+
+-- CORRECT: state the documented result
+@[step]
+theorem wrapper_spec (x : U32) (h_x : x.val < U32.max) :
+    wrapper x ⦃ (result : U32) => result.val = x.val + 1 ⦄ := by sorry
+
+-- VALID: a genuine accessor equality, because this is the whole documented behaviour
+@[step]
+theorem capacity_spec (b : Buffer) :
+    capacity b ⦃ (result : Usize) => result = b.capacity ⦄ := by sorry
+```
+
+The same rule covers one unfolded branch of a derived `eq`, `cmp` or `clone` when a full spec covers
+the type. The reviewer enforces it. The style checker does not look for `:= rfl`.
+
+## Do not write pure bind-propagation failure lemmas
+
+```lean
+-- WRONG: this is `bind (fail e) _ = fail e`, which holds for every caller
+theorem caller_fails (h : callee x = fail e) : caller x = fail e := by simp [caller, h]
+
+-- VALID: the Rust code catches the failure and returns a default value
+@[step]
+theorem parse_or_zero_spec (s : Slice U8) (h_bad : ¬ IsNumber s) :
+    parse_or_zero s ⦃ (result : U32) => result.val = 0 ⦄ := by sorry
+```
+
+## Do not let a hypothesis carry the conclusion
+
+```lean
+-- WRONG: `h` is the conclusion
+theorem sort_spec (v : Vec U32) (h : sort v ⦃ r => Sorted r ⦄) : sort v ⦃ r => Sorted r ⦄ := h
+
+-- WRONG: `ext.digest` is opaque, and a docstring that says only "`digest_all` computes the hash of its
+-- input" does not say that the result is assumed
+
+-- VALID: a labelled opaque passthrough
+/-- **Spec theorem for `hash::digest_all`**
+
+Claim: `conditional`, `opaque-passthrough`.
+Opaque callee: `ext.digest`. Assumed contract: `DigestContract` (the result is `Spec.hash` of the input).
+Proved here: only that `digest_all` passes the whole slice to `ext.digest` and returns its result. -/
+@[step]
+theorem digest_all_spec (h_digest : DigestContract ext.digest) (input : Slice U8) :
+    digest_all input ⦃ (result : Array U8 32#usize) =>
+      result.val = Spec.hash input.val ⦄ := by sorry
+```
+
+An assumed contract is a hypothesis, so it does not appear in `#print axioms`. The label is the only
+place where a reader sees it.
+
+## Do not use a vacuous hypothesis set or a weak witness
+
+```lean
+-- WRONG: no `x` satisfies both hypotheses, so the theorem says nothing. Treat it as false.
+theorem f_spec (x : U32) (h_lo : 10 < x.val) (h_hi : x.val < 5) : f x ⦃ (r : U32) => ... ⦄
+
+-- WRONG: `fun _ => fail .panic` satisfies this witness
+example : ∃ g : U32 → Result U32, ∀ x r, g x = ok r → r.val = x.val :=
+  ⟨fun _ => fail .panic, by simp⟩
+
+-- CORRECT: a returning witness. The domain is inhabited and every call in it returns.
+example : ∃ g : U32 → Result U32,
+    (∀ x r, g x = ok r → r.val = x.val) ∧
+    (∃ x : U32, x.val < 10) ∧
+    (∀ x : U32, x.val < 10 → ∃ r, g x = ok r) :=
+  ⟨fun x => ok x, by simp, ⟨0#u32, by simp⟩, by simp⟩
+```
+
+Give one shared returning witness for each contract family. A spec that adds hypotheses of its own also needs a
+returning witness for its full hypothesis set, shared and local together, in one model.
+
 </anti_patterns>
 
 <summary>
 Specification conventions enforce a uniform structure across all proof files:
 deterministic path mapping from Rust modules to Lean spec files, the `@[step]` theorem
-shape with existential result and conjunctive postconditions, project-specific interpretation
+shape with a `⦃ (result : T) => ... ⦄` postcondition, project-specific interpretation
 functions for bridging implementation-level values to mathematical ones, and explicit
 precondition bounds (derived from Rust source analysis) that prevent overflow. Following
 these conventions makes specs composable -- each proven theorem becomes a building block

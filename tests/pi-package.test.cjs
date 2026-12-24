@@ -15,6 +15,15 @@ function skillNames() {
     .sort();
 }
 
+// The skill folder of the Aeneas package is a project path, not a leaked Claude install path. Only these exact
+// paths are allowed: the pinned package in every skill, and the upstream repository in the sync skill alone.
+const PINNED_SKILLS = '`.lake/packages/aeneas/.claude/skills/`';
+const UPSTREAM_SKILLS = '`<aeneas-repo>/.claude/skills/`';
+function leaksClaudePath(name, raw) {
+  const rest = raw.replaceAll(PINNED_SKILLS, '');
+  return (name === 'fvs-sync-aeneas-verif' ? rest.replaceAll(UPSTREAM_SKILLS, '') : rest).includes('.claude/');
+}
+
 describe('Pi package', () => {
   it('is discoverable and ships its generated skills', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -56,9 +65,21 @@ describe('Pi package', () => {
       const raw = fs.readFileSync(path.join(PI_SKILLS_ROOT, name, 'SKILL.md'), 'utf8');
       assert.match(raw, new RegExp(`^name: ${name}$`, 'm'));
       assert.ok(raw.includes('<pi_package_runtime>'));
-      assert.ok(!raw.includes('.claude/'));
+      assert.ok(!leaksClaudePath(name, raw), `${name}: leaked .claude/ path`);
       assert.ok(!raw.includes('CLAUDE_PLUGIN_ROOT'));
     }
+  });
+
+  it('allows only the exact Aeneas skill folders, and the upstream one only in the sync skill', () => {
+    const SYNC = 'fvs-sync-aeneas-verif', OTHER = 'fvs-lean-verify';
+    for (const name of [SYNC, OTHER]) {
+      assert.equal(leaksClaudePath(name, PINNED_SKILLS), false, name);
+      for (const leak of ['`.claude/skills/`', '`~/.claude/skills/`', '`.lake/packages/aeneas/.claude/settings.json`']) {
+        assert.equal(leaksClaudePath(name, `${PINNED_SKILLS} ${leak}`), true, `${name}: ${leak}`);
+      }
+    }
+    assert.equal(leaksClaudePath(SYNC, UPSTREAM_SKILLS), false);
+    assert.equal(leaksClaudePath(OTHER, UPSTREAM_SKILLS), true);
   });
 
   it('documents Pi-native entry points and package updates', () => {

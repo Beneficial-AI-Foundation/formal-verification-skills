@@ -173,6 +173,15 @@ Read and inline reference files before dispatch:
 - fv-skills/references/lean-spec-conventions.md (spec structure expectations)
 - complete target repository style guide (hard constraint)
 
+**Pinned Aeneas skills.** Name in both subagent prompts the first of these folders that exists:
+`.lake/packages/aeneas/.claude/skills/` (`<name>/SKILL.md`), `.lake/packages/aeneas/documentation/skills/`
+(`<name>.instructions.md`), then the snapshot `~/.claude/fv-skills/upstream/aeneas/`. The subagents open the
+relevant sections of `aeneas-lean-core.instructions.md`, `aeneas-tactics-quickref.instructions.md` and
+`proof-patterns.instructions.md` on demand, by heading; do not inline whole files. FVS policy wins when that
+advice conflicts: trust boundaries, frozen statements, clean-copy build checks, the bounded build
+(`LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}" nice -n 19 lake build`), and the `native_decide` and `bv_decide`
+rules (the FC audit rejects `Lean.ofReduceBool`).
+
 Also inline the notes in the actual researcher prompt, with the warning inside the prompt so it
 crosses the subagent boundary:
 
@@ -197,6 +206,8 @@ Researcher tasks:
 5. Identify which tactics are most likely to work for each sorry
 6. Recommend an order to tackle sorry (easiest first, or dependency order)
 7. Identify guide-compliant local proof/namespace idioms
+8. Read the relevant sections of the pinned Aeneas skills, and check that the `@[step]` specs of the callees
+   are imported, so that `step`/`step*` can use them
 
 Expected output: Structured findings with sorry analysis, tactic recommendations,
 related proof examples, and recommended order. Ends with `## RESEARCH COMPLETE`.

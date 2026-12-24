@@ -45,6 +45,7 @@ function usage() {
       '',
       'Usage:',
       '  node fvs-lean-style-check.mjs discover [--root DIR] [--config FILE]',
+      '       [--style-guide FILE]',
       '  node fvs-lean-style-check.mjs check FILE [--root DIR] [--config FILE]',
       '       [--style-guide FILE] [--baseline FILE]',
       '       [--max-line-length N] [--max-qualified-dots N]',

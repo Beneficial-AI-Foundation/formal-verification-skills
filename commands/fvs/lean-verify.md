@@ -218,6 +218,19 @@ SPEC_CONVENTIONS=$(cat ~/.claude/fv-skills/references/lean-spec-conventions.md)
 All three must be captured as content strings for inlining into subagent prompts. Inline the target
 style guide separately into both prompts; do not rely on the research summary to preserve it.
 
+Also find the Aeneas skills that match the project's pinned version. Set `AENEAS_SKILLS_DIR` to the first of
+these folders that exists:
+
+1. `.lake/packages/aeneas/.claude/skills/` (one `<name>/SKILL.md` per skill)
+2. `.lake/packages/aeneas/documentation/skills/` (`<name>.instructions.md`)
+3. `~/.claude/fv-skills/upstream/aeneas/` (the FVS snapshot, `<name>.instructions.md`)
+
+Pass the folder, not the file contents. The subagents read the sections they need of
+`aeneas-lean-core.instructions.md`, `aeneas-tactics-quickref.instructions.md` and
+`proof-patterns.instructions.md` by heading. FVS policy wins when that advice conflicts: trust boundaries,
+frozen statements, clean-copy build checks, the bounded build, and the `native_decide` and `bv_decide` rules
+(the cheat audit rejects `Lean.ofReduceBool`).
+
 ## Step 5: Count Sorry in Spec File
 
 ```bash
@@ -260,6 +273,7 @@ $LAKE_BUILD_GUIDE
 </lake_build_guide>
 
 <spec_file_path>$SPEC_FILE</spec_file_path>
+<aeneas_skills_dir>$AENEAS_SKILLS_DIR</aeneas_skills_dir>
 <spec_content>
 $SPEC_FILE_CONTENT
 </spec_content>
@@ -295,6 +309,8 @@ Tasks:
 5. Identify which tactics are most likely to work for each sorry
 6. Recommend an order to tackle sorry (easiest first, or dependency order)
 7. Identify target-guide-compliant local tactic and namespace idioms
+8. Read the relevant sections of the skills in aeneas_skills_dir (FVS policy wins on a conflict), and
+   check that the @[step] specs of the callees are imported, so that step/step* can use them
 
 Return with ## RESEARCH COMPLETE and a separate <lesson_candidates> block using the shared
 candidate contract, or `none`."
@@ -361,6 +377,7 @@ diagnostics, or the user's answer)
 </feedback>
 
 <deadline_epoch>$DEADLINE_EPOCH</deadline_epoch>
+<aeneas_skills_dir>$AENEAS_SKILLS_DIR</aeneas_skills_dir>
 
 Prove every sorry in the spec. Choose the order and size of each step. Revise your own earlier
 proof steps and helper lemmas freely. Write only the spec file and put helper lemmas there.
@@ -368,7 +385,9 @@ Check every change with lean_diagnostic_messages and lean_goal. Before returning
 LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}" nice -n 19 lake build
 The parent runs the mechanical style gate after you return; do not run the style checker.
 Never ask for approval or for compile results.
+For an @[step] goal, start with unfold f, then step* or a chain of step with g_spec as ⟨x, hx⟩.
 Useful tactics include have, calc, step, unfold, simp, ring, field_simp, agrind, scalar_tac.
+Read the sections you need of the skills in aeneas_skills_dir; the rules below win on a conflict.
 Do not edit the theorem name or statement. Follow the target style guide as a hard constraint:
 no new over-limit line and no ordinary identifier with three or more namespace dots.
 Do not use sorry, admit, native_decide, axiom, implemented_by, extern, @[csimp], unsafe or

@@ -119,6 +119,11 @@ Record only the missing owner choices, using the current applicable evidence for
 - the observer set, named once: what a caller or user of the target can see and therefore must not be
   able to tell apart after a source patch (return values, errors as callers match them, external
   effects, panic occurrence and the file and line a panic reports), and what is deliberately not observed;
+- the spec style guide that every Lean statement follows. Look for one in the project first:
+  `node "$HOME/.claude/scripts/fvs-lean-style-check.mjs" discover --root . --config .formalising/fvs-config.json`
+  finds a file such as `doc/STYLE_GUIDE.md`. Add `--style-guide FILE` for a guide under another name, such as
+  `SPEC-STYLE.md`. Offer what it finds, or the built-in default when it answers `fallback`. If it reports
+  several guides, ask the owner which one applies;
 - concurrent workers (default 3) and an optional explicitly chosen total budget (new choices use no
   elapsed budget);
 - the repository the draft pull requests go to: the project's own repository, never an upstream, and
@@ -174,7 +179,7 @@ The closed envelope is:
     },
     "contextVersion": 1,
     "boundaries": ["<explicit boundary>"],
-    "conventions": ["<agreed convention>"],
+    "conventions": ["<agreed convention>", "Spec style guide: <path, or built-in default (SPQR @[step])>"],
     "layout": "single-crate",
     "claims": ["<claim to establish>"],
     "trust": ["<trust and axiom policy>"],
@@ -221,6 +226,13 @@ entry that starts with the fixed prefix `Observer set:`, listing what is observe
 observed:`, what is not. Name it once, here; later equivalence gates and patch reviews cite this entry
 instead of defining "observable" again. A project that has no auto agreement states the same set in an
 `observer-set.md` file in the target's extraction workspace directory (`<extract_workspace>/<target>/`).
+
+Record the spec style guide the same way, as one `conventions` entry with no payload key of its own: either
+`Spec style guide: <path>`, with the path from the project root, or
+`Spec style guide: built-in default (SPQR @[step])`. The built-in default is the style of
+`SparsePostQuantumRatchet-verify`: one `@[step]` theorem `<function>_spec` per Rust function, with a
+`⦃ (result : T) => ... ⦄` postcondition. `/fvs:auto-top-specs` reads this entry. A recorded project guide wins over
+the default.
 
 Prepare the actual payload and present its exact content/version in the initial discussion. The
 drafting helper `fvs-auto-agreement.mjs`, installed next to the engine, builds it: the choices, the
