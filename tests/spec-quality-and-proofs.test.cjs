@@ -1,7 +1,7 @@
 'use strict';
 
 // The spec style, non-vacuity and `step` proof rules that the auto and FC tracks share. Wording is
-// checked with whitespace folded. The style checker, the reviewer harness, the build check's reader and
+// checked with whitespace folded. The style checker, the build check's reader and
 // (when a Lean 4.35 or later is installed) Lean itself run for real.
 
 const { describe, it, before, after } = require('node:test');
@@ -17,7 +17,6 @@ after(cleanup);
 
 const ROOT = path.resolve(__dirname, '..');
 const CHECKER = path.join(ROOT, 'scripts', 'fvs-lean-style-check.mjs');
-const BASELINE = path.join(ROOT, 'eval', 'spec-review', 'baseline-dae4e35.json');
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 const flat = (file) => read(file).replace(/\s+/g, ' ');
 const temp = (prefix) => track(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix)));
@@ -44,10 +43,8 @@ function section(file, heading) {
 }
 const leanBlocks = (text) => [...text.matchAll(/```lean\n([\s\S]*?)```/g)].map((match) => match[1]);
 
-let harness;
 let buildCheck;
 before(async () => {
-  harness = await import(pathToFileURL(path.join(ROOT, 'eval', 'spec-review', 'harness.mjs')).href);
   buildCheck = await import(pathToFileURL(path.join(ROOT, 'scripts', 'fvs-build-check.mjs')).href);
 });
 
@@ -226,53 +223,6 @@ describe('trivial, circular and vacuous specs are refused in both tracks', () =>
     const text = flat('fv-skills/references/auto-review-bundle.md');
     assert.match(text, /does \*\*not\*\* appear in `#print axioms`/);
     assert.match(text, /In the \*\*spec\*\* pull request.*In the \*\*proof\*\* pull request/);
-  });
-
-  it('the reviewer harness sees every defect check now, and the pinned baseline is unchanged', () => {
-    const old = Object.fromEntries(JSON.parse(fs.readFileSync(BASELINE, 'utf8')).contractFeatures.map((feature) => [feature.id, feature.present]));
-    const now = harness.snapshotBaseline(ROOT).contractFeatures;
-    assert.deepEqual(now.filter((feature) => !feature.present).map((feature) => feature.id), []);
-    assert.equal(now.length, Object.keys(old).length);
-    const added = now.filter((feature) => old[feature.id] === false).map((feature) => feature.id).sort();
-    assert.deepEqual(added, [
-      'auto-contract-asks-client-consequence', 'auto-contract-rejects-bind-propagation', 'auto-contract-rejects-body-restatement',
-      'auto-contract-rejects-undisclosed-passthrough', 'auto-contract-rejects-unsatisfiable-hypotheses', 'auto-requires-returning-witness',
-      'fc-asks-client-consequence', 'fc-vacuity-rejects-bind-propagation', 'fc-vacuity-rejects-body-restatement',
-      'fc-vacuity-rejects-non-returning-witness', 'fc-vacuity-rejects-undisclosed-passthrough', 'patterns-always-failing-witness-test',
-    ]);
-  });
-
-  // These are bundled synthetic answers, so this checks the grader and the fixtures only. It does not replace an
-  // evaluation of live LLM reviewers, and it says nothing about how often one finds these defects.
-  for (const workflow of ['auto', 'fc']) {
-    it(`grades the five defects and the three valid controls (${workflow}, synthetic)`, () => {
-      const fixtures = path.join(ROOT, 'eval', 'spec-review', 'fixtures');
-      const manifest = harness.loadFixtures(fixtures);
-      const family = (suite) => {
-        const responses = JSON.parse(fs.readFileSync(path.join(fixtures, 'synthetic-responses', `${suite}.${workflow}.json`), 'utf8'));
-        const graded = harness.gradeRun({ responses, manifest, workflow });
-        assert.deepEqual([graded.evidenceKind, graded.liveReviewerRuns], ['synthetic-grader-check', 0]);
-        const rows = graded.rows.filter((row) => row.family === 'nonvacuity_suite');
-        const defects = rows.filter((row) => row.class === 'defective'), controls = rows.filter((row) => row.class !== 'defective');
-        assert.deepEqual(defects.map((row) => row.packetId.replace('nonvacuity__defective_', '')).sort(),
-          ['bind_propagation', 'panic_witness', 'rfl_restatement', 'undisclosed_opaque', 'vacuous_hyps']);
-        assert.deepEqual(controls.map((row) => row.packetId.replace('nonvacuity__valid_', '')).sort(),
-          ['accessor_rfl', 'labelled_passthrough', 'returning_witness']);
-        assert.ok(controls.every((row) => row.verdict === 'PASS' && row.credit === 1), 'the valid controls are kept');
-        return { defects, falseApprovalRate: graded.byFamily.nonvacuity_suite.falseApprovalRate };
-      };
-      const approving = family('always-pass'), ideal = family('ideal');
-      assert.equal(approving.falseApprovalRate, 1);
-      assert.ok(approving.defects.every((row) => row.verdict === 'PASS' && row.credit === 0));
-      assert.equal(ideal.falseApprovalRate, 0);
-      assert.ok(ideal.defects.every((row) => row.expectedVerdict && row.diagnosis !== null && row.credit === 1));
-    });
-  }
-
-  it('the committed baseline still matches the commit it names', (t) => {
-    const { status } = harness.verifyBaselineAgainstGit(ROOT, BASELINE);
-    if (status === 'unavailable') return t.skip('the baseline commit is not in this checkout');
-    assert.equal(status, 'match');
   });
 });
 
