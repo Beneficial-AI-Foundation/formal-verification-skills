@@ -68,6 +68,18 @@ The permission check is the one place init writes a settings or rules file, and 
 `fvs-auto-permissions.mjs write-allowlist` after the owner has seen the exact rules and said yes. Run it
 once: a project with a permission record is not checked again.
 
+The API coverage probe (`probe-aeneas`) is optional and never blocks a stage. When it or a helper is absent, ask
+once: let the agent install the pinned `probe-aeneas` after an explicit yes (FVS installs no helper and prints
+their manual setup commands), install by hand and rerun `/fvs:auto-init`, or skip it. When the toolchain matches
+no tested tuple, print the exact mismatch and offer skip and continue as the default. Inside a sandbox where
+installation or a nested sandbox is not available, print the host-side steps and offer the skip. Record the
+answer with `fvs-auto.mjs record-probe` after `init-state`, so a resumed run does not ask again. It is one of four:
+`enabled` for a qualified installation, `enabled` with `--allow-unverified` when the owner approved unverified
+runs, `deferred` when the owner wants the table and nothing is extracted yet, or `skipped`. Settle `deferred` after
+the extraction: the pinned installer covers a tested tuple only, so for another one the owner installs the newer
+tools and explicitly approves `--unverified`, or skips. A resumed project with an agreement and no `state.probe`
+still gets the question once.
+
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and
 merges.
@@ -99,5 +111,6 @@ Applicable existing explicit responses are reused without another question; comp
 - [ ] The permission check runs once, after telling the owner that some steps may prompt, and asks the owner which prompted; it never infers a prompt.
 - [ ] A rules or settings file is written only after the owner's explicit yes on the exact preview, keeps every other key, and never writes a rule that allows a GitHub comment, review or merge, or a `git push`; the one push rule names the FVS push command, which pushes one branch under the namespace to the recorded destination and is a cooperative guard with hardening, not a security boundary (the owner is shown what it checks, hardens and trusts), and the destination is recorded after a separate yes. A write stops while a `git push` allow rule is in a project settings file, and a confirmation is bound to the project root, the real file path and the file's content.
 - [ ] A Codex write never replaces or merges an existing rules file, and its recheck waits for a new session.
+- [ ] The API coverage probe question is asked at most once, also on a resumed project with an agreement and no `state.probe`, and its answer recorded with `record-probe`; a `deferred` answer is settled once after the extraction, and `--allow-unverified` is recorded only on the owner's explicit approval; a missing or incompatible probe, or a skip, blocks no stage, and nothing is installed without an explicit yes.
 - [ ] The report carries the State, Next action, Permissions and Pending decision lines.
 </success_criteria>

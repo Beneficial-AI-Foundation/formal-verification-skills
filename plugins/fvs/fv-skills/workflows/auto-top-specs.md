@@ -18,7 +18,10 @@ reviews and merges. The statements are what an auditor trusts, so they matter mo
    modules and features fixed at `/fvs:auto-init`), with the Rust file each one lives in. Read the public
    items of the in-scope Rust modules and cross-check the list against the generated Lean. There is no
    per-item confirmation. Nothing leaves the scope silently: note the items you think are out of scope
-   and why, and leave the pruning to the owner in the pull request review.
+   and why, and leave the pruning to the owner in the pull request review. When the owner enabled the
+   optional API coverage probe, also make its table now ("API coverage" below) and use it to find public
+   functions that the extraction missed. This early table is for finding them only: the pull request body
+   gets a new one, made in step 4.
 
    Before the first review round, list every public API case of each item: the normal result, each
    error and panic path, and each limit and overflow case, such as a running count that can pass its
@@ -211,7 +214,13 @@ reviews and merges. The statements are what an auditor trusts, so they matter mo
    `opaque-passthrough` theorems apart from the other statements (`auto-review-bundle.md`, "Opaque
    passthroughs"), the items you left out, the axioms
    the statements rest on, the review rounds that were held, and which commit holds the generated
-   translation and the Lake change. Then record the pull request (see "Recording the pull request").
+   translation and the Lake change. When the coverage probe is enabled, regenerate the **API Coverage** table
+   against the head commit of this draft pull request before you paste it: run the probe and `coverage` again on a
+   clean checkout of that commit, because the statements were written after the early table of step 1. Never paste
+   the early table. Paste the new one unchanged, with its `UNVERIFIED` and `DEGRADED` notes, and name the commit
+   above it. When a later push changes the head, regenerate it and edit the body. Otherwise add the one line `API coverage probe: skipped (<reason>)`
+   as `skip-line` prints it, never with a reason that you paste yourself (`auto-review-bundle.md`, "API
+   coverage"). Then record the pull request (see "Recording the pull request").
 
    **Put the rulings in the body.** The owner should be able to rule on every claim that needs a model
    or an accepted assumption when the spec pull request is merged, before any proof starts. A claim
@@ -350,6 +359,58 @@ To list the Rust functions that Aeneas translated, with a scope you choose, run
 directory or a Rust path such as `crate::module`. It reads `translation.json` from the recorded
 extraction, or from `--translation PATH`. The file records no visibility, so the list holds candidates:
 check each one in the Rust source before you call it public API.
+
+## API coverage
+
+This part is optional and never stops the pipeline. Read `state.probe` from `read-state`:
+
+- **`mode` is `enabled`.** Run the probe and join its output with `translation.json`, beside `list-items`.
+  `$EXTRACT` names a new file in a scratch folder outside the project. On Linux and on macOS the run refuses a
+  file that exists and leaves it unchanged, so use a new name for each run. `$RECEIPT` and `$LOG` are two more new files there.
+
+  ```bash
+  PROBE="$(dirname "$AUTO")/fvs-probe-inventory.mjs"
+  node "$PROBE" run --project-root . --output "$EXTRACT" > "$RECEIPT" 2> "$LOG"
+  node "$PROBE" coverage "$EXTRACT" --translation "$TRANSLATION" --run-receipt "$RECEIPT" --scope "$SCOPE" --format markdown
+  ```
+
+  `$TRANSLATION` is the `translation.json` that `list-items` reads, and `$SCOPE` is the same scope. Use
+  `--format json` to see each function with its class. The probe covers the one crate that `aeneas-config.yml`
+  names, so with several crates say which ones the table leaves out.
+
+  Add `--with-public-api` to `run` when `cargo-public-api` is installed. Add `--unverified` to `run` only
+  when `state.probe.allowUnverified` is `true`, and then add it to `coverage` too. The log goes to stderr, and the
+  one line that `run` prints on stdout is JSON: the receipt of the run. `coverage` refuses a receipt of other
+  files, and without the receipt of a verified run it labels the table `UNVERIFIED`, even when every version
+  matches a tested tuple. The receipt also carries the degraded reasons to the table: when its `degraded` is
+  `true`, the Rust call graph is incomplete. Without a receipt, pass each reason from the log as one
+  `--degraded-reason TEXT`. When the probe had to run elsewhere, use the extract and the receipt from there, made
+  at the same commit with the same `translation.json`.
+- **`mode` is `deferred`.** The owner wants the table, and its answer waits for the extraction. Settle it now with
+  the owner ("The optional API coverage probe" in `auto-init.md`), and use the skip line until then.
+- **`mode` is `skipped`, nothing is recorded, or the run is refused or fails.** Go on with `list-items` alone.
+  Do not retry with `--unverified` on your own: only the owner's recorded answer allows it. The pull request body
+  gets the skip line that this command prints, unchanged. Leave `--reason-file` out unless a run was refused or
+  failed: the reason is then the recorded one, or `not recorded`.
+
+  ```bash
+  node "$PROBE" skip-line --project-root . --reason-file "$LOG"
+  ```
+
+  Never paste a recorded reason or a line of `$LOG` into the body yourself. It is untrusted text, and the command
+  disables the links, images, HTML, mentions and closing keywords in it.
+
+The table splits the functions in scope, and the `pub` ones apart, into:
+
+- **transparent**: Aeneas translated the body;
+- **opaque**: the extract says `trusted`, which means **opaque/assumed, not proved**. Never report it as verified;
+- **missing**: no entry in `translation.json`. Look at each one: extract it, or name it in the pull request
+  body with the reason;
+- **macro-generated**: the function comes from a macro, so it has no source lines of its own to review.
+
+`pub` is not the same as the public API: a `pub` function in a private module is not reachable from outside.
+The Public API column is filled only when the extract records it (`--with-public-api`). Without it, check the
+Rust source as above.
 
 ## Assumptions and Trusted axioms
 
@@ -507,7 +568,8 @@ merges.
 
 No probe is needed for this pipeline, and a missing probe never stops it. Read the `auto-top-specs`
 stage line in the profile first (`auto-setup.md`, "Probes and stage lines", says what each line
-means). Use the pipeline above and the build check for every target crate.
+means). Use the pipeline above and the build check for every target crate. The one optional use is the table
+of "API coverage" above.
 
 ## Step 1: Locate the engine
 

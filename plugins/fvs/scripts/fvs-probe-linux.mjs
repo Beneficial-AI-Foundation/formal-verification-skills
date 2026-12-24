@@ -57,7 +57,7 @@ function directory(value, label) {
   return resolved;
 }
 
-function contains(parent, child) {
+export function contains(parent, child) {
   const relative = path.relative(parent, child);
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
@@ -394,7 +394,8 @@ export function planLinuxSandbox({
 
 // Run only through bubblewrap. A missing executable, unsupported option or
 // namespace failure is a hard failure, with no unconfined fallback.
-export function runLinuxSandbox(plan, { timeout = 60000, maxBuffer = 8 * 1024 * 1024 } = {}) {
+// logFds ([stdout, stderr] file descriptors of the caller) replaces the captured pipes and their size limit.
+export function runLinuxSandbox(plan, { timeout = 60000, maxBuffer = 8 * 1024 * 1024, logFds = null } = {}) {
   if (plan.file !== BWRAP || !Array.isArray(plan.args)) fail('not a bubblewrap plan');
   if (!plan.args.some((arg, index) => arg === '--seccomp' && plan.args[index + 1] === '3')) fail('network seccomp is required');
   const filterDir = fs.mkdtempSync('/tmp/fvs-seccomp-');
@@ -407,7 +408,7 @@ export function runLinuxSandbox(plan, { timeout = 60000, maxBuffer = 8 * 1024 * 
     fs.unlinkSync(filterPath);
     child = spawnSync(BWRAP, plan.args, {
       cwd: '/', timeout, maxBuffer, encoding: 'utf8', killSignal: 'SIGKILL',
-      stdio: ['ignore', 'pipe', 'pipe', filterFd],
+      stdio: ['ignore', ...(logFds ?? ['pipe', 'pipe']), filterFd],
       // Do not let NODE_OPTIONS, LD_PRELOAD, proxies or WSL_INTEROP enter bwrap.
       env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' },
     });
@@ -473,12 +474,17 @@ function copyIndependentTree(source, destination, gitDirs) {
   } else fail(`cannot stage a special file: ${source}`);
 }
 
-function removeStage(stage, identity) {
-  const current = fs.lstatSync(stage, { throwIfNoEntry: false });
-  if (!current) return;
-  if (!current.isDirectory() || !identity || current.dev !== identity.dev || current.ino !== identity.ino) {
-    throw Object.assign(new Error('private staging directory was replaced'), { code: 'ESTALE', path: stage });
-  }
+export function removeStage(stage, identity) {
+  // False when the folder is gone; throws when another one, or a link, has its place.
+  const isStill = () => {
+    const current = fs.lstatSync(stage, { throwIfNoEntry: false });
+    if (!current) return false;
+    if (!current.isDirectory() || current.isSymbolicLink() || !identity || current.dev !== identity.dev || current.ino !== identity.ino) {
+      throw Object.assign(new Error(`private staging directory was replaced: ${stage}`), { code: 'ESTALE', path: stage });
+    }
+    return true;
+  };
+  if (!isStill()) return;
   try {
     fs.rmSync(stage, { recursive: true, force: true });
     return;
@@ -492,9 +498,11 @@ function removeStage(stage, identity) {
     const directory = pending.pop();
     const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
     if (!stat?.isDirectory()) continue;
+    if (!isStill()) return;
     fs.chmodSync(directory, (stat.mode & 0o777) | 0o700);
     for (const entry of fs.readdirSync(directory)) pending.push(path.join(directory, entry));
   }
+  if (!isStill()) return;
   fs.rmSync(stage, { recursive: true, force: true });
 }
 
@@ -503,7 +511,7 @@ function removeStage(stage, identity) {
 // the caller validates the graph before publishing an output file.
 export function runLinuxStagedExtract({
   probePath, projectRoot, rustProject, withPublicApi = false, sourceEnv = process.env, toolPaths = null,
-  timeout = 30 * 60 * 1000, maxBuffer = 32 * 1024 * 1024,
+  timeout = 30 * 60 * 1000, maxBuffer = 32 * 1024 * 1024, logFds = null,
 }) {
   let stage;
   let stageIdentity;
@@ -543,7 +551,7 @@ export function runLinuxStagedExtract({
       readMounts: plan.readMounts, writable: plan.writable, protected: plan.protect,
       network: 'new network namespace; seccomp denies socket/connect/io_uring_setup',
     };
-    execution = runLinuxSandbox(plan, { timeout, maxBuffer });
+    execution = runLinuxSandbox(plan, { timeout, maxBuffer, logFds });
     result = { ...execution, policy };
     if (result.ok) {
       const outputStat = fs.lstatSync(candidate);

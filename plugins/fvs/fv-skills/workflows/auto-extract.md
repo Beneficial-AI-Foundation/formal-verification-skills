@@ -283,6 +283,32 @@ wrote `translation.json` to). The resolver and probe-aeneas read those three key
 reports the extraction's provenance as unknown even though `translation.json` exists. Create or update
 it only with the owner's agreement, and rerun the profile afterwards.
 
+The optional API coverage probe reads two more settings. Set them when the owner wants the table
+(`state.probe.mode` is `enabled` or `deferred`); the extraction itself needs neither:
+
+- **`charon.cargo_args` in `aeneas-config.yml`.** Record the Cargo options that Charon was run with, such as
+  the features, or `-p` and the package of a workspace. `probe-aeneas` reads this key, so that it looks at the
+  same build as the extraction and can tell which package of a workspace is meant.
+- **`defaultTargets` in `lakefile.toml`.** `probe-lean` builds and reads the libraries listed there (every
+  `lean_lib` when the key is absent). Name the library that holds the generated Lean files and the ones that
+  hold the specs and proofs: a library left out of the list is missing from the table.
+
+```yaml
+aeneas:
+  commit: "<the pinned Aeneas commit>"
+crate:
+  dir: "crate"
+charon:
+  cargo_args: ["--features", "<feature>"]
+aeneas_args:
+  dest: "MyProject"
+```
+
+When `state.probe.mode` is `deferred`, settle it now, because the extraction gives the exact tuple: follow "Settle
+a deferred answer after the extraction" in `auto-init.md`. The pinned installer covers a tested tuple only. For
+another tuple the owner installs the newer tools and explicitly approves `--unverified` runs, or skips. A failure
+here never undoes or blocks the recorded extraction: report it, and the later stages print the skip.
+
 After a recorded success, write `.formalising/auto-fv/regenerate.md` from `read-state`: the crate
 root, the recorded revision and its commit (`state.extraction.inputs.sourceCommit`), the
 configuration, the ordered patches with their sha256 (`state.extraction.inputs.patches`), the

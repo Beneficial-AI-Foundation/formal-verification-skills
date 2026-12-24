@@ -7,9 +7,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import {
-  decodeLinuxTarXz, planLinuxSandbox, runLinuxSandbox, runLinuxStagedExtract,
+  contains, decodeLinuxTarXz, planLinuxSandbox, removeStage, runLinuxSandbox, runLinuxStagedExtract,
   selectProbeToolPaths, validateLinuxToolPaths,
 } from './fvs-probe-linux.mjs';
 
@@ -44,15 +45,37 @@ function usage() {
     '       node fvs-probe-inventory.mjs resolve --project-root DIR',
     '  [--probe ABS_PATH] [--platform TARGET] [--format json|status|text]',
     '       node fvs-probe-inventory.mjs run --project-root DIR --output FILE',
-    '  [--probe ABS_PATH] [--with-public-api]',
+    '  [--probe ABS_PATH] [--with-public-api] [--unverified]',
     '       node fvs-probe-inventory.mjs install --project-root DIR',
     '  [--manifest | --manual | --consent interactive|policy] [--archive FILE]',
+    '       node fvs-probe-inventory.mjs coverage EXTRACT.json --translation TRANSLATION.json',
+    '  [--scope CRATE|RUST_PATH|DIR[,...]] [--format json|markdown]',
+    '  [--run-receipt RUN.json] [--unverified] [--degraded-reason TEXT]...',
+    '       node fvs-probe-inventory.mjs skip-line --project-root DIR [--reason-file LOG]',
     '',
     'resolve classifies verified-probe readiness without writing anything.',
     'run executes the verified probe-aeneas by absolute path under an',
     'FVS-generated sandbox. install places the pinned official release in an',
     'FVS-owned versioned directory after explicit consent. The FVS tool',
     'directory is $FVS_TOOLS_HOME, default ~/.fvs/tools.',
+    '',
+    'run --unverified (or --allow-unverified) is an explicit opt-in for a newer',
+    'installed toolchain. It relaxes only the tested-tuple, pinned-digest and',
+    'pinned-version match; the sandbox, the Schema 3.0 check and the atomic write',
+    'stay, and the result is always labelled unverified. run warns when the probe',
+    'log shows a failed cargo metadata. The probe log goes to stderr; the last',
+    'stdout line is one JSON result, the receipt of the run. The output must be a new',
+    'file outside the project: run refuses an existing one and leaves it unchanged.',
+    '',
+    'coverage joins an extract with the Aeneas translation.json and counts the',
+    'in-scope and public functions that are transparent, opaque (assumed, not',
+    'proved), missing from the extraction, macro-generated, specified and proved.',
+    'It reads the files and changes nothing. The table is labelled unverified unless',
+    '--run-receipt names the saved JSON result of a verified run of this same extract.',
+    '',
+    'skip-line prints the line that a pull request body carries when there is no table.',
+    'The reason is the recorded one, or the last line of LOG, the saved stderr of a',
+    'refused or failed run, with links, mentions, HTML and issue references disabled.',
   ].join('\n') + '\n');
 }
 
@@ -102,18 +125,22 @@ function readJson(file) {
   }
 }
 
-function semanticVersion(raw) {
-  if (typeof raw !== 'string') fatal('tool.version must be a semantic version string');
-  const match = raw.match(/^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$/);
-  if (!match) fatal(`tool.version is not numeric semantic versioning: ${raw}`);
-  return match.slice(1).map(Number);
+// null for text that is no semantic version. A pre-release comes before its own release; build metadata changes nothing.
+function parseVersion(raw) {
+  const match = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.exec(raw);
+  return match && { numbers: match.slice(1, 4).map(Number), prerelease: match[4] !== undefined };
 }
 
-function versionAtLeast(actual, minimum) {
+function semanticVersion(raw) {
+  if (typeof raw !== 'string') fatal('tool.version must be a semantic version string');
+  return parseVersion(raw) ?? fatal(`tool.version is not numeric semantic versioning: ${raw}`);
+}
+
+function versionAtLeast({ numbers, prerelease }, minimum) {
   for (let index = 0; index < minimum.length; index += 1) {
-    if (actual[index] !== minimum[index]) return actual[index] > minimum[index];
+    if (numbers[index] !== minimum[index]) return numbers[index] > minimum[index];
   }
-  return true;
+  return !prerelease;
 }
 
 function validateEnvelope(envelope) {
@@ -141,6 +168,12 @@ function validateEnvelope(envelope) {
       }
       if (atom['is-public-api'] !== undefined && typeof atom['is-public-api'] !== 'boolean') {
         fatal(`Rust exec ${id} has non-boolean is-public-api`);
+      }
+      if (![undefined, null].includes(atom['is-public']) && typeof atom['is-public'] !== 'boolean') {
+        fatal(`Rust exec ${id} has non-boolean is-public`);
+      }
+      if (![undefined, null].includes(atom['charon-def-id']) && !Number.isInteger(atom['charon-def-id'])) {
+        fatal(`Rust exec ${id} has non-integer charon-def-id`);
       }
       if (atom['verification-status'] !== undefined &&
           !VERIFICATION_STATUSES.includes(atom['verification-status'])) {
@@ -202,10 +235,13 @@ function progress(functions) {
   };
 }
 
+// SCOPE_PREDICATE as code.
+const inCanonicalScope = (atom) => atom.language === 'rust' && atom.kind === 'exec' &&
+  atom['is-relevant'] === true && atom.untracked === false;
+
 function project(envelope, publicApiExact) {
   const entries = Object.entries(envelope.data)
-    .filter(([, atom]) => atom.language === 'rust' && atom.kind === 'exec' &&
-      atom['is-relevant'] === true && atom.untracked === false)
+    .filter(([, atom]) => inCanonicalScope(atom))
     .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
   if (entries.length === 0) fatal('canonical inventory is empty');
   const ids = new Set(entries.map(([id]) => id));
@@ -679,7 +715,8 @@ export function which(name) {
 }
 
 // Realpath of the longest existing ancestor plus the missing tail, so sandbox
-// rules name the paths the kernel actually sees (/tmp is /private/tmp).
+// rules name the paths the kernel actually sees (/tmp is /private/tmp). The native call also gives
+// the case that the disk records, which the JavaScript one does not.
 function realish(file) {
   let head = path.resolve(file);
   const tail = [];
@@ -689,7 +726,39 @@ function realish(file) {
     tail.unshift(path.basename(head));
     head = parent;
   }
-  return path.join(fs.realpathSync(head), ...tail);
+  return path.join(fs.realpathSync.native(head), ...tail);
+}
+
+// Whether child is parent or lies in it, for two results of realish, to REFUSE a place. On macOS and Windows one
+// folder can have several spellings (letter case, Unicode form, the /System/Volumes/Data view), so the text is
+// compared without them, and either sign is enough. Use withinForWrite to allow a place.
+export function within(parent, child) {
+  const fold = ['darwin', 'win32'].includes(process.platform) ? (file) => file.normalize('NFD').toLowerCase() : (file) => file;
+  return contains(fold(parent), fold(child)) || hasAncestor(parent, child);
+}
+
+// The same question to GRANT write access: the exact text and the file-system objects must both agree, because on
+// a case-sensitive volume Project is not project.
+export function withinForWrite(parent, child) {
+  return contains(parent, child) && hasAncestor(parent, child);
+}
+
+// Whether parent is child or one of its existing ancestors, as a file-system object.
+function hasAncestor(parent, child) {
+  const identity = (file) => {
+    try {
+      const { dev, ino } = fs.statSync(file, { bigint: true });
+      return `${dev}:${ino}`;
+    } catch {
+      return null; // absent, or unreadable to this user
+    }
+  };
+  const target = identity(parent);
+  if (target === null) return false;
+  for (let at = child; ; at = path.dirname(at)) {
+    if (identity(at) === target) return true;
+    if (path.dirname(at) === at) return false;
+  }
 }
 
 function insideRoot(root, relative) {
@@ -702,14 +771,25 @@ function insideRoot(root, relative) {
 
 // Reads the three scalar keys probe-aeneas uses from aeneas-config.yml. A key
 // that is repeated or not a plain scalar is reported rather than guessed.
+// charon.cargo_args is informational: a scalar, an inline list or a block list,
+// and never a provenance problem.
 function readAeneasConfig(file) {
   const wanted = new Set(['aeneas.commit', 'crate.dir', 'aeneas_args.dest']);
   const values = {};
   const problems = [];
+  const unquote = (text) => text.trim().replace(/^(["'])(.*)\1$/, '$2');
+  let cargoArgs = null;
+  let inCargoArgs = false;
   let section = null;
   for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
     const line = raw.replace(/\s+#.*$/, '');
     if (/^\s*(#|$)/.test(line)) continue;
+    const listed = inCargoArgs ? line.match(/^\s+-\s+(.+)$/) : null;
+    if (listed) {
+      cargoArgs.push(unquote(listed[1]));
+      continue;
+    }
+    inCargoArgs = false;
     const top = line.match(/^([A-Za-z_][\w-]*):\s*(.*)$/);
     if (top) {
       section = top[1];
@@ -718,13 +798,20 @@ function readAeneasConfig(file) {
     const child = line.match(/^\s+([A-Za-z_][\w-]*):\s*(.*)$/);
     if (!child || !section) continue;
     const key = `${section}.${child[1]}`;
+    if (key === 'charon.cargo_args') {
+      const text = child[2].trim();
+      const inline = text.match(/^\[(.*)\]$/);
+      cargoArgs = inline ? (inline[1].match(/"[^"]*"|'[^']*'|[^,\s][^,]*/g) ?? []).map(unquote) : text ? [unquote(text)] : [];
+      inCargoArgs = text === '';
+      continue;
+    }
     if (!wanted.has(key)) continue;
     const value = child[2].trim().replace(/^(["'])(.*)\1$/, '$2');
     if (key in values) problems.push(`aeneas-config.yml repeats ${key}`);
     else if (!value || /^[[{|>&*!]/.test(value)) problems.push(`aeneas-config.yml ${key} is not a plain scalar`);
     else values[key] = value;
   }
-  return { values, problems };
+  return { values, problems, cargoArgs };
 }
 
 function readJsonFile(file) {
@@ -768,10 +855,11 @@ export function readProvenance(projectRoot) {
     problems.push('aeneas-config.yml is missing (the probe-aeneas project route requires it)');
   }
   provenance.aeneasConfigCommit = config.values['aeneas.commit'] ?? null;
+  if (config.cargoArgs) provenance.charonCargoArgs = config.cargoArgs;
   const crateDir = config.values['crate.dir'];
   if (crateDir && crateDir !== '.') {
     const crateRoot = insideRoot(projectRoot, crateDir);
-    if (!crateRoot) problems.push(`crate.dir escapes the project root: ${crateDir}`);
+    if (!crateRoot || !withinForWrite(realish(projectRoot), realish(crateRoot))) problems.push(`crate.dir escapes the project root: ${crateDir}`);
     else if (fs.existsSync(path.join(crateRoot, 'Cargo.toml'))) provenance.rustProject = crateRoot;
   }
   const dest = config.values['aeneas_args.dest'];
@@ -934,7 +1022,7 @@ function checkHelpers(spec, provenance, selected) {
     const bin = selected.helpers[name];
     const entry = { status: 'missing', path: bin, expected: expected.version, found: null };
     if (name === 'probe-lean') entry.libraryPath = selected.libraryPath;
-    if (expected.components) entry.rustupPath = selected.rustupPath;
+    if (name === 'rust-analyzer') entry.rustupPath = selected.rustupPath;
     results[name] = entry;
     if (!bin) continue;
     const version = readOnlyRun(bin, ['--version'], cwd, context);
@@ -949,7 +1037,8 @@ function checkHelpers(spec, provenance, selected) {
       continue;
     }
     entry.found = firstLine(version.stdout);
-    entry.status = entry.found === expected.version ? 'ok' : 'incompatible';
+    // No tested version (an unverified run): a helper that answers --version counts as present.
+    entry.status = expected.version === null || entry.found === expected.version ? 'ok' : 'incompatible';
     if (entry.status === 'ok' && name === 'probe-lean' &&
         !selected.libraries.includes(selected.libraryPath)) {
       entry.status = 'missing';
@@ -976,18 +1065,28 @@ function checkHelpers(spec, provenance, selected) {
   return results;
 }
 
-function candidateProbe(explicit, target) {
+// The probe-aeneas a run would use. The profile asks this too, so both look at the same executable.
+export function candidateProbe(explicit, target, allowUnverified) {
   if (explicit) {
     if (!path.isAbsolute(explicit)) return { source: 'explicit', path: explicit, error: '--probe must be an absolute path' };
     return { source: 'explicit', path: explicit };
   }
   const managed = managedProbePath(toolsHome(), target);
-  if (fs.existsSync(managed)) return { source: 'fvs-managed', path: managed };
   const onPath = which('probe-aeneas');
+  // An unverified run is for the user's newer probe, so PATH comes before the pinned release.
+  if (allowUnverified && onPath) return { source: 'path', path: onPath };
+  if (fs.existsSync(managed)) return { source: 'fvs-managed', path: managed };
   return onPath ? { source: 'path', path: onPath } : null;
 }
 
-function checkProbe(candidate, asset, cwd, context) {
+// null when a `--version` line names a probe-aeneas whose extracts FVS reads, else the reason.
+export function probeVersionProblem(line) {
+  const found = line.startsWith('probe-aeneas ') ? parseVersion(line.slice('probe-aeneas '.length)) : null;
+  return found && versionAtLeast(found, MINIMUM_VERSION)
+    ? null : `found "${line}", an unverified run needs probe-aeneas ${MINIMUM_VERSION.join('.')} or newer`;
+}
+
+function checkProbe(candidate, asset, cwd, context, allowUnverified) {
   if (!candidate) return { status: 'missing', reason: 'probe-aeneas is not installed' };
   const probe = { ...candidate, status: 'incompatible' };
   if (candidate.error) return { ...probe, reason: candidate.error };
@@ -996,12 +1095,16 @@ function checkProbe(candidate, asset, cwd, context) {
   probe.path = fs.realpathSync(bin);
   probe.sha256 = sha256File(probe.path);
   probe.official = Boolean(asset?.executableSha256) && probe.sha256 === asset.executableSha256;
-  if (!probe.official) {
+  if (!probe.official && !allowUnverified) {
     return { ...probe, reason: 'the probe-aeneas executable does not match the pinned executable digest' };
   }
   const version = readOnlyRun(probe.path, ['--version'], cwd, context);
   if (version.confinementError) return { ...probe, confinementError: version.confinementError, reason: version.confinementError };
   probe.version = firstLine(version.ok ? version.stdout : version.output);
+  if (allowUnverified) {
+    const problem = version.ok ? probeVersionProblem(probe.version) : `probe-aeneas --version failed: ${probe.version || 'no output'}`;
+    return problem ? { ...probe, reason: problem } : { ...probe, status: 'ok' };
+  }
   const expected = `probe-aeneas ${PROBE_RELEASE.version}`;
   if (!version.ok || probe.version !== expected) return { ...probe, reason: `found "${probe.version}", the tested release is "${expected}"` };
   return { ...probe, status: 'ok' };
@@ -1017,9 +1120,20 @@ function tupleMismatch(provenance) {
   });
 }
 
+// The helpers an unverified run looks for. No version is tested for it, so none is expected.
+const UNPINNED_HELPERS = Object.fromEntries(
+  ['probe-rust', 'scip', 'probe-lean', 'rust-analyzer'].map((name) => [name, { version: null }]));
+
+// The results resolveProbe itself ended in 'verified'. Only one of these lets confinedExtract
+// label a run verified, so no caller can claim it with a flag or a look-alike object.
+const verifiedResolutions = new WeakSet();
+
 // Read-only classification of verified-probe readiness. It never installs,
 // downloads or writes; version checks run under a deny-all-writes sandbox.
-export function resolveProbe({ projectRoot, probe = null, platform = hostTarget() }) {
+// allowUnverified is the caller's explicit opt-in: it relaxes only the tuple, digest and
+// version match, can only end in 'unverified', and leaves every other refusal in place
+// (platform, provenance, confinement, a missing or unusable probe).
+export function resolveProbe({ projectRoot, probe = null, platform = hostTarget(), allowUnverified = false }) {
   const root = path.resolve(projectRoot);
   const provenance = readProvenance(root);
   const asset = PROBE_RELEASE.assets[platform];
@@ -1040,7 +1154,10 @@ export function resolveProbe({ projectRoot, probe = null, platform = hostTarget(
   };
   const finish = (status) => {
     result.status = status;
-    if (status === 'verified') result.choices = [];
+    if (status === 'verified') {
+      result.choices = [];
+      verifiedResolutions.add(result);
+    }
     return result;
   };
   const unavailable = (diagnostic) => {
@@ -1066,17 +1183,17 @@ export function resolveProbe({ projectRoot, probe = null, platform = hostTarget(
     item.aeneasRev === provenance.aeneasRev &&
     item.charonVersion === provenance.charonVersion &&
     item.leanToolchain === provenance.leanToolchain);
-  if (!tuple) {
+  if (!tuple && !allowUnverified) {
     result.reasons.push(`no tested probe-aeneas tuple matches this project (${tupleMismatch(provenance).join(' | ')})`);
     result.manual.push('No probe-aeneas release is known to be compatible with this Aeneas/Charon/Lean combination; FVS will not select one by date. Continue without a graph, or ask the probe-aeneas maintainers for a compatible release.');
     return finish('incompatible');
   }
-  const tested = tuple.platforms[platform];
+  const tested = allowUnverified ? { helpers: UNPINNED_HELPERS } : tuple.platforms[platform];
   if (!tested) {
     result.reasons.push(`tuple ${tuple.id} has no confined-run evidence on ${platform}`);
     return finish('unsupported-platform');
   }
-  result.tuple = tuple.id;
+  result.tuple = tuple?.id ?? null;
 
   // --platform is a reporting selector, never permission to run another
   // platform's tools or borrow its confinement/evidence on this host.
@@ -1106,12 +1223,25 @@ export function resolveProbe({ projectRoot, probe = null, platform = hostTarget(
       { projectRoot: root, toolPaths: selected });
     if (ready.confinementError) return unavailable(ready.confinementError);
   }
-  result.probe = checkProbe(candidateProbe(probe, platform), asset, provenance.rustProject,
-    { projectRoot: root, toolPaths: selected });
+  result.probe = checkProbe(candidateProbe(probe, platform, allowUnverified), asset, provenance.rustProject,
+    { projectRoot: root, toolPaths: selected }, allowUnverified);
   if (result.probe.confinementError) return unavailable(result.probe.confinementError);
   result.helpers = checkHelpers(tested.helpers, provenance, selected);
   const blockedHelper = Object.values(result.helpers).find((helper) => helper.confinementError);
   if (blockedHelper) return unavailable(blockedHelper.confinementError);
+  if (allowUnverified) {
+    if (!tuple) result.reasons.push(`unverified run requested: no tested probe-aeneas tuple matches this project (${tupleMismatch(provenance).join(' | ')})`);
+    // A helper gap is reported, not refused: the sandbox stops any download, and the probe fails by itself.
+    for (const [name, helper] of Object.entries(result.helpers)) {
+      if (helper.status !== 'ok') result.reasons.push(`${name} ${helper.status}${helper.found ? `: found "${helper.found}"` : ''}`);
+    }
+    if (result.probe.status !== 'ok') {
+      result.reasons.push(`probe-aeneas ${result.probe.status}: ${result.probe.reason}`);
+      result.manual.push(`Install a probe-aeneas release, and a probe-lean built for ${provenance.leanToolchain}, from their official release pages, then rerun. FVS installs neither for an untested tuple.`);
+      return finish(result.probe.status);
+    }
+    return finish('unverified');
+  }
   if (result.probe.status !== 'ok') {
     result.reasons.push(`probe-aeneas ${result.probe.status}: ${result.probe.reason}`);
     const destination = managedProbePath(toolsHome(), platform);
@@ -1187,6 +1317,20 @@ export function protectedDirs(probePath = null) {
   return [...new Set(dirs)].sort();
 }
 
+// Refuse a crate, or a build folder that the probe may write to, that is a link to a place outside the project.
+// A dangling link counts as one, because a write through it would make its target.
+function checkBuildDirs(root, crate) {
+  if (!withinForWrite(root, crate)) fatal(`crate.dir escapes the project root: ${crate}`);
+  for (const [base, writable] of [[root, /^(?:\.lake|\.verilib|target(?:[a-z0-9]{6})?)$/i], [crate, /^(?:data|index\.scip|target(?:[a-z0-9]{6})?)$/i]]) {
+    if (!fs.existsSync(base)) continue;
+    for (const name of fs.readdirSync(base)) {
+      const file = path.join(base, name);
+      if (!writable.test(name) || !fs.lstatSync(file).isSymbolicLink()) continue;
+      if (!fs.existsSync(file) || !withinForWrite(root, realish(file))) fatal(`build path is a link that leaves the project root: ${file}`);
+    }
+  }
+}
+
 // Generates the confinement profile for one extraction: deny all network,
 // deny writes everywhere except the project build directories probe-aeneas,
 // probe-rust, cargo and Lake write, the explicit output directory and a
@@ -1194,6 +1338,8 @@ export function protectedDirs(probePath = null) {
 export function extractionPolicy({ projectRoot, rustProject, outputDir, privateTmp, protect }) {
   const root = realish(projectRoot);
   const crate = realish(rustProject);
+  sbplString(root);
+  checkBuildDirs(root, crate);
   const allow = [
     `(subpath ${sbplString(path.join(root, '.lake'))})`,
     `(subpath ${sbplString(path.join(root, '.verilib'))})`,
@@ -1221,98 +1367,299 @@ export function extractionPolicy({ projectRoot, rustProject, outputDir, privateT
   ].join('\n') + '\n';
 }
 
-// Run the probe by absolute path under native confinement. Linux writes only
-// to an independent project copy and publishes a validated, nonempty graph
-// atomically; an existing destination is refused without changing it.
-export function confinedExtract({ probePath, projectRoot, rustProject, output, withPublicApi = false, stdio = 'inherit', toolPaths = null }) {
-  if (process.platform === 'linux') {
-    let staging = null;
-    let log = '';
-    let status = null;
+// Signs that cargo metadata failed inside the probe. The probe can still exit 0, with most of the
+// Rust call graph missing (for example a stable rust-analyzer on a nightly crate rejects --lockfile-path).
+// A line counts only when it names one of these subjects and also reports a failure, so an echoed
+// command line and a success message do not count. A failure word inside a path or an option does not either.
+const FAILURE_WORD = String.raw`(?<![\w/.:-])(?:errors?|failed|failure|fatal|panicked)(?![\w/-])`;
+const BAD_EXIT = String.raw`\bexit(?:ed|s)?(?: with)?(?: an?)?(?: exit)?(?: status| code| signal)?[:= ]*-?[1-9]|\breturned(?: an?)?(?: exit)? (?:status(?: code)?|code)[:= ]+-?[1-9]|\b(?:did not|didn't) exit successfully\b|\bnon-?zero\b|\b(?:killed|terminated) by\b`;
+const REFUSED = String.raw`\b(?:cannot|could not|couldn't|unable to|unexpected argument|unrecognized|unknown (?:argument|flag|option)|unsupported|not supported|not found|is unstable)\b`;
+const DEGRADED_PROBE_LOG = [
+  [/\bcargo[ -]metadata\b|--lockfile-path\b|\bload(?:ing)? (?:the )?(?:cargo )?workspace\b/gi, new RegExp(`${FAILURE_WORD}|${BAD_EXIT}|${REFUSED}`, 'gi')],
+  [/\bCargo\.(?:lock|toml)\b|\block ?file\b|\bscip\b|\brust-analyzer\b/gi, new RegExp(`${FAILURE_WORD}|${BAD_EXIT}`, 'gi')],
+  [/\b(?:scip|rust-analyzer)\b/gi, /\b(?:scip|rust-analyzer)\b[`'"]? (?:binary |executable |command )?(?:is |was )?not (?:found|installed)\b/gi],
+];
+const NO_FAILURE = /\b(?:without|no|zero|0)(?: any)? (?:errors?|failures?)\b|\b0 failed\b|\b(?:errors?|failed|failures?)\s*[:=]\s*0\b|\b(?:did not|didn't|never|not) fail(?:ed)?\b/gi;
+const REASON_CHARS = 300;
+
+const LOG_CHUNK = 1024 * 1024;
+const LOG_EDGE = 4096;
+
+const cleanLog = (raw) => raw.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').replace(/[\u0000-\u001f\u007f]+/g, ' ');
+
+// Each piece is a whole line, or one window of a very long line. What a rule found stays until the line ends, so
+// its subject and its failure can be in different windows.
+function degradedReasonsOf(pieces) {
+  const reasons = new Set();
+  let found = [];
+  for (const { raw, starts, ends } of pieces) {
+    if (starts) found = DEGRADED_PROBE_LOG.map(() => ({ subject: false, excerpt: null }));
+    const line = starts && ends ? cleanLog(raw).trim() : cleanLog(raw);
+    const claims = line.replace(NO_FAILURE, (text) => ' '.repeat(text.length));
+    // Two windows share 2 * LOG_EDGE characters. A match near a cut can be half a word or half a "0 errors", so
+    // it counts only in the window that shows the text around it. The 64 cover an escape sequence at the limit.
+    const from = starts ? 0 : cleanLog(raw.slice(0, LOG_EDGE)).length - 64;
+    const to = ends ? Infinity : cleanLog(raw.slice(0, -LOG_EDGE)).length;
+    const first = (pattern) => {
+      for (const match of claims.matchAll(pattern)) if (match.index >= from && match.index < to) return match;
+      return null;
+    };
+    DEGRADED_PROBE_LOG.forEach(([subject, sign], rule) => {
+      const state = found[rule];
+      state.subject ||= first(subject) !== null;
+      if (state.excerpt !== null || (ends && !state.subject)) return;
+      const failure = first(sign);
+      if (!failure) return;
+      // Only the reported excerpt is cut, around the failure, and never the text that is searched.
+      const start = line.length <= REASON_CHARS ? 0 : Math.max(0, Math.min(failure.index - 100, line.length - REASON_CHARS));
+      state.excerpt = line.slice(start, start + REASON_CHARS).trim();
+    });
+    const reported = ends && found.find((state) => state.subject && state.excerpt !== null);
+    if (reported) reasons.add(reported.excerpt);
+    if (reasons.size === 5) break;
+  }
+  return [...reasons];
+}
+
+// The distinct log lines that say so, cleaned for a report; empty when the log shows no such failure.
+export function detectDegradedProbeLog(log) {
+  return degradedReasonsOf(String(log ?? '').split(/\r?\n|\r/).map((raw) => ({ raw, starts: true, ends: true })));
+}
+
+// The same for log files of any size.
+export function detectDegradedProbeFiles(files) {
+  return degradedReasonsOf(logPieces(files));
+}
+
+function* logChunks(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(LOG_CHUNK);
+    for (let size; (size = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0;) yield Buffer.from(buffer.subarray(0, size));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Every line of the log files, whatever their size. The files are separate texts: the last line of one never
+// joins the first line of the next. An endless line is read in overlapping windows.
+function* logPieces(files) {
+  for (const file of files) {
+    const decoder = new StringDecoder('utf8');
+    let rest = '';
+    let starts = true;
+    for (const chunk of logChunks(file)) {
+      const lines = (rest + decoder.write(chunk)).split(/\r?\n|\r/);
+      rest = lines.pop();
+      for (const raw of lines) {
+        yield { raw, starts, ends: true };
+        starts = true;
+      }
+      if (rest.length > LOG_CHUNK) {
+        yield { raw: rest, starts, ends: false };
+        rest = rest.slice(-2 * LOG_EDGE);
+        starts = false;
+      }
+    }
+    yield { raw: rest + decoder.end(), starts, ends: true };
+  }
+}
+
+// The log text a result carries: whole up to 1 MiB for each file, else its start and its end.
+function logText(files) {
+  return files.map((file) => {
+    const { size } = fs.statSync(file);
+    if (size <= LOG_CHUNK) return fs.readFileSync(file, 'utf8');
+    const half = LOG_CHUNK / 2;
+    const fd = fs.openSync(file, 'r');
     try {
-      const selected = toolPaths ?? selectProbeToolPaths({ projectRoot });
-      const tools = validateLinuxToolPaths(selected, { projectRoot });
-      const outputDir = fs.realpathSync(path.dirname(path.resolve(output)));
-      const outputFile = path.join(outputDir, path.basename(output));
-      for (const directory of [...protectedDirs(probePath), ...tools.protectedPaths]) {
-        const relative = path.relative(directory, outputFile);
-        if (relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
-          return { ok: false, error: `output must not be inside a protected tool directory: ${directory}` };
+      const read = (position) => {
+        const buffer = Buffer.alloc(half);
+        return buffer.toString('utf8', 0, fs.readSync(fd, buffer, 0, half, position));
+      };
+      return `${read(0)}\n[FVS left out ${size - 2 * half} bytes of the probe log here]\n${read(size - half)}`;
+    } finally {
+      fs.closeSync(fd);
+    }
+  }).filter(Boolean).map((text) => (text.endsWith('\n') ? text : `${text}\n`)).join('');
+}
+
+// Both streams go to stderr, so stdout holds the JSON result alone.
+function echoLogs(files) {
+  for (const file of files) {
+    let last = 10;
+    for (const chunk of logChunks(file)) {
+      process.stderr.write(chunk);
+      last = chunk[chunk.length - 1];
+    }
+    if (last !== 10) process.stderr.write('\n');
+  }
+}
+
+// Run the probe by absolute path under native confinement, and label the result. A run is verified only
+// with `resolution`, the verified result of resolveProbe for this same project and this same executable; every
+// other accepted run is unverified. A log with a failed cargo metadata is reported whatever the exit status.
+export function confinedExtract({ resolution = null, allowUnverified = false, ...options }) {
+  const resolved = !allowUnverified && verifiedResolutions.has(resolution)
+    && resolution.provenance.projectRoot === path.resolve(options.projectRoot)
+    && resolution.probe.path === options.probePath && resolution.probe.sha256 === sha256File(options.probePath);
+  const { degradedReasons = [], ...run } = runConfined({ ...options, allowUnverified });
+  const verified = resolved && run.ok;
+  if (degradedReasons.length > 0) {
+    process.stderr.write([
+      'FVS >> WARNING: DEGRADED RUST CALL GRAPH. The probe log shows a failed cargo metadata or code index, so call edges and functions can be missing even when the probe exits 0.',
+      ...degradedReasons.map((reason) => `FVS >>   ${reason}`),
+      'FVS >> Use a rust-analyzer that matches the Rust toolchain of the crate, then run the probe again.',
+    ].join('\n') + '\n');
+  }
+  return {
+    ...run,
+    verificationMode: verified ? 'verified' : run.ok || allowUnverified ? 'unverified' : null,
+    unverified: !verified,
+    degraded: degradedReasons.length > 0,
+    degradedReasons,
+  };
+}
+
+// Schema 3.0 always applies; the exact pinned version applies unless the caller opted into an unverified run.
+function checkExtract(envelope, allowUnverified) {
+  validateEnvelope(envelope);
+  if (!allowUnverified && envelope.tool.version !== PROBE_RELEASE.version) fatal(`extract came from probe-aeneas ${envelope.tool.version}`);
+}
+
+const MAX_EXTRACT_BYTES = 256 * 1024 * 1024;
+
+// The candidate the confined probe wrote. The probe owns that directory, so the file is checked through the
+// open descriptor: a link, a device or a second name for another file is refused.
+function readCandidate(file) {
+  const found = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!found) fatal('probe-aeneas exited with 0 and wrote no extract');
+  if (!found.isFile()) fatal('probe output must be an independent regular file');
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) fatal('probe output must be an independent regular file');
+    if (stat.size > MAX_EXTRACT_BYTES) fatal('probe output exceeds size limit');
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// macOS: the probe works on the project in place, because Seatbelt cannot mount a copy at its path, so the policy
+// still opens the build directories of extractionPolicy. Everything else it writes stays in two private folders of the stage.
+function runMacStagedExtract({ stage, probePath, projectRoot, rustProject, withPublicApi, logFds }) {
+  const [outputDir, privateTmp] = ['output', 'tmp'].map((name) => path.join(stage, name));
+  for (const directory of [outputDir, privateTmp]) fs.mkdirSync(directory, { mode: 0o700 });
+  const candidate = path.join(outputDir, 'extract.json');
+  const policy = extractionPolicy({ projectRoot, rustProject, outputDir, privateTmp, protect: protectedDirs(probePath) });
+  const args = ['-p', policy, probePath, 'extract', projectRoot, '-o', candidate];
+  if (withPublicApi) args.push('--with-public-api');
+  const child = spawnSync(SANDBOX_EXEC, args, {
+    cwd: outputDir,
+    stdio: ['ignore', ...logFds],
+    timeout: 30 * 60 * 1000,
+    env: { ...process.env, TMPDIR: `${privateTmp}/` },
+  });
+  const result = { ok: false, status: child.status, signal: child.signal, policy };
+  if (child.error || child.status !== 0) {
+    return { ...result, error: child.error?.message ?? `probe-aeneas exited with ${child.status ?? child.signal}` };
+  }
+  try {
+    return { ...result, ok: true, outputText: readCandidate(candidate) };
+  } catch (error) {
+    return { ...result, error: error.message };
+  }
+}
+
+// Both platforms: refuse a bad destination before anything runs, let the probe write only to private staging,
+// then publish a validated, nonempty graph atomically. An existing destination is never changed.
+function runConfined({ probePath, projectRoot, rustProject, output, withPublicApi = false, stdio = 'inherit', toolPaths = null, allowUnverified }) {
+  const linux = process.platform === 'linux';
+  if (!linux && process.platform !== 'darwin') return { ok: false, error: 'extraction confinement is unavailable on this host' };
+  if (!linux && !fs.existsSync(SANDBOX_EXEC)) return { ok: false, error: `${SANDBOX_EXEC} is unavailable` };
+  let stage = null;
+  let identity = null;
+  let logs = {};
+  let status = null;
+  try {
+    const selected = toolPaths ?? (linux ? selectProbeToolPaths({ projectRoot }) : { executables: [], libraries: [] });
+    const toolFiles = linux ? validateLinuxToolPaths(selected, { projectRoot }).protectedPaths
+      : [...selected.executables, ...selected.libraries].map(realish);
+    const root = fs.realpathSync.native(projectRoot);
+    const outputDir = fs.realpathSync.native(path.dirname(path.resolve(output)));
+    const outputFile = path.join(outputDir, path.basename(output));
+    const toolDirectory = [...protectedDirs(probePath), ...toolFiles].find((directory) => within(directory, outputFile));
+    if (toolDirectory) return { ok: false, error: `output must not be inside a protected tool directory: ${toolDirectory}` };
+    if (within(root, outputFile)) return { ok: false, error: `output must be outside the project: ${outputFile}` };
+    // lstat, so a dangling symlink and every special file count as existing too.
+    if (fs.lstatSync(outputFile, { throwIfNoEntry: false })) {
+      return { ok: false, error: `output already exists; left unchanged: ${outputFile}` };
+    }
+
+    // A project-local TMPDIR must not put the stage inside the project.
+    const base = [os.tmpdir(), '/tmp'].map((directory) => fs.realpathSync.native(directory)).find((directory) => !within(root, directory));
+    if (!base) return { ok: false, error: 'no temporary directory outside the project is available for staging' };
+    stage = fs.mkdtempSync(path.join(base, 'fvs-probe-run-'));
+    identity = fs.lstatSync(stage);
+    // The probe gets the open log files only: the stage folder itself is not writable to it.
+    const logFiles = ['stdout.log', 'stderr.log'].map((name) => path.join(stage, name));
+    let [outFd, errFd] = [null, null];
+    let closeError = null;
+    let child;
+    try {
+      outFd = fs.openSync(logFiles[0], 'ax', 0o600);
+      errFd = fs.openSync(logFiles[1], 'ax', 0o600);
+      const logFds = [outFd, errFd];
+      child = linux
+        ? runLinuxStagedExtract({ probePath, projectRoot, rustProject, withPublicApi, toolPaths: selected, logFds })
+        : runMacStagedExtract({ stage, probePath, projectRoot, rustProject, withPublicApi, logFds });
+    } finally {
+      for (const fd of [outFd, errFd]) {
+        try {
+          if (fd !== null) fs.closeSync(fd);
+        } catch (error) {
+          closeError ??= error; // the other one is still closed
         }
       }
-      if (fs.existsSync(outputFile) || fs.lstatSync(outputFile, { throwIfNoEntry: false })) {
-        return { ok: false, error: `output already exists; left unchanged: ${outputFile}` };
-      }
-      const child = runLinuxStagedExtract({ probePath, projectRoot, rustProject, withPublicApi, toolPaths: selected });
-      log = `${child.stdout ?? ''}${child.stderr ?? ''}`;
-      status = child.status ?? null;
-      if (stdio === 'inherit') {
-        if (child.stdout) process.stdout.write(child.stdout);
-        if (child.stderr) process.stderr.write(child.stderr);
-      }
-      if (!child.ok || typeof child.outputText !== 'string') {
-        return {
-          ok: false, status, signal: child.signal ?? null, log,
-          error: child.error ?? 'confined probe produced no candidate graph',
-          ...(child.cleanupError ? {
-            cleanupError: child.cleanupError,
-            retainedStage: child.retainedStage,
-            primaryError: child.primaryError,
-          } : {}),
-        };
-      }
-      const envelope = JSON.parse(child.outputText);
-      validateEnvelope(envelope);
-      if (envelope.tool.version !== PROBE_RELEASE.version) fatal(`extract came from probe-aeneas ${envelope.tool.version}`);
-      project(envelope, withPublicApi); // Reject malformed or empty canonical inventories before publication.
-      // Publish a fully written file atomically, without replacing an existing
-      // output, including one created while the confined probe was running.
-      staging = fs.mkdtempSync(path.join(outputDir, '.fvs-probe-output-'));
-      const candidate = path.join(staging, 'extract.json');
-      fs.writeFileSync(candidate, child.outputText, { mode: 0o600, flag: 'wx' });
-      fs.linkSync(candidate, outputFile);
-      return { ok: true, status, signal: child.signal ?? null, output: outputFile, policy: child.policy ?? child.plan, log };
-    } catch (error) {
-      return { ok: false, status, log, error: error.message };
-    } finally {
-      if (staging) fs.rmSync(staging, { recursive: true, force: true });
     }
-  }
-  if (process.platform !== 'darwin') return { ok: false, error: 'extraction confinement is unavailable on this host' };
-  if (!fs.existsSync(SANDBOX_EXEC)) return { ok: false, error: `${SANDBOX_EXEC} is unavailable` };
-  const outputDir = fs.realpathSync(path.dirname(path.resolve(output)));
-  const outputFile = path.join(outputDir, path.basename(output));
-  fs.rmSync(outputFile, { force: true });
-  const privateTmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fvs-probe-run-')));
-  try {
-    const policy = extractionPolicy({
-      projectRoot, rustProject, outputDir, privateTmp, protect: protectedDirs(probePath),
-    });
-    const args = ['-p', policy, probePath, 'extract', projectRoot, '-o', outputFile];
-    if (withPublicApi) args.push('--with-public-api');
-    const child = spawnSync(SANDBOX_EXEC, args, {
-      cwd: outputDir,
-      stdio: stdio === 'inherit' ? ['ignore', 'inherit', 'inherit'] : 'pipe',
-      encoding: 'utf8',
-      timeout: 30 * 60 * 1000,
-      env: { ...process.env, TMPDIR: `${privateTmp}/` },
-    });
-    const log = stdio === 'inherit' ? '' : `${child.stdout ?? ''}${child.stderr ?? ''}`;
-    if (child.status !== 0 || !fs.existsSync(outputFile)) {
-      fs.rmSync(outputFile, { force: true });
-      return { ok: false, status: child.status, log, error: child.error?.message ?? `probe-aeneas exited with ${child.status}` };
+    if (closeError) throw closeError;
+    status = child.status ?? null;
+    logs = { log: logText(logFiles), degradedReasons: detectDegradedProbeFiles(logFiles) };
+    if (stdio === 'inherit') echoLogs(logFiles);
+    removeStage(stage, identity);
+    stage = null;
+    if (!child.ok || typeof child.outputText !== 'string') {
+      return {
+        ok: false, status, signal: child.signal ?? null, ...logs,
+        error: child.error ?? 'confined probe produced no candidate graph',
+        ...(child.cleanupError ? {
+          cleanupError: child.cleanupError,
+          retainedStage: child.retainedStage,
+          primaryError: child.primaryError,
+        } : {}),
+      };
     }
+    const envelope = JSON.parse(child.outputText);
+    checkExtract(envelope, allowUnverified);
+    project(envelope, withPublicApi); // Reject malformed or empty canonical inventories before publication.
+    // The file is written in full beside the destination, because a link cannot cross file systems. The link then
+    // fails on an existing output, including one created while the confined probe was running.
+    // This folder is the second stage: removed, or reported as retained, by the same rules as the first.
+    stage = fs.mkdtempSync(path.join(outputDir, '.fvs-probe-output-'));
+    identity = fs.lstatSync(stage);
+    const candidate = path.join(stage, 'extract.json');
+    fs.writeFileSync(candidate, child.outputText, { mode: 0o600, flag: 'wx' });
+    fs.linkSync(candidate, outputFile);
+    removeStage(stage, identity);
+    stage = null;
+    return { ok: true, status, signal: child.signal ?? null, output: outputFile, outputSha256: sha256(child.outputText), policy: child.policy, ...logs };
+  } catch (error) {
     try {
-      const envelope = readJson(outputFile);
-      validateEnvelope(envelope);
-      if (envelope.tool.version !== PROBE_RELEASE.version) fatal(`extract came from probe-aeneas ${envelope.tool.version}`);
-    } catch (error) {
-      fs.rmSync(outputFile, { force: true });
-      return { ok: false, status: child.status, log, error: error.message };
-    }
-    return { ok: true, output: outputFile, policy, log };
-  } finally {
-    fs.rmSync(privateTmp, { recursive: true, force: true });
+      if (stage) removeStage(stage, identity); // never a folder that replaced the stage
+      stage = null;
+    } catch { /* reported as retained */ }
+    return { ok: false, status, ...logs, error: error.message, ...(stage ? { retainedStage: stage } : {}) };
   }
 }
 
@@ -1545,14 +1892,21 @@ function resolveCli(argv) {
 }
 
 function runCli(argv) {
-  const flags = parseFlags(argv, ['with-public-api'], ['project-root', 'probe', 'output']);
+  const flags = parseFlags(argv, ['with-public-api', 'unverified', 'allow-unverified'], ['project-root', 'probe', 'output']);
   if (!flags.output) fatal('--output is required');
   if (!fs.existsSync(path.dirname(path.resolve(flags.output)))) fatal('the --output directory must exist');
-  const result = resolveProbe({ projectRoot: flags['project-root'], probe: flags.probe });
-  if (result.status !== 'verified') {
+  const allowUnverified = Boolean(flags.unverified || flags['allow-unverified']);
+  const result = resolveProbe({ projectRoot: flags['project-root'], probe: flags.probe, allowUnverified });
+  if (result.status !== (allowUnverified ? 'unverified' : 'verified')) {
     process.stderr.write(renderResolveText(result));
-    process.stderr.write('FVS >> refusing verified extraction: the probe is not verified for this project\n');
+    process.stderr.write(allowUnverified
+      ? 'FVS >> refusing unverified extraction: --unverified needs working confinement, readable provenance and a usable probe-aeneas\n'
+      : 'FVS >> refusing verified extraction: the probe is not verified for this project\n');
     return 3;
+  }
+  if (allowUnverified) {
+    process.stderr.write('FVS >> UNVERIFIED probe run, requested with --unverified: still confined, but no recorded run covers this toolchain\n');
+    for (const reason of result.reasons) process.stderr.write(`FVS >>   ${reason}\n`);
   }
   const run = confinedExtract({
     probePath: result.probe.path,
@@ -1560,16 +1914,383 @@ function runCli(argv) {
     rustProject: result.provenance.rustProject,
     toolPaths: {
       executables: [...Object.values(result.helpers).map((helper) => helper.path), result.helpers['rust-analyzer']?.rustupPath].filter(Boolean),
-      libraries: [result.helpers['probe-lean']?.libraryPath].filter(Boolean),
+      libraries: [result.helpers['probe-lean']?.libraryPath].filter((library) => library && fs.existsSync(library)),
     },
     output: flags.output,
     withPublicApi: Boolean(flags['with-public-api']),
+    allowUnverified,
+    resolution: result,
   });
   if (!run.ok) {
     process.stderr.write(`FVS >> confined probe-aeneas extraction failed; no output was accepted: ${run.error}\n`);
     return 1;
   }
-  process.stderr.write(`FVS >> confined extraction written to ${run.output}\n`);
+  process.stderr.write(`FVS >> confined ${run.unverified ? 'UNVERIFIED ' : ''}extraction written to ${run.output}\n`);
+  // The only stdout line. Saved to a file, it is the receipt that `coverage --run-receipt` reads.
+  process.stdout.write(`${JSON.stringify({
+    schema: 'fvs/probe-run',
+    schemaVersion: 1,
+    output: run.output,
+    outputSha256: run.outputSha256,
+    translationSha256: result.provenance.translationSha256,
+    platform: result.platform,
+    leanToolchain: result.provenance.leanToolchain,
+    verificationMode: run.verificationMode,
+    unverified: run.unverified,
+    degraded: run.degraded,
+    degradedReasons: run.degradedReasons,
+    tuple: result.tuple,
+    probe: { path: result.probe.path, version: result.probe.version, sha256: result.probe.sha256 },
+    helpers: Object.fromEntries(Object.entries(result.helpers).map(([name, helper]) => [name, { status: helper.status, version: helper.found }])),
+  })}\n`);
+  return 0;
+}
+
+const text = (value) => typeof value === 'string' && value !== '';
+const definitionId = (value) => Number.isSafeInteger(value) && value >= 0;
+
+// The receipt that `run` printed, refused unless it is well formed and about exactly the bytes of these two files.
+function checkReceipt(receipt, extract, translation) {
+  if (receipt?.schema !== 'fvs/probe-run' || receipt.schemaVersion !== 1
+    || !['verified', 'unverified'].includes(receipt.verificationMode) || typeof receipt.unverified !== 'boolean'
+    || typeof receipt.degraded !== 'boolean' || !Array.isArray(receipt.degradedReasons) || !receipt.degradedReasons.every(text)
+    || Array.isArray(receipt.probe) || ![receipt.output, receipt.probe?.path, receipt.platform].every((value) => text(value) && value.trim() !== '')) {
+    fatal('the run receipt is not the JSON result of a run');
+  }
+  if (!Buffer.isBuffer(extract) || !Buffer.isBuffer(translation)) fatal('a run receipt can be checked only against the bytes of the extract and of translation.json');
+  if (receipt.outputSha256 !== sha256(extract)) fatal('the run receipt is of another extract');
+  if (receipt.translationSha256 !== sha256(translation)) fatal('the run receipt is of another translation.json');
+}
+
+// Why a receipt of `run` does not make its extract verified, or null when it does. It must repeat what a verified
+// run records: the tuple, the pinned executable, the helper versions and the confined platform. A receipt is a
+// plain JSON file, so it is a record and not proof against someone who edits it.
+function receiptProblem(receipt, tuple) {
+  if (!receipt) return 'no receipt of a verified run was given';
+  if (receipt.verificationMode !== 'verified' || receipt.unverified !== false) return 'the receipt is of an unverified run';
+  const tested = receipt.tuple === tuple.id && receipt.leanToolchain === tuple.leanToolchain ? tuple.platforms[receipt.platform] : null;
+  if (!tested) return 'the receipt names no tested tuple, Lean version and platform';
+  const { version, sha256: digest } = receipt.probe ?? {};
+  if (version !== `probe-aeneas ${tuple.probeAeneasVersion}` || !digest || digest !== PROBE_RELEASE.assets[receipt.platform]?.executableSha256) {
+    return 'the receipt names another probe-aeneas executable';
+  }
+  const drifted = Object.entries(tested.helpers).find(([name, helper]) =>
+    receipt.helpers?.[name]?.status !== 'ok' || receipt.helpers[name].version !== helper.version);
+  return drifted ? `the receipt has another ${drifted[0]} than the tested one` : null;
+}
+
+// The API coverage of one extract, joined with the Aeneas translation.json it was made beside.
+// Counting rules: a trusted atom or an opaque translation is opaque/assumed and never proved, whatever
+// else is recorded for it; a Rust function without an entry in translation.json is missing and never proved;
+// proof credit comes only from the primary spec theorem; a translated local function that no Rust atom covers is
+// kept as macro-generated, so no translated function is dropped. Aeneas loop helpers are not Rust functions.
+// Each input is the parsed JSON or the bytes of the file. A receipt needs the bytes of both, so that what it
+// names is what is counted.
+export function coverage(extract, translated, { scope = null, unverified = false, degraded = false, degradedReasons = [], receipt = null } = {}) {
+  if (receipt !== null) checkReceipt(receipt, extract, translated);
+  const [envelope, translation] = [['extract', extract], ['translation.json', translated]].map(([name, input]) => {
+    if (!Buffer.isBuffer(input)) return input;
+    try {
+      return JSON.parse(input.toString('utf8'));
+    } catch (error) {
+      return fatal(`cannot read the ${name}: ${error.message}`);
+    }
+  });
+  validateEnvelope(envelope);
+  if (!translation || typeof translation !== 'object' || !Array.isArray(translation.functions)) {
+    fatal('translation.json must be an object with a "functions" list');
+  }
+  translation.functions.forEach((entry, at) => {
+    const label = `translation.json functions[${at}]`;
+    if (![entry?.rust_name, entry?.lean_name].every((name) => text(name) && name.trim() !== '')) fatal(`${label} must have a rust_name and a lean_name`);
+    for (const field of ['is_local', 'is_opaque']) {
+      if (typeof entry[field] !== 'boolean') fatal(`${label} (${entry.lean_name}) must have a boolean ${field}`);
+    }
+    if (entry.def_id !== undefined && !definitionId(entry.def_id)) fatal(`${label} (${entry.lean_name}) must have a non-negative integer def_id`);
+  });
+  const loopHelper = (entry) => (entry.loop ?? null) !== null || (entry.parent_lean_name ?? null) !== null;
+  const local = translation.functions.filter((entry) => entry.is_local && !loopHelper(entry));
+
+  const rust = Object.entries(envelope.data).filter(([, atom]) => atom.language === 'rust' && atom.kind === 'exec')
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  // Without one Rust function there is nothing to join, so an unmatched translation says nothing about macros.
+  const extractEmpty = rust.length === 0;
+
+  // Same meaning as `fvs-auto.mjs list-items --scope`, and a package name may keep its hyphens.
+  const scopes = (scope ?? '').split(',').map((prefix) => prefix.trim()).filter(Boolean).map((prefix) => {
+    if (!prefix.startsWith('crate::')) return prefix;
+    if (!text(translation.crate)) fatal(`--scope ${prefix} starts with crate::, but translation.json names no crate`);
+    return prefix === 'crate::' ? translation.crate : `${translation.crate}::${prefix.slice('crate::'.length)}`;
+  });
+  if (scope !== null && scopes.length === 0) fatal('--scope names nothing');
+  const inScope = (names, files) => scopes.length === 0 || scopes.some((prefix) =>
+    names.filter(text).some((name) => boundaryMatch(name.replace(/^::/, ''), prefix.replace(/-/g, '_'), ['::'])) ||
+    files.filter(text).some((file) => boundaryMatch(file, prefix.replace(/\/$/, ''), ['/'])));
+
+  // Join order: the Charon definition id, the Lean name, the exact Rust name, then the Rust name
+  // without generics, raw-identifier marks and spaces. An ambiguous key joins nothing, and a translation
+  // belongs to the first atom, by atom id, that the strongest key gives it to.
+  const plain = (name) => {
+    let short = name.replace(/^::/, '').replace(/\s+/g, '').replace(/\br#/g, '');
+    for (let previous = null; previous !== short;) [previous, short] = [short, short.replace(/(?:::)?<[^<>]*>/g, '')];
+    return short;
+  };
+  const index = (key) => {
+    const found = new Map();
+    for (const entry of local) {
+      const value = key(entry);
+      if (![undefined, null, ''].includes(value)) found.set(value, found.has(value) ? null : entry);
+    }
+    return found;
+  };
+  const byId = index((entry) => entry.def_id);
+  const byLean = index((entry) => fqn(entry.lean_name));
+  const byRust = index((entry) => entry.rust_name.replace(/^::/, ''));
+  const byPlain = index((entry) => plain(entry.rust_name));
+  const charonVersion = [translation.charon_version, translation['charon-version']].find(text) ?? null;
+  const crateOf = (name) => (text(name) ? /^(?:::)?([\w-]+)::/.exec(name)?.[1].replace(/-/g, '_') ?? null : null);
+  const rustNameOf = (atom) => [atom['rust-qualified-name'], atom['display-name']].find(text) ?? '';
+  // The crate of an atom: from its Rust name, else from its id (probe:<package>/<version>/...). Unknown matches nothing.
+  const atomCrate = (id, atom) => crateOf(atom['rust-qualified-name']) ?? /^probe:([\w-]+)\/\d/.exec(id)?.[1].replace(/-/g, '_') ?? null;
+  const sameCrate = (id, atom, record) => {
+    const crate = text(translation.crate) ? translation.crate.replace(/-/g, '_') : crateOf(record.rust_name);
+    return crate !== null && atomCrate(id, atom) === crate;
+  };
+  const strategies = [
+    // A definition id is unique only in one crate and one Charon run, so both must be the ones of translation.json.
+    (id, atom) => {
+      if (!charonVersion || atom['charon-version'] !== charonVersion || !definitionId(atom['charon-def-id'])) return null;
+      const same = byId.get(atom['charon-def-id']);
+      if (!same || !sameCrate(id, atom, same)) return null;
+      const lean = fqn(atom['translation-name']);
+      return !lean || lean === fqn(same.lean_name) ? same : null;
+    },
+    // Two crates can use one Lean name, so the crate must agree here too.
+    (id, atom) => {
+      const named = byLean.get(fqn(atom['translation-name']));
+      return named && sameCrate(id, atom, named) ? named : null;
+    },
+    // An atom that names its Lean function is not joined to another one by its Rust name.
+    (id, atom) => (text(atom['translation-name']) ? null : byRust.get(rustNameOf(atom).replace(/^::/, ''))),
+    (id, atom) => (text(atom['translation-name']) ? null : byPlain.get(plain(rustNameOf(atom)))),
+  ];
+  const records = new Map(); // atom id -> its translation
+  // The Lean functions that a row already has. By name and not by entry: two entries can repeat one Lean name, and
+  // its one theorem must not count twice.
+  const ownedLeanNames = new Set();
+  const join = (atoms) => {
+    for (const strategy of strategies) {
+      for (const [id, atom] of atoms) {
+        const record = records.has(id) ? null : strategy(id, atom);
+        if (!record || ownedLeanNames.has(fqn(record.lean_name))) continue;
+        records.set(id, record);
+        ownedLeanNames.add(fqn(record.lean_name));
+      }
+    }
+  };
+
+  // The primary spec theorem of a Lean definition: the one it names, else <lean name>_spec.
+  const leanAtom = (name) => [envelope.data[name], envelope.data[`probe:${fqn(name)}`]].find((atom) => atom?.language === 'lean') ?? null;
+  const primarySpec = (definition, leanName) => {
+    const spec = leanAtom(text(definition['primary-spec']) ? definition['primary-spec'] : `${leanName}_spec`);
+    return spec?.kind === 'theorem' ? spec : null;
+  };
+  const describe = (id, atom, record) => {
+    const definition = record ? leanAtom(record.lean_name) : null;
+    const spec = definition ? primarySpec(definition, record.lean_name) : null;
+    const statuses = [atom?.['verification-status'], definition?.['verification-status']];
+    const opaque = statuses.includes('trusted') || record?.is_opaque === true;
+    const translated = record !== null;
+    return {
+      id,
+      rustName: record?.rust_name ?? (rustNameOf(atom) || id),
+      leanName: record?.lean_name ?? fqn(atom['translation-name']) ?? null,
+      source: record?.source?.file ?? (atom?.['code-path'] || null),
+      translation: !translated ? 'missing' : opaque ? 'opaque/assumed' : 'transparent',
+      macroGenerated: atom === null && !extractEmpty,
+      unmatched: atom === null,
+      isPublic: atom?.['is-public'] ?? null,
+      isPublicApi: atom?.['is-public-api'] ?? null,
+      specified: text(definition?.['primary-spec']) || spec !== null,
+      // The status of the Rust atom or of the definition can only take the credit away: the theorem gives it.
+      proved: translated && !opaque && !statuses.includes('failed')
+        && ['verified', 'transitively-verified'].includes(spec?.['verification-status']),
+    };
+  };
+  const functions = [];
+  let outOfScope = 0;
+  let outsidePredicate = 0;
+  const add = (id, atom, record) => {
+    // A display name has no crate, so it never answers a scope.
+    if (inScope([record?.rust_name, atom?.['rust-qualified-name']], [record?.source?.file, atom?.['code-path']])) {
+      functions.push(describe(id, atom, record));
+      return true;
+    }
+    outOfScope += 1;
+    return false;
+  };
+  const canonical = rust.filter(([, atom]) => inCanonicalScope(atom));
+  join(canonical);
+  for (const [id, atom] of canonical) add(id, atom, records.get(id) ?? null);
+  // A translated function whose atom the scope predicate leaves out is still translated, so it counts too.
+  const others = rust.filter(([, atom]) => !inCanonicalScope(atom));
+  join(others);
+  for (const [id, atom] of others) if (records.has(id) && add(id, atom, records.get(id))) outsidePredicate += 1;
+  const joined = new Set(records.values());
+  let duplicateLeanNames = 0;
+  for (const record of local) {
+    if (joined.has(record)) continue;
+    if (ownedLeanNames.has(fqn(record.lean_name))) duplicateLeanNames += 1;
+    else if (add(null, null, record)) ownedLeanNames.add(fqn(record.lean_name));
+  }
+  functions.sort((a, b) => (a.rustName < b.rustName ? -1 : a.rustName > b.rustName ? 1 : 0));
+
+  const count = (rows) => ({
+    total: rows.length,
+    transparent: rows.filter((row) => row.translation === 'transparent').length,
+    opaqueAssumed: rows.filter((row) => row.translation === 'opaque/assumed').length,
+    missingFromExtraction: rows.filter((row) => row.translation === 'missing').length,
+    macroGenerated: rows.filter((row) => row.macroGenerated).length,
+    specified: rows.filter((row) => row.specified).length,
+    proved: rows.filter((row) => row.proved).length,
+  });
+  // null when the extract records that visibility for no function in scope: unavailable, not zero.
+  const visible = (key) => (functions.some((row) => row[key] !== null) ? count(functions.filter((row) => row[key] === true)) : null);
+  const { version } = envelope.tool;
+  // Matching versions alone prove no confined run: only the receipt of a verified one takes the unverified label away.
+  const aeneas = String(translation.aeneas_version ?? '').replace(/^nightly-\d{4}\.\d{2}\.\d{2}-/, '');
+  const tested = /^[0-9a-f]{7,40}$/.test(aeneas) && TESTED_TUPLES.find((tuple) => tuple.probeAeneasVersion === version &&
+    tuple.charonVersion === charonVersion && tuple.aeneasRev.startsWith(aeneas));
+  const problem = unverified ? 'the caller asked for the unverified label'
+    : !tested ? 'the files name no tested probe-aeneas, Charon and Aeneas versions'
+      : receiptProblem(receipt, tested);
+  const reasons = [...new Set([...(receipt?.degradedReasons ?? []), ...degradedReasons])];
+  if (reasons.length === 0 && (degraded || receipt?.degraded)) reasons.push('reason not recorded');
+  return {
+    schema: 'fvs/probe-coverage',
+    schemaVersion: 1,
+    source: { tool: envelope.tool.name, version, schemaVersion: envelope['schema-version'], aeneasVersion: translation.aeneas_version ?? null, charonVersion },
+    scope: scopes.length > 0 ? scopes : null,
+    unverified: problem !== null,
+    qualification: problem === null ? 'verified' : 'unverified',
+    qualificationNote: problem ?? 'the receipt records a verified confined run of these exact files; it is a record and not a proof',
+    degraded: reasons.length > 0,
+    degradedReasons: reasons,
+    extractEmpty,
+    trustedMeans: 'opaque/assumed, not proved',
+    counts: { inScope: count(functions), pub: visible('isPublic'), publicApi: visible('isPublicApi') },
+    visibilityUnknown: { pub: functions.filter((row) => row.isPublic === null).length, publicApi: functions.filter((row) => row.isPublicApi === null).length },
+    excluded: {
+      notLocal: translation.functions.filter((entry) => !entry.is_local).length,
+      loopHelpers: translation.functions.filter((entry) => entry.is_local && loopHelper(entry)).length,
+      outOfScope,
+      duplicateLeanNames,
+    },
+    outsideScopePredicate: outsidePredicate,
+    functions,
+  };
+}
+
+// Text from a log, a flag or a data file as one inert code span. The table goes into a pull request body, so
+// the text must not link, embed, mention, close an issue or add HTML, even if a reader takes the span apart.
+function inert(value) {
+  const safe = String(value).replace(/[\p{C}\p{Z}\s]+/gu, ' ').replace(/`/g, "'").replace(/</g, '‹').replace(/>/g, '›').replace(/\|/g, '/')
+    .replace(/@/g, '(at)').replace(/#(?=\d)/g, '# ').replace(/\bGH-(?=\d)/gi, 'GH ').replace(/:\/\//g, ': //').replace(/\](?=[([])/g, '] ')
+    .trim().slice(0, 300);
+  return `\`${safe || '(unreadable text)'}\``;
+}
+
+function renderCoverage(result) {
+  const { inScope, pub, publicApi } = result.counts;
+  const columns = [inScope, pub, publicApi];
+  const row = (label, key) => `| ${label} | ${columns.map((column) => (column ? column[key] : 'not recorded')).join(' | ')} |`;
+  const lines = ['## API Coverage', ''];
+  if (result.unverified) lines.push(`> **UNVERIFIED probe output.** ${result.qualificationNote[0].toUpperCase()}${result.qualificationNote.slice(1)}, so read the counts as a guide and not as evidence.`, '');
+  if (result.degraded) {
+    lines.push('> **DEGRADED probe run.** `cargo metadata` or the code index failed inside the probe, so functions and call edges can be missing from the counts.',
+      ...result.degradedReasons.map((reason) => `> - ${inert(reason)}`), '');
+  }
+  if (result.extractEmpty) lines.push('> **EMPTY extract.** It has no Rust function, so nothing was joined: the counts come from `translation.json` alone.', '');
+  lines.push(
+    `Source: probe-aeneas ${result.source.version} joined with the Aeneas \`translation.json\`. Scope: ${result.scope ? result.scope.map(inert).join(', ') : 'every local function'}.`,
+    '',
+    '| Functions | In scope | `pub` | Public API |',
+    '|---|---|---|---|',
+    row('Total', 'total'),
+    row('Transparent (translated with a body)', 'transparent'),
+    row('Opaque/assumed, not proved (`trusted`)', 'opaqueAssumed'),
+    row('Missing from extraction', 'missingFromExtraction'),
+    row('Macro-generated (only in `translation.json`)', 'macroGenerated'),
+    row('Specified', 'specified'),
+    row('Proved (`verified` + `transitively-verified`)', 'proved'),
+    '',
+    '- `trusted` means **opaque/assumed, not proved**. It gives no proof credit and is never in the Proved row.',
+    '- Transparent, opaque and missing add up to the total. The other rows overlap them.',
+    `- \`pub\` is the \`is-public\` keyword record, which does not show that a caller can reach the item. Public API is \`is-public-api\`, exact only when the extract ran with cargo-public-api. Visibility is not recorded for ${result.visibilityUnknown.pub} (\`pub\`) and ${result.visibilityUnknown.publicApi} (Public API) in-scope functions, the macro-generated ones included.`,
+    '- These counts come from the probe. They accept no proof: the FVS build check does.',
+  );
+  if (inScope.total === 0) lines.push('- **No function matched the scope.** Check the scope name before you read this as full coverage.');
+  return lines.join('\n');
+}
+
+function coverageCli(argv) {
+  if (argv.includes('--help') || argv.includes('-h')) {
+    usage();
+    return 0;
+  }
+  const flags = { format: 'json', scope: null, unverified: false, degradedReasons: [] };
+  const rest = [...argv];
+  if (rest[0] && !rest[0].startsWith('--')) flags.input = rest.shift();
+  while (rest.length > 0) {
+    const flag = rest.shift();
+    if (flag === '--unverified') {
+      flags.unverified = true;
+      continue;
+    }
+    if (!['--translation', '--scope', '--format', '--run-receipt', '--degraded-reason'].includes(flag)) fatal(`unknown argument ${JSON.stringify(flag)}`);
+    const value = rest.shift();
+    // A degraded reason is log text and may itself start with --, such as --lockfile-path.
+    if (!value || (flag !== '--degraded-reason' && value.startsWith('--'))) fatal(`${flag} requires a value`);
+    if (flag === '--degraded-reason') flags.degradedReasons.push(value);
+    else flags[flag.slice(2)] = value;
+  }
+  if (!flags.input) fatal('an extract JSON path is required');
+  if (!flags.translation) fatal('--translation is required');
+  if (!['json', 'markdown'].includes(flags.format)) fatal('--format must be json or markdown');
+  // One read for each file, so the receipt is checked against the same bytes that are counted.
+  const [extract, translation] = [flags.input, flags.translation].map((file) => {
+    try {
+      return fs.readFileSync(file);
+    } catch (error) {
+      return fatal(`cannot read ${file}: ${error.message}`);
+    }
+  });
+  // A file that holds only null is still a given receipt, so it is checked and refused.
+  const receipt = flags['run-receipt'] ? readJson(flags['run-receipt']) ?? {} : null;
+  const result = coverage(extract, translation, { ...flags, receipt });
+  process.stdout.write(`${flags.format === 'markdown' ? renderCoverage(result) : JSON.stringify(result, null, 2)}\n`);
+  return 0;
+}
+
+// The one line a pull request body carries in place of the table. The reason is owner or log text, so it is inert.
+export function formatSkipLine(reason) {
+  return `API coverage probe: skipped (${inert(reason ?? 'not recorded')})`;
+}
+
+// The reason comes from a file and never from the command line, where a shell would read what a log holds.
+function skipLineCli(argv) {
+  const flags = parseFlags(argv, [], ['project-root', 'reason-file']);
+  let reason;
+  if (flags['reason-file']) {
+    // The log of a refused or failed run ends with the line that says why.
+    const lines = fs.readFileSync(flags['reason-file'], 'utf8').split(/\r?\n|\r/).filter((line) => line.trim() !== '');
+    reason = lines.at(-1) ?? 'the run printed no reason';
+  } else {
+    const file = path.join(flags['project-root'], '.formalising', 'auto-fv', 'state.json');
+    const recorded = fs.existsSync(file) ? readJson(file)?.probe : null;
+    reason = recorded?.reason ?? (recorded?.mode === 'deferred' ? 'deferred' : null);
+  }
+  process.stdout.write(`${formatSkipLine(reason)}\n`);
   return 0;
 }
 
@@ -1619,7 +2340,7 @@ async function installCli(argv) {
   return 0;
 }
 
-const SUBCOMMANDS = { resolve: resolveCli, run: runCli, install: installCli };
+const SUBCOMMANDS = { resolve: resolveCli, run: runCli, install: installCli, coverage: coverageCli, 'skip-line': skipLineCli };
 
 async function main(argv) {
   try {

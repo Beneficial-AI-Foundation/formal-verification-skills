@@ -105,6 +105,43 @@ not in it, so the reviewers confirm that each external function a statement reac
 before the pull request opens. The list records no ruling. After the owner rules, the orchestrator
 records the decision with `record-externals`.
 
+## API coverage
+
+Both pull request bodies can carry an **API Coverage** table. It is optional and is not part of the trust
+section: `fvs-auto-bundle.mjs` does not write it. It comes from `fvs-probe-inventory.mjs coverage --format
+markdown`, which joins an extract of `probe-aeneas` with `translation.json` (`auto-top-specs.md`, "API
+coverage"). Make it at the head commit of the pull request that it goes into, and paste it after the ruling list
+or the trust section, unchanged. Reading it:
+
+- `trusted` in a probe extract means **opaque/assumed, not proved**. The table counts it in the
+  `Opaque/assumed, not proved` column. Never count it as verified.
+- An `UNVERIFIED` note gives its reason: an untested toolchain, an opt-in run, or no receipt of a verified run
+  (`--run-receipt`). A receipt is a plain file, so a table without the note is a record and not a proof.
+- A `DEGRADED` note says that the Rust call graph is incomplete, so a count can be too low. An `EMPTY` note says
+  that the extract holds no Rust function. Keep every note with the table.
+- The `Proved` row counts a translated function only when its primary spec theorem is verified. An opaque or
+  missing function is never in it.
+- The table is information for the reviewer. It accepts no statement and no proof, and it replaces neither the
+  axiom lists nor the build check.
+
+When there is no table, write one line in its place and keep the list from `translation.json`:
+
+```text
+API coverage probe: skipped (<reason>)
+```
+
+Let the script write that line, and paste its output unchanged:
+
+```text
+node <installed-scripts>/fvs-probe-inventory.mjs skip-line --project-root DIR [--reason-file LOG]
+```
+
+The reason is the recorded one (`state.probe.reason`). With `--reason-file` it is the last line of `LOG`, the saved
+stderr of the refused or failed run. Both are untrusted text, because a log can hold what the project's code
+printed. Never paste a recorded reason or a line of a log into a pull request body yourself. The command makes it
+one short line of code text, in which links, images, HTML, backticks, `@` mentions and issue references (so also
+closing keywords such as `Fixes #12`) do nothing.
+
 ## Size of the text
 
 The default markdown of both commands stays within 45 KB (45,000 bytes), so a pull request body can hold

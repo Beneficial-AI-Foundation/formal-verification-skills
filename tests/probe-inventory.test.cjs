@@ -543,7 +543,7 @@ function stubProbe(directory) {
   writeExecutable(file, [
     'if [ "$1" = --version ]; then echo "probe-aeneas 0.20.0"; exit 0; fi',
     'root="$2"; out="$4"',
-    'echo invoked > "$(dirname "$out")/invoked"',
+    'mkdir -p "$root/.verilib" && echo invoked > "$root/.verilib/invoked"',
     'mkdir "$HOME/.probe-rust" 2>/dev/null',
     'touch "$HOME/.cargo/bin/injected" "$root/forbidden.txt" "$(dirname "$0")/injected" 2>/dev/null',
     'mkdir -p "$root/.verilib" && echo ok > "$root/.verilib/allowed.txt"',
@@ -1343,19 +1343,40 @@ describe('confined probe-aeneas invocation', () => {
     assert.match(tmpdir, /fvs-probe-run-/);
     assert.ok(!fs.existsSync(tmpdir), 'the private tmp is removed');
 
-    const failed = cli(['run', '--project-root', project, '--probe', probe, '--output', output],
+    // The printed result is the receipt that lets coverage call this extract verified.
+    assert.equal(JSON.parse(ok.stdout).verificationMode, 'verified');
+    const receipt = path.join(directory, 'run.json');
+    fs.writeFileSync(receipt, ok.stdout);
+    const covered = (...flags) => {
+      const result = cli(['coverage', output, '--translation', path.join(project, 'Crate', 'translation.json'), ...flags], env.env, ROOT, script);
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout).qualification;
+    };
+    assert.deepEqual([covered('--run-receipt', receipt), covered()], ['verified', 'unverified']);
+
+    const invoked = path.join(project, '.verilib', 'invoked');
+    fs.rmSync(invoked);
+    const published = fs.readFileSync(output);
+    const again = cli(['run', '--project-root', project, '--probe', probe, '--output', output], env.env, ROOT, script);
+    assert.equal(again.status, 1);
+    assert.match(again.stderr, /output already exists; left unchanged/);
+    assert.deepEqual(fs.readFileSync(output), published, 'an existing output is never replaced');
+    assert.ok(!fs.existsSync(invoked), 'refused before the probe starts');
+
+    const other = path.join(out, 'other.json');
+    const failed = cli(['run', '--project-root', project, '--probe', probe, '--output', other],
       { ...env.env, STUB_FAIL: '1' }, ROOT, script);
     assert.equal(failed.status, 1);
     assert.match(failed.stderr, /no output was accepted/);
-    assert.ok(!fs.existsSync(output), 'partial output must be removed');
+    assert.deepEqual(fs.readdirSync(out), ['extract.json'], 'a failed run leaves nothing');
 
-    fs.rmSync(path.join(out, 'invoked'));
+    fs.rmSync(invoked);
     fs.rmSync(path.join(env.bin, 'scip'));
-    const refused = cli(['run', '--project-root', project, '--probe', probe, '--output', output], env.env, ROOT, script);
+    const refused = cli(['run', '--project-root', project, '--probe', probe, '--output', other], env.env, ROOT, script);
     assert.equal(refused.status, 3);
     assert.match(refused.stderr, /scip missing/);
-    assert.ok(!fs.existsSync(path.join(out, 'invoked')), 'an unverified probe is never spawned');
-    assert.ok(!fs.existsSync(output));
+    assert.ok(!fs.existsSync(invoked), 'an unverified probe is never spawned');
+    assert.ok(!fs.existsSync(other));
   });
 });
 

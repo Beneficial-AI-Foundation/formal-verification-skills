@@ -52,7 +52,7 @@ describe('seat reference', () => {
 
   it('has a row for every engine operation and for nothing else', () => {
     const operations = engineOperations();
-    assert.equal(operations.length, 14, 'the engine usage was parsed');
+    assert.equal(operations.length, 15, 'the engine usage was parsed');
     const rows = rowsUnder(text, 'Engine operations: `fvs-auto.mjs`');
     assert.deepEqual([...rows.keys()].sort(), [...operations].sort());
     for (const [name, seat] of rows) assert.ok(SEATS.has(seat), `${name} names a known seat: ${seat}`);
