@@ -187,7 +187,7 @@ member remains valid; ask-baif is not a mandatory funnel.
 | Protocol execution complete, acceptance pending | `/fvs:crypto-eval <topic> nN`; actual ACCEPT/FOLLOWUP/HUMAN_RULING/BLOCKED, not implementation-complete. |
 | Eval FOLLOWUP | `/fvs:crypto-followup <topic> nN` and existing fresh-review handoff. ACCEPT ends the iteration; HUMAN_RULING waits for owner; BLOCKED needs prerequisite investigation/pause. |
 | Model-to-implementation bridge | Read endpoints/relation; use actual hand-written FC specification/review/proof or explicit protocol bridge plan paths. model-external only fits an external-stub boundary. No invented `/fvs:bridge`. |
-| Multi-agent autonomous Rust-to-Lean run (SWVF auto track) | `/fvs:auto-init`, `/fvs:auto-extract`, `/fvs:auto-top-specs`, or `/fvs:auto-execute` per `fvs-auto.mjs read-state`; requires an orchestrator session and keeps all owner gates intact. |
+| Multi-agent autonomous Rust-to-Lean run (SWVF auto track) | `/fvs:auto` (quick status), `/fvs:auto-init`, `/fvs:auto-extract`, `/fvs:auto-top-specs`, or `/fvs:auto-execute` per `fvs-auto.mjs read-state`; requires an orchestrator session and keeps all owner gates intact. |
 | Durable stop wanted | `/fvs:pause-work <destination>` only within the caller's write authority. |
 
 For a settled ordinary task with no applicable FVS member, return a bounded-task handoff to the
@@ -205,7 +205,14 @@ carry bounded outcomes/evidence and precise roadmap references, not duplicate au
 In FVS 3.0.0, the auto-track router and commands (`/fvs:auto`, `/fvs:auto-init`,
 `/fvs:auto-extract`, `/fvs:auto-top-specs`, `/fvs:auto-execute`) are available for multi-agent
 Rust-to-Lean runs in an orchestrator session; read `.formalising/auto-fv/state.json` through
-`fvs-auto.mjs read-state` when routing them and preserve every owner gate. On older installs
+`fvs-auto.mjs read-state` when routing them and preserve every owner gate. `/fvs:auto-init` records
+the owner's choices interactively (commit identity and optional AI disclosure, optional
+`probe-aeneas` coverage, built-in or custom spec reviewer skill, optional installed council skill,
+optional fallback reviewer seat, and run mode: standard gated, 2-part snapshot, or 3-stacked-PR).
+When `read-state` reports `run-mode=stacked` or `extractPr`, follow its `nextAction`, but never
+treat a preliminary proof build-check receipt (checked against an unmerged spec PR head) as final
+proof acceptance: final acceptance still requires recording the real spec PR merge, merge-based
+restacking of the proof branch, and a fresh `fvs-build-check.mjs` run. On older installs
 (pre-3.0.0) where those commands are absent, discover actual installed capability and never
 advertise missing auto-track, freezing, acceptance, or checker stages as available.
 
