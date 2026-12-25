@@ -34,6 +34,13 @@ and keep exact and conditional claims as separate, labelled statements. Put in t
 body the list of exact claims that need a model or an accepted assumption, in plain words with the
 owner's choices, so the owner can rule at the merge.
 
+When the recorded state has the optional API coverage probe enabled, run `fvs-probe-inventory.mjs run` and
+`coverage` beside `list-items` to find public functions that the extraction missed. Then regenerate the table at
+the head commit of the draft pull request, and put that API Coverage table in its body. `trusted` there means
+opaque/assumed, not proved. Pass `--unverified` only when the record allows it. When the probe is skipped or
+refused, go on from `translation.json` and print `API coverage probe: skipped (<reason>)` in the body,
+as `fvs-probe-inventory.mjs skip-line` writes it: never paste a reason or a log line yourself.
+
 Follow the recorded `Spec style guide:` convention, or discover the guide with
 `fvs-lean-style-check.mjs discover`. Without one, write one `@[step]` theorem `<function>_spec` per Rust function,
 `fun_name a b ⦃ (result : ResultType) => post ⦄`, with an exhaustive `match` for error types, and untagged
@@ -64,6 +71,7 @@ merges.
 - [ ] No statement restates the body, only propagates a bind failure, hides an opaque passthrough or rests on a vacuous hypothesis set; every partial contract has a returning witness.
 - [ ] Each important public case has a client consequence that follows from the statement alone, listed in the pull request body.
 - [ ] The spec pull request body lists each exact claim that needs a model or an accepted assumption, with the owner's choices.
+- [ ] The spec pull request body has the API Coverage table with its notes, made at the head commit of that pull request, or the line `API coverage probe: skipped (<reason>)`; neither one blocks the stage.
 - [ ] The spec pull request is a draft on the project's own repository, and the agents stop for the owner.
 - [ ] Nothing is posted as a GitHub comment or review.
 </success_criteria>

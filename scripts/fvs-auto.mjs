@@ -13,9 +13,10 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   PROBE_RELEASE,
   TESTED_TUPLES,
+  candidateProbe,
   executableFile,
   hostTarget,
-  managedProbePath,
+  probeVersionProblem,
   readOnlyRun,
   resolveProbe,
   which,
@@ -36,6 +37,7 @@ function usage() {
     '       node fvs-auto.mjs read-state [--project-root DIR] [--require-agreement | --brief]',
     '       node fvs-auto.mjs record-agreement --input AGREEMENT.json [--project-root DIR] [--confirm-overwrite]',
     '       node fvs-auto.mjs record-roadmap --decision accepted|declined [--project-root DIR] [--confirm-overwrite]',
+    '       node fvs-auto.mjs record-probe --mode enabled|deferred|skipped [--reason TEXT] [--allow-unverified] [--project-root DIR]',
     '       node fvs-auto.mjs record-extraction --out OUT --build-exit-code N --oracle complete|refused|unknown [--oracle-reason TEXT] [--project-root DIR]',
     '       node fvs-auto.mjs record-scope --release DIR [--confirm] [--project-root DIR]',
     '       node fvs-auto.mjs record-externals --input RECORDS.json [--project-root DIR]',
@@ -54,7 +56,7 @@ function usage() {
     '',
     'The state subcommands keep the milestone 1 auto-track state under',
     '.formalising/auto-fv/ in the project root: state.json (profile, owner choices,',
-    'roadmap offer, extraction, optional M2 agreement), externals.json (one record per',
+    'roadmap offer, optional probe choice, extraction, optional M2 agreement), externals.json (one record per',
     'boundary), overrides.json (run decisions made after the agreement; append-only) and',
     'specs.json (one row per spec review round; PATH and FILE are',
     'files inside the project root, relative to it). Every write is atomic; malformed files are reported, never',
@@ -155,7 +157,8 @@ function probeStatuses(root, probe, resolver, platform) {
     // An unreadable lean-toolchain or a refused path override leaves the helpers not checked.
     unchecked = error.message;
   }
-  const aeneasPath = [managedProbePath(undefined, platform), which('probe-aeneas')].find((file) => file && fs.existsSync(file)) ?? null;
+  // The same choice as the run makes: an unverified run takes the probe on PATH before the FVS-managed one.
+  const aeneasPath = candidateProbe(null, platform, resolver.status !== 'verified')?.path ?? null;
   return Object.keys(PROBE_LOSSES).map((id) => {
     const found = id === 'probe-aeneas' ? aeneasPath : selected?.helpers[id] ?? null;
     let status = found ? 'present-unqualified' : 'missing';
@@ -174,8 +177,13 @@ function probeUsable(id, bin, root, selected) {
   // rustup installs a rust-analyzer proxy that fails until the component is
   // added, so a failing one is missing, as the resolver also counts it.
   if (!run.ok) return [id === 'rust-analyzer' ? 'missing' : 'unverified-blocked', `${id} --version failed: ${firstLine(run.output) || 'no output'}`];
-  return ['present-unqualified', null];
+  const old = id === 'probe-aeneas' ? probeVersionProblem(firstLine(run.stdout)) : null;
+  return old ? ['unverified-blocked', old] : ['present-unqualified', null];
 }
+
+// Whether FVS has a confined probe run for this target on this host: macOS, and Linux on x86_64 with glibc.
+const confinedProbeHost = (platform, host) => /^(?:x86_64-unknown-linux-gnu|(?:aarch64|x86_64)-apple-darwin)$/.test(platform)
+  && (host.platform === 'darwin' || (host.platform === 'linux' && host.arch === 'x64'));
 
 // What each stage needs on this engine: a usable Lean project. The probes add evidence for
 // /fvs:map-code, /fvs:fc-plan and /fvs:trust-audit and are reported in the profile, but no stage
@@ -618,7 +626,7 @@ function probeItem(root, platform, resolver) {
   }
   // Below a tested tuple the resolver never looks for probe-aeneas, so an
   // absent probe is checked here before anything is called present.
-  const installed = fs.existsSync(managedProbePath(undefined, platform)) || Boolean(which('probe-aeneas'));
+  const installed = candidateProbe(null, platform, false) !== null;
   const presence = (reason) => (installed ? reason : `probe-aeneas is not installed, and ${reason}`);
   const verdict = installed ? 'available-but-unverified' : 'missing';
   // Conflicting recorded versions leave any probe output unqualified, never a stop.
@@ -667,6 +675,21 @@ export function profile({ projectRoot, platform = hostTarget(), readOnly = readO
   if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) fatal(`project root is not a directory: ${root}`);
   const resolver = resolveProbe({ projectRoot: root, platform });
   const probe = probeItem(root, platform, resolver);
+  const lean = leanItem(root, readOnly, host);
+  const probes = probeStatuses(root, probe, resolver, platform);
+  const aeneasProbe = probes.find((entry) => entry.id === 'probe-aeneas');
+  // Facts for the probe question of auto-init; no verdict and no stage reads them. A nested sandbox shows up as a
+  // refused version check, of a probe or, where no probe is installed, of lake. A host without a confined run is
+  // known without any check.
+  const confinementUnavailable = !confinedProbeHost(platform, host) || Boolean(resolver.confinementError) || lean.evidence.lakeCheck === 'not-performed'
+    || probes.some((entry) => entry.status === 'not-checked' && /--version was not run/.test(entry.reason));
+  Object.assign(probe.evidence, {
+    confinementUnavailable,
+    // A refused helper path override, such as FVS_SCIP_PATH, leaves the helpers not checked, and the run refuses it too.
+    unverifiedModeAvailable: !confinementUnavailable && aeneasProbe.status === 'present-unqualified'
+      && !probes.some((entry) => entry.status === 'not-checked')
+      && resolver.platformSupported && resolver.provenance.problems.length === 0,
+  });
   const result = {
     schema: 'fvs/auto-profile',
     schemaVersion: 1,
@@ -675,11 +698,11 @@ export function profile({ projectRoot, platform = hostTarget(), readOnly = readO
     items: [
       hostItem(platform),
       rustItem(root, resolver.provenance.rustProject, host),
-      leanItem(root, readOnly, host),
+      lean,
       aeneasItem(root, platform, resolver.provenance, host),
       probe,
     ],
-    probes: probeStatuses(root, probe, resolver, platform),
+    probes,
   };
   return { ...result, readiness: readiness(result) };
 }
@@ -811,7 +834,7 @@ function normalizeChoices(input, version = 1) {
 
 function stateErrors(state) {
   const errors = [];
-  if (!fields(errors, state, 'state', ['schema', 'schemaVersion', 'profiledAt', 'profile', 'choices', 'roadmap', 'extraction', 'choicesGeneration', 'agreements', 'memoryBindings'])) return errors;
+  if (!fields(errors, state, 'state', ['schema', 'schemaVersion', 'profiledAt', 'profile', 'choices', 'roadmap', 'extraction', 'choicesGeneration', 'agreements', 'memoryBindings', 'probe'])) return errors;
   if (state.schema !== 'fvs/auto-state' || ![1, 2].includes(state.schemaVersion)) errors.push('schema must be fvs/auto-state version 1 or 2');
   if (!plainObject(state.profile) || state.profile.schema !== 'fvs/auto-profile' || !Array.isArray(state.profile.items)) {
     errors.push('profile must be a recorded fvs/auto-profile result');
@@ -827,6 +850,22 @@ function stateErrors(state) {
   errors.push(...agreementStateErrors(state));
   // Memory bindings recorded by an earlier release stay readable; nothing reads them.
   if (state.memoryBindings !== undefined && !Array.isArray(state.memoryBindings)) errors.push('memoryBindings must be absent or a list');
+  if (state.probe !== undefined) errors.push(...probeErrors(state.probe));
+  return errors;
+}
+
+// The owner's answer about the optional probe-aeneas coverage. It is no owner choice of the agreement
+// (choices, choicesGeneration and agreements never depend on it) and no stage reads it as a condition.
+// deferred: the owner wants the coverage, and the qualification waits for the extraction to give the tuple.
+const PROBE_MODES = ['enabled', 'deferred', 'skipped'];
+function probeErrors(probe) {
+  const errors = [];
+  if (!fields(errors, probe, 'probe', ['mode', 'reason', 'allowUnverified', 'recordedAt'])) return errors;
+  if (!PROBE_MODES.includes(probe.mode)) errors.push(`probe.mode must be ${PROBE_MODES.join(', ')}`);
+  if (probe.reason !== null && (!isText(probe.reason) || /[\u0000-\u001f\u007f]/.test(probe.reason))) errors.push('probe.reason must be null or one line of text');
+  if (typeof probe.allowUnverified !== 'boolean') errors.push('probe.allowUnverified must be true or false');
+  else if (probe.allowUnverified && probe.mode !== 'enabled') errors.push('probe.allowUnverified applies to an enabled probe only');
+  if (!isText(probe.recordedAt)) errors.push('probe.recordedAt must be a nonempty string');
   return errors;
 }
 
@@ -2319,6 +2358,7 @@ export function initState({ projectRoot, choices, confirmOverwrite = false, plat
     roadmap: recorded?.roadmap ?? null,
     extraction: recorded?.extraction ?? null,
     ...(recorded?.memoryBindings ? { memoryBindings: recorded.memoryBindings } : {}),
+    ...(recorded?.probe ? { probe: recorded.probe } : {}),
     ...('choicesGeneration' in (recorded ?? {}) ? {
       choicesGeneration: recorded.choicesGeneration + 1,
       agreements: recorded.agreements,
@@ -2508,6 +2548,22 @@ export function recordRoadmap({ projectRoot, decision, confirmOverwrite = false 
   state.roadmap = { decision, path: decision === 'accepted' ? ROADMAP_PATH : null, decidedAt: now() };
   commitState(root, state, state);
   return { code: 'recorded', message: `roadmap offer recorded as ${decision}`, state };
+}
+
+// Records whether the run uses the optional probe-aeneas coverage, so a resumed run does not ask again.
+// The same answer again writes nothing: other records bind the bytes of the state file.
+export function recordProbe({ projectRoot, mode, reason = null, allowUnverified = false }) {
+  const root = projectDirectory(projectRoot);
+  const probe = { mode, reason, allowUnverified, recordedAt: now() };
+  const errors = probeErrors(probe);
+  if (errors.length > 0) refuse('invalid-input', `invalid probe choice: ${errors.join('; ')}`, { errors });
+  const state = requireState(root);
+  if (state.probe && ['mode', 'reason', 'allowUnverified'].every((key) => state.probe[key] === probe[key])) {
+    return { code: 'unchanged', message: `the probe choice is already recorded as ${mode}; nothing was written`, probe: state.probe };
+  }
+  state.probe = probe;
+  commitState(root, state, state);
+  return { code: 'recorded', message: `probe choice recorded as ${mode}${allowUnverified ? ' (unverified runs allowed)' : ''}; no stage depends on it`, probe };
 }
 
 function engineResult(command, out) {
@@ -3612,6 +3668,10 @@ const STATE_COMMANDS = {
   'record-roadmap': (argv) => {
     const flags = stateFlags(argv, ['decision'], ['confirm-overwrite']);
     return recordRoadmap({ projectRoot: flags['project-root'], decision: flags.decision, confirmOverwrite: flags['confirm-overwrite'] === true });
+  },
+  'record-probe': (argv) => {
+    const flags = stateFlags(argv, ['mode'], ['allow-unverified'], ['reason']);
+    return recordProbe({ projectRoot: flags['project-root'], mode: flags.mode, reason: flags.reason, allowUnverified: flags['allow-unverified'] === true });
   },
   'record-extraction': (argv) => {
     const flags = stateFlags(argv, ['out', 'build-exit-code', 'oracle'], [], ['oracle-reason']);

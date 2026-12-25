@@ -59,7 +59,10 @@ Read `phase`, `warnings` and `nextAction` from the result.
   owner's actual earlier responses rather than asking again. Read the recorded agreement and the
   roadmap against the current request, and when they conflict settle only that decision with the owner.
   A project that already has an agreement goes straight on to the stage `phase` names, with no
-  re-interview, after the one-time permission check of Step 5 when it has no permission record yet. A missing or outdated agreement is a warning: put it in the report, resolve only the
+  re-interview, after the one-time permission check of Step 5 when it has no permission record yet, and after
+  the one probe question when `state.probe` is absent. An agreement does not answer that question, so ask it as
+  "The optional API coverage probe" in Step 3 says. Settle a `deferred` answer there too, once an extraction is
+  recorded. Neither one holds the stages. A missing or outdated agreement is a warning: put it in the report, resolve only the
   affected setup through Steps 3 and 4, and do not hold the stages for it. When the owner asks for a
   material change, show only the affected choices and use those steps.
 - `malformed-state` or `malformed-externals`: print `message` and `nextStep` verbatim and stop.
@@ -79,7 +82,9 @@ node "$AUTO" profile --project-root . --format text
 
 Its `stages:` lines say up front whether each stage has a route and what is missing, so the owner
 learns of a gap before answering anything (`auto-setup.md`, "Probes and stage lines", explains them).
-No probe is needed for setup or extraction, and a missing probe never stops it.
+No probe is needed for setup or extraction, and a missing probe never stops it. When `read-state` shows no
+recorded `state.probe`, ask the one question of "The optional API coverage probe" at the end of this step
+together with the other missing choices.
 
 Fresh setup requires the declared Aeneas and Charon executables locally even for an externally
 prepared, validated extraction. A missing executable still blocks `init-state`; preserve and report
@@ -150,6 +155,80 @@ the named fields. On `confirmation-required`, show every listed change. Only on 
 the same command with `--confirm-overwrite`; otherwise keep the recorded state. Existing applicable
 explicit confirmation may be cited; never infer it. A confirmed material choice change advances the
 persistent generation. Changing A→B→A cannot revive approval of A0.
+
+### The optional API coverage probe
+
+`probe-aeneas` can add an **API Coverage** table to the pull requests: which public Rust functions in scope
+are transparent, opaque (assumed, not proved), missing from the extraction or macro-generated. It is optional
+in every stage. Neither an absent or incompatible probe nor the owner's answer blocks a stage: without it the
+run lists its functions from `translation.json`, as before.
+
+Read what this host has from the profile's `probes:` list and from the resolver, which changes nothing:
+
+```bash
+PROBE="$(dirname "$AUTO")/fvs-probe-inventory.mjs"
+node "$PROBE" resolve --project-root . --format text
+```
+
+The answer has four outcomes, and `record-probe` stores one of them:
+
+| Outcome | Record | When |
+|---|---|---|
+| Installed and qualified | `--mode enabled` | The resolver answers `verified`: the project is on a tested tuple with the pinned tools. |
+| Unqualified, and the owner opted in | `--mode enabled --allow-unverified` | The project is extracted, its tuple is not tested, and the owner said yes to `--unverified` runs. |
+| Deferred | `--mode deferred` | The owner wants the table, and nothing is extracted yet, so the tuple is not known. |
+| Skipped | `--mode skipped --reason "..."` | The owner declined, or the probe cannot run here. |
+
+If the resolver answers `verified`, tell the owner that the coverage table will be made and record `enabled`.
+Never record `enabled` without `--allow-unverified` for a tuple that the resolver did not call `verified`.
+Otherwise ask once, with the question that fits:
+
+- **`probe-aeneas` or a helper is absent.** Three choices:
+  1. **Let the agent install the pinned `probe-aeneas`.** FVS installs this one program only. Show the
+     output of `node "$PROBE" install --project-root . --manifest` (source, version, checksums and the
+     folder it goes to), and only after an explicit yes run
+     `node "$PROBE" install --project-root . --consent interactive`. FVS never installs a helper: print the
+     `setup:` lines of the resolver for `probe-lean`, `probe-rust`, `scip` and `rust-analyzer`, for the
+     owner to run. The install command answers only for an extracted project on a tested tuple. Before the
+     extraction, record the answer as `deferred` and settle it after `/fvs:auto-extract`, as below.
+  2. **Install by hand** from the `setup:` lines, then rerun `/fvs:auto-init`. Record nothing yet.
+  3. **Skip `probe-aeneas`** and continue without API coverage mapping.
+- **The toolchain matches no tested tuple**, for example Lean `v4.35.0`. Print the resolver's mismatch
+  line exactly as it is. The default is **skip and continue**. When the JSON profile (`--format json`) shows
+  `unverifiedModeAvailable: true` in the evidence of the `probe` item, also offer the opt-in `--unverified`
+  run. It relaxes only the match with the tested versions: the operating-system sandbox and the output
+  checks stay, and every result is labelled `unverified`, never `verified`. The resolver needs an extracted
+  project to say more than "unknown provenance". Before the extraction, compare the project's Lean version
+  with "Tested matrix" in `auto-setup.md`.
+- **FVS runs inside a sandbox** (for example `sbx`) where installation or a nested sandbox is not available:
+  `confinementUnavailable: true` in the same evidence, or no network. Do not try to install and do not
+  weaken the sandbox. Print the host-side steps of "API coverage tools and sandboxes" in `auto-setup.md`
+  with the resolver's `setup:` lines, and offer **skip and continue** as the default.
+
+**Settle a deferred answer after the extraction.** The extraction gives the exact tuple, so run `resolve` again
+as soon as it is recorded, and replace `deferred` with one of the other three:
+
+- The resolver answers `verified`: record `enabled`.
+- The tuple is tested, and `probe-aeneas` or a helper is absent: ask with the three choices above. Install only
+  after an explicit yes, and record `enabled` when the resolver then answers `verified`.
+- The tuple is not tested, as with a fresh project on Lean `v4.35.0`: the pinned installer cannot help, because
+  it installs `probe-aeneas` for a tested tuple only. Print the mismatch line and offer two ways. The owner can
+  install a newer `probe-aeneas`, a `probe-lean` for this Lean version and the other helpers by hand
+  ("Unverified runs on a newer toolchain" in `auto-setup.md`) and explicitly approve `--unverified` runs: then
+  record `enabled` with `--allow-unverified`. Or record `skipped` with the mismatch line as the reason. The
+  earlier wish for the table is not that approval, and without an answer the default is the skip.
+
+Record the answer after `init-state` has written the state, because `record-probe` needs a recorded state:
+
+```bash
+node "$AUTO" record-probe --project-root . --mode skipped --reason "Lean v4.35.0 matches no tested tuple"
+```
+
+Add `--allow-unverified` only when the owner chose the opt-in run. `--reason` is one line, and the pull requests
+print it. The record is `state.probe`. It changes no choice, no `choicesGeneration` and no agreement. A resumed
+run reads `enabled` and `skipped` and does not ask again. It asks once when there is no record, also for a
+project that already has an agreement, and it settles `deferred` once after the extraction. When the owner asks to
+change the answer, run `record-probe` with the new one.
 
 ## Step 4: Retain the exact approved context in the existing roadmap
 
@@ -526,6 +605,7 @@ State:            revision {revision} ({configuration}); scope {scope}; resource
 Next action:      {the next stage, the partial reason, or the standalone extraction continuation}
 Warnings:         {the warnings from read-state, such as a missing agreement, or none}
 Stages:           {the profile's stage lines, one per stage, as printed}
+API coverage:     {enabled | enabled (unverified) | deferred | skipped (<reason>) | not recorded, awaiting a manual install}
 Draft PRs:        {the recorded destination repository | not recorded}
 Permissions:      {the `summary` of the permission record, which names the steps that will wait for the owner's approval | not checked | skipped by the owner}
 Pending decision: {only affected missing initial decisions, or none}

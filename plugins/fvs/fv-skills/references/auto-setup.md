@@ -288,7 +288,7 @@ Each probe has one status in the `probes:` list:
 |---|---|
 | `qualified` | The resolver checked it for the exact tested tuple of this project. |
 | `present-unqualified` | Found, and it answers `--version`, but no tested tuple covers this project. Its output is used and labelled unverified. |
-| `unverified-blocked` | Found, but the profile does not count its output as usable: its `--version` run fails. It adds no evidence until you replace it. The reason is printed. |
+| `unverified-blocked` | Found, but the profile does not count its output as usable: its `--version` run fails, or `probe-aeneas` is older than 0.19.0. It adds no evidence until you replace it. The reason is printed. |
 | `missing` | Not found. A `rust-analyzer` that is only the rustup proxy and fails to run counts as missing. |
 | `not-checked` | The check did not run, and the reason is printed: an unreadable `lean-toolchain`, a refused path override, or no read-only confinement on this host to run the `--version` check in (including a host that refused to start the sandbox). It adds no evidence until the check can run. |
 
@@ -364,7 +364,85 @@ printf '%s\n' /.formalising /.lake /.aeneas >> "$(git rev-parse --git-path info/
 Run `lake update` once to create `lake-manifest.json`. Commit `lean-toolchain`, `lakefile.toml` and
 `lake-manifest.json`. The exclude entries keep local state and caches out of git. They leave `.claude` alone,
 because a shared permission file there may be committed. A build must also reach the spec and proof folders:
-step 2 of `auto-top-specs.md` shows how to widen the module globs.
+step 2 of `auto-top-specs.md` shows how to widen the module globs. Keep `defaultTargets` in `lakefile.toml`:
+`probe-lean` builds and reads the libraries it names, so add each library that holds generated Lean files,
+specs or proofs.
+
+## API coverage tools and sandboxes
+
+`probe-aeneas` is optional. It adds an API Coverage table to the pull requests ("The optional API coverage
+probe" in `auto-init.md`), and no stage waits for it. This section says what it reads and where to install it.
+
+**What it reads.** After the extraction, `aeneas-config.yml` in the project root records the build that the
+probe must look at:
+
+```yaml
+aeneas:
+  commit: "<the pinned Aeneas commit>"
+crate:
+  dir: "crate"
+charon:
+  cargo_args: ["--features", "<feature>"]
+aeneas_args:
+  dest: "MyProject"
+```
+
+`crate.dir` is the crate root, relative to the project. `aeneas_args.dest` is the folder that holds
+`translation.json`. `charon.cargo_args` holds the Cargo options that Charon was run with; leave the `charon`
+block out when there were none. `defaultTargets` in `lakefile.toml` must name the libraries that
+`probe-lean` has to read.
+
+**Where to install it.** FVS runs the probe in an operating-system sandbox of its own, without a network. A
+container or agent sandbox, such as `sbx`, often has no route to the download pages and often refuses a
+second sandbox inside it. So prepare the tools outside it:
+
+1. On the host, or in the base image that the sandbox starts from, install `probe-aeneas`, `probe-rust`,
+   `scip`, `rust-analyzer` and the `probe-lean` built for the project's Lean version, from the sources in
+   "Prerequisites you install yourself". The resolver's `setup:` lines give the exact command for each tool
+   when the project is on a tested tuple.
+2. Run the probe where its sandbox works: normally on the host, on a checkout of the same commit, with
+   `fvs-probe-inventory.mjs run`. Copy the extract file that it writes to the place where the agents work.
+3. If neither is possible, skip it. Inside the sandbox, answer **skip and continue** at `/fvs:auto-init`. The
+   run then lists its functions from `translation.json`, and the pull requests print
+   `API coverage probe: skipped (<reason>)`.
+
+Tools baked into a base image do not make the nested sandbox work: when the profile says that the version
+check was not run, take step 2 or step 3. Never weaken a sandbox to get the table.
+
+### Unverified runs on a newer toolchain
+
+The probe refuses a toolchain that is not in "Tested matrix". The owner may opt in to
+`fvs-probe-inventory.mjs run --unverified`, which relaxes only the match with the tested versions. Its sandbox and its
+output checks stay, and the result is always labelled `unverified`. **The versions below are not a tested tuple**:
+no confined run is recorded for them, and this section adds nothing to "Tested matrix".
+
+For a project on Lean `v4.35.0`, install these by hand. FVS installs none of them, because its installer covers
+the pinned release for a tested tuple only:
+
+| Tool | Version | Where the run looks for it |
+|---|---|---|
+| `probe-aeneas` | 0.22.1 (0.19.0 is the minimum) | PATH first, then the FVS-managed copy |
+| `probe-lean` | 0.25.0, the build for Lean `v4.35.0` | `~/.local/bin/probe-lean-v4.35.0`, with its `lib` folder as `~/.local/lib/probe-lean-v4.35.0` |
+| `probe-rust` | 0.11.0 | PATH, then `~/.cargo/bin/probe-rust` |
+| `scip` | v0.10.0 | `~/.probe-rust/tools/scip`, then PATH |
+| `rust-analyzer` with `rust-src` | from the nightly toolchain of the crate | PATH, through rustup |
+
+A `rust-analyzer` that does not match the Rust toolchain of the crate can fail on `--lockfile-path`. The run then
+exits 0 with an incomplete call graph, and FVS labels it degraded. Add both components to the nightly that the crate
+pins, build the project, and run the probe into a new folder outside it:
+
+```bash
+PROBE="${CLAUDE_PLUGIN_ROOT}/scripts/fvs-probe-inventory.mjs"
+OUT="$(mktemp -d)"
+rustup component add rust-analyzer rust-src --toolchain "$CRATE_NIGHTLY"
+(cd "$CRATE_DIR" && cargo fetch --locked)
+lake build
+node "$PROBE" run --project-root . --unverified --output "$OUT/extract.json" > "$OUT/run.json"
+node "$PROBE" coverage "$OUT/extract.json" --translation "$TRANSLATION" --run-receipt "$OUT/run.json" --unverified --format markdown
+```
+
+Record the owner's approval first, with `record-probe --mode enabled --allow-unverified`. Without it the agents never
+pass `--unverified`.
 
 ## Where FVS writes large files
 

@@ -197,6 +197,16 @@ merge and the proof pull request").
    A record with status `retired` shows as retired, and as unresolved while a statement still rests on it. If it
    exits with a refusal, fix what it names; do not write the section yourself. Do not turn a pass
    that the section shows as qualified, or as NOT STATED, into a plain pass in your own text.
+   After the trust section, add the optional **API Coverage** table. When `state.probe.mode` is `enabled`, run
+   the probe again on the commit of this pull request, as `auto-top-specs.md`, "API coverage", says, because the
+   specified and proved counts changed. Give `coverage` the receipt of this new run with `--run-receipt`, never the
+   one of the spec pull request. Paste the table unchanged: `trusted` in it means **opaque/assumed, not
+   proved**, and an `UNVERIFIED` or `DEGRADED` note stays with it. When the probe was skipped, still deferred, refused or failed,
+   write `API coverage probe: skipped (<reason>)` instead and go on. Paste the line as
+   `node "$HOME/.claude/scripts/fvs-probe-inventory.mjs" skip-line --project-root .` prints it, with
+   `--reason-file "$LOG"` for the saved stderr of a refused or failed run. Never paste a recorded reason or a line
+   of a log yourself: it is untrusted text, and the command disables the links, HTML, mentions and closing
+   keywords in it. The table accepts nothing: only the build check does.
    Then record it (see "Recording the merge and the proof pull request").
 5. **Refactors.** A spec refactor found while proving arrives as a new draft pull request, either
    one per refactor or one cumulative pull request. The owner reviews and merges it like the first.
@@ -318,7 +328,8 @@ merges.
 
 ## Probes
 
-No probe is needed for this pipeline. Read the `auto-execute` stage line in the profile first
+No probe is needed for this pipeline. The optional API Coverage table of step 4 is its one use, and a
+missing, incompatible or skipped probe never stops the stage. Read the `auto-execute` stage line in the profile first
 (`auto-setup.md`, "Probes and stage lines", says what each line means). The build check above is the
 route for every target crate. Keep the agreement's optional budget (`auto-execution.md`). A spec
 refactor is a new draft pull request.

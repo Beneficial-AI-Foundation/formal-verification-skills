@@ -221,6 +221,18 @@ npx fv-skills-baif@3.0.0 --codex --global
 npx fv-skills-baif@3.0.0 --antigravity --global
 ```
 
+**Optional API coverage tools.** Do not install `probe-aeneas`, `probe-lean`, `probe-rust`, `scip` or
+`rust-analyzer` from inside the sandbox. The network policy can refuse the downloads, and FVS runs the
+probe in an operating-system sandbox of its own that often cannot start inside `sbx`. Choose one with the owner:
+
+- Install the five tools on the host, from their official release pages, and run the probe there on a
+  separate host checkout of the same commit (`fvs-probe-inventory.mjs run`), never on `.sbx/`. Copy the
+  extract file and the receipt (the JSON line that `run` prints) into `$PRIMARY/.sbx/handoffs/` after the symlink check above. The agents can write to that
+  folder, so keep the SHA-256 of the file on the host.
+- Bake the tools into the base image that the sandbox starts from. This saves the downloads only: the probe
+  still needs its own sandbox, so check the profile for `confinementUnavailable` before you rely on it.
+- Skip the probe. No FVS stage needs it.
+
 ## 5. Connect Orca as an example ADE (human gate)
 
 1. In Orca, open **Settings -> SSH Hosts -> + Add host**, set Host to `<name>.sbx` and Username to
@@ -241,7 +253,9 @@ npx fv-skills-baif@3.0.0 --antigravity --global
 
 Run `/fvs:auto-init` in the sandbox main workspace and choose skipped push destination
 (`"pushDestination": "skipped"` in `.formalising/auto-fv/permissions.json`) so workers commit
-locally without expecting a GitHub token.
+locally without expecting a GitHub token. When it asks about the optional API coverage probe and the tools
+or a nested sandbox are not available, choose **skip and continue**: the run lists its functions from
+`translation.json`, and the pull request bodies print `API coverage probe: skipped (<reason>)`.
 
 ## 6. Credential-free draft-PR handoff (on the host)
 

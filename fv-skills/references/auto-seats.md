@@ -48,6 +48,7 @@ Beads (`bd`) is optional. If you use it, it holds decisions and pointers only; `
 | `allowed-axioms` | orchestrator | In a multi-crate run, writes the list of axioms each crate's statements may rest on, for the commit the build check will check (the open proof pull request's head, else HEAD); the build check takes the file with `--allow-axioms`. It refuses in a one-crate project and when the list cannot be derived. |
 | `list-items` | any | Lists the Rust functions Aeneas translated, narrowed by a scope you give; reads `translation.json` and changes nothing. It records no visibility, so the list holds candidates for the public API. |
 | `record-override` | orchestrator | Records a run decision made after the agreement, such as a changed pull request base, so a resumed run keeps it. It is append-only and does not amend the agreement. |
+| `record-probe` | orchestrator | Records the owner's answer about the optional API coverage probe (`enabled`, `deferred` until after the extraction, or `skipped`, with a reason), so a resumed run does not ask again. `--allow-unverified` goes only with `enabled`, on the owner's explicit approval. It changes no choice and no agreement, and no answer stops a stage. |
 
 ## Related scripts
 
