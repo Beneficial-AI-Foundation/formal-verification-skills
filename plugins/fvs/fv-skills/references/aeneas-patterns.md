@@ -261,9 +261,9 @@ Every loop proof follows a three-theorem structure. The only things that change
 between loops are: (a) what the loop body does, (b) what the invariant says.
 
 **Three theorems per loop:**
-1. `spec_gen` -- generalized loop spec with arbitrary start position + invariant
-2. `spec` -- public `@[step]` wrapper that instantiates `spec_gen` at `start = 0`
-3. Top-level function spec -- unfolds the wrapper function, delegates to `spec`
+1. `<loop>_spec_gen` -- generalized loop spec with arbitrary start position + invariant
+2. `<loop>_spec` -- public `@[step]` wrapper that instantiates `spec_gen` at `start = 0`
+3. Top-level `<function>_spec` -- unfolds the wrapper function, delegates to `<loop>_spec`
 
 ### spec_gen (inner loop body)
 
@@ -272,7 +272,7 @@ The `spec_gen` theorem proves the loop body with a decreasing measure. Use
 `step as` when fine control is needed (Variant B).
 
 ```lean
-private theorem my_loop.spec_gen
+private theorem my_loop_spec_gen
   (out out0 a : Slice Std.U16)
   (hlen : out.length = a.length)
   (hlen0 : out.length = out0.length)
@@ -306,12 +306,12 @@ decreasing_by agrind
 
 ```lean
 @[step]
-theorem my_loop.spec (out a : Slice Std.U16) (hlen : out.length = a.length) :
+theorem my_loop_spec (out a : Slice Std.U16) (hlen : out.length = a.length) :
   my_loop { start := 0#usize, «end» := out.len } out a ⦃ fun res =>
     res.length = out.length ∧
     ∀ j, j < res.length → res[j] = f (a[j]) (out[j]) ⦄ := by
   apply WP.spec_mono
-  · apply my_loop.spec_gen <;> agrind   -- instantiate spec_gen at start=0
+  · apply my_loop_spec_gen <;> agrind   -- instantiate spec_gen at start=0
   · intro res ⟨h1, h2⟩; split_conjs <;> agrind   -- derive final postcondition
 ```
 
@@ -323,7 +323,7 @@ theorem my_loop.spec (out a : Slice Std.U16) (hlen : out.length = a.length) :
   theorem being proved (self-reference works)
 - `termination_by` + `decreasing_by agrind` is the universal termination pattern
 - For nested loops: the outer `spec_gen` calls the inner loop's `@[step]` spec
-  via `step with inner_loop.spec`, then rebuilds the outer invariant
+  via `step with inner_loop_spec`, then rebuilds the outer invariant
 - Every function spec requires loop specs too -- a function spec without its
   loop specs is unprovable
 
@@ -340,7 +340,7 @@ postcondition structure.
 /-- **Spec theorem for `crate_name::module::function_name`**
 Concise natural-language description of the spec. -/
 @[step]
-theorem function_name.spec (params : Types) (preconditions : hypotheses) :
+theorem function_name_spec (params : Types) (h_pre : precondition) :
     function_name params ⦃ (result : ResultType) =>
       postcondition result ⦄ := by
   unfold function_name
@@ -359,8 +359,10 @@ theorem function_name.spec (params : Types) (preconditions : hypotheses) :
 ### Key guidelines
 
 - **Docstring**: add a docstring with a concise natural-language description
-- **Naming**: theorem name is the function's full Lean name with suffix `.spec`.
-  Open namespaces so the identifier prefix does not clutter the code
+- **Naming**: the built-in default is `<function>_spec`, declared inside the
+  function's extracted namespace. Upstream Aeneas docs use `.spec`
+  (`function_name.spec`) instead. A recorded project style guide overrides the
+  default
 - **Result type annotation**: always annotate the result binder, e.g.,
   `⦃ (result : U32) =>` -- this aids readability and type inference
 - **`@[step]` attribute**: always add it so the Aeneas `step` tactic can find
@@ -370,6 +372,15 @@ theorem function_name.spec (params : Types) (preconditions : hypotheses) :
   ```lean
   fun_name a b ⦃ (x : U32) (s : Slice U16) =>
     x.val < 100 ∧ s.length = a.length ⦄
+  ```
+- **Rust `Result` and enum returns**: write one exhaustive `match` on the result,
+  not guarded conjunctions such as `(∀ v, result = .Ok v → ...) ∧ ...`. Every
+  constructor is then covered, and `step*` can split on it:
+  ```lean
+  settle balance amount fee ⦃ (result : core.result.Result U32 SettleError) =>
+    match result with
+    | .Ok rest => rest.val + amount.val + fee.val = balance.val
+    | .Err .InsufficientFunds => balance.val < amount.val + fee.val ⦄
   ```
 
 ---
@@ -416,16 +427,47 @@ output.
 
 ```lean
 -- BAD: length preservation only -- says nothing about computed values
-theorem poly_element_ntt_layer.spec
+theorem poly_element_ntt_layer_spec
     (src : Array U16 256#usize) ... :
     poly_element_ntt_layer src k len
     ⦃ src' => src'.length = src.length ⦄ := by ...
 
 -- GOOD: direct equality with repr on both inputs and outputs
-theorem poly_element_ntt_layer.spec
+theorem poly_element_ntt_layer_spec
     (src : Array U16 256#usize) ... :
     poly_element_ntt_layer src k len
     ⦃ src' => toPoly src' = Spec.ntt (toPoly src) ⦄ := by ...
+```
+
+Test the witnesses too. When a spec assumes a contract on an external function,
+ask: "Does `fun ... => fail .panic` satisfy this witness?" If yes, the witness
+shows nothing about a returning call:
+
+```lean
+-- BAD: every clause starts with `f x = ok r`, so an always-failing `f` satisfies it
+example : ∃ f : U32 → Result U32, ∀ x r, f x = ok r → r.val = x.val :=
+  ⟨fun _ => fail .panic, by simp⟩
+
+-- GOOD (valid control): the domain is inhabited and `f` returns on all of it
+example : ∃ f : U32 → Result U32,
+    (∀ x r, f x = ok r → r.val = x.val) ∧
+    (∃ x : U32, x.val < 10) ∧
+    (∀ x : U32, x.val < 10 → ∃ r, f x = ok r) :=
+  ⟨fun x => ok x, by simp, ⟨0#u32, by simp⟩, by simp⟩
+```
+
+Then check for a restated body: "Does the postcondition repeat the extracted
+body, or does the theorem close by `rfl` once the body is unfolded?" If yes, the
+spec adds nothing to the code.
+
+```lean
+-- BAD: `wrapper` is defined as `inner x`, so this is its body again
+theorem wrapper_spec (x : U32) : wrapper x = inner x := rfl
+
+-- GOOD (valid control): a documented accessor equality is the full behaviour
+@[step]
+theorem capacity_spec (b : Buffer) :
+    capacity b ⦃ (result : Usize) => result = b.capacity ⦄ := by ...
 ```
 
 ### Thread invariants
@@ -436,7 +478,7 @@ through `step`:
 
 ```lean
 -- GOOD: well-formedness threaded through
-theorem poly_element_ntt_layer.spec
+theorem poly_element_ntt_layer_spec
     (src : Array U16 256#usize) ...
     (hWf : wfArray src) :  -- input well-formed
     poly_element_ntt_layer src k len
@@ -485,7 +527,7 @@ private theorem fold_helper (a : U32) (f : U32 → U32 → Result α) :
 3. **Write a `@[local step]` spec** for the helper:
 ```lean
 @[local step]
-theorem helper.spec (a : U32) (h : a.val < 1000) :
+theorem helper_spec (a : U32) (h : a.val < 1000) :
   helper a ⦃ (b : U32) (c : U32) =>
     b.val = a.val + 1 ∧ c.val = (a.val + 1) * 2 ⦄ := by ...
 ```

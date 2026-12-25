@@ -25,6 +25,14 @@ reviews and merges. The statements are what an auditor trusts, so they matter mo
    limit across several calls. Give the list to the author and to the reviewer. A reviewer who finds a
    case missing in round 3 has found it too late. A case without a statement is named in the pull
    request body, with the reason.
+
+   **Say what a client may conclude.** Turn each important public case into a constructive client
+   consequence: a property `G` that a caller needs and that follows from the statement alone. For a
+   domain `D`, preconditions `P` and postconditions `Q`, the claim is `∀ x y, D x ∧ P x ∧ Q x y → G x y`.
+   Derive `G` from `(P, Q)` only, never from the function body. If `G` does not follow, the statement is
+   too weak or the consequence is wrong: give the input and output that show it, and fix one of them.
+   Write each consequence as one plain sentence that a person who does not read Lean can check, and put
+   the list in the spec pull request body.
 2. **Prepare the working branch before any author starts.** Work on a branch of the project's own
    repository; its pull request is the spec PR. Spawn each author from this branch's head: its worktree
    is made from the committed head, so it holds only what is committed. In a fresh project the extraction
@@ -109,6 +117,65 @@ reviews and merges. The statements are what an auditor trusts, so they matter mo
    function) is conditional. Write them as separate statements with separate names, and label each
    one in its docstring as `exact` or `conditional` with the hypotheses it needs. Never weaken an exact
    statement into a conditional one without saying so in the pull request body.
+
+   **Follow the recorded style.** Read the `conventions` entry that starts with `Spec style guide:`. If it
+   names a file, read that file: its rules win over the default below. If the agreement has no such entry,
+   discover the guide. `found` gives its `path`; `fallback` means the built-in default:
+
+   ```bash
+   node "$HOME/.claude/scripts/fvs-lean-style-check.mjs" discover \
+     --root "$ROOT" --config "$ROOT/.formalising/fvs-config.json"
+   ```
+
+   The built-in default is one `@[step]` Hoare-triple theorem `<function>_spec` for each Rust function, in the
+   function's extracted namespace: `fun_name a b ⦃ (result : ResultType) => post ⦄`. See "Default `@[step]`
+   spec style". When a function needs an exact and a conditional statement, tag the one its callers use. Write
+   an untagged equation only for a panic or failure path that `⦃ ... ⦄` cannot express. A style guide sets names and
+   layout. It never permits a weaker statement or one that breaks the four rules below. Put the guide, or the
+   default section, in the brief of every author and reviewer.
+
+   **Four rules for every statement.** An author follows them and a reviewer enforces them:
+   1. **Do not restate the body.** A postcondition that repeats the extracted function body, or a theorem that
+      closes by `rfl` on a restated body (`wrapper x = inner x`, or one branch of a derived `eq`, `cmp` or
+      `clone`), says nothing new. State the documented result. An accessor equality such as
+      `len s = ok s.length` is fine when that equality is the documented behaviour.
+   2. **Do not write pure bind propagation.** `callee x = fail e → caller x = fail e` only restates how the
+      monad works. Keep such a lemma only when the Rust code catches or transforms the failure.
+   3. **Do not let a hypothesis carry the conclusion.** Remove circular hypotheses, and prove a condition from
+      sibling specs instead of assuming it. A public function that only forwards to an opaque callee keeps
+      its theorem, and its docstring carries the label `opaque-passthrough` next to `exact` or `conditional`.
+      It names the opaque callee, the contract it assumes and the thin translated logic that is proved.
+   4. **A vacuous hypothesis set makes the spec false.** If no input satisfies all the hypotheses together, the
+      theorem says nothing, so treat it as false. "Assumptions and Trusted axioms" says which witness shows
+      that the hypotheses are satisfiable.
+
+   **Make the statements ready for `step`.** Write the contract of an external function in `Specs/Defs` as a
+   triple, `f x ⦃ r => P r ⦄`, or as nested triples when it returns a function, not as an equation such as
+   `∃ v, f x = ok v ∧ P v`. `step` then applies it as a local hypothesis. For a result or error type, write the
+   postcondition as an exhaustive `match`, not as guarded conjunctions. Each caller's proof file imports the
+   proof files of its callees, bottom-up and without cycles, because `step` sees only the `@[step]` specs that are
+   imported. Put mutually recursive functions in one proof file. Set these imports in the stubs of this
+   pull request.
+
+   **Read the pinned Aeneas skills first.** The project's Aeneas package ships guides that match its version.
+   Look in this order: `.lake/packages/aeneas/.claude/skills/` (`<name>/SKILL.md`), then
+   `.lake/packages/aeneas/documentation/skills/` (`<name>.instructions.md`), then the snapshot that FVS
+   installs in `~/.claude/fv-skills/upstream/aeneas/`. Tell each author to open the relevant sections of
+   `aeneas-lean-core.instructions.md` ("The Specification Pattern"), `aeneas-tactics-quickref.instructions.md`
+   and `proof-patterns.instructions.md` on demand, by heading. Do not paste whole files into a brief. FVS policy
+   wins when that advice conflicts: its trust boundaries, frozen statements, clean-copy build check, bounded
+   `LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}" nice -n 19 lake build`, and its `native_decide` and `bv_decide` rules.
+
+   **Check the style of each generated file** before its review round. Add `--style-guide FILE` when the
+   recorded guide has a path of its own, such as `SPEC-STYLE.md`:
+
+   ```bash
+   node "$HOME/.claude/scripts/fvs-lean-style-check.mjs" check "$SPEC_FILE" \
+     --root "$ROOT" --config "$ROOT/.formalising/fvs-config.json"
+   ```
+
+   It checks layout only. The four rules are for the reviewer: the script does not look for `:= rfl`.
+
    The reviewer is a different agent from the author, and a new reviewer reads each round. Put "The
    reviewer's contract" below into its brief. After every round the orchestrator records it for each
    spec file (see "Recording the review rounds"). A file that still needs changes after the third round
@@ -140,7 +207,9 @@ reviews and merges. The statements are what an auditor trusts, so they matter mo
    commit, save the body in a file, and the owner, or a publisher who holds credentials, opens the draft
    pull request from them. Open it once the recorded status says the spec files are ready for a pull
    request; if no file passed, open it anyway and say in the body that none did, so the owner decides.
-   Put in the body what each file covers, the items you left out, the axioms
+   Put in the body what each file covers, the client consequences from step 1, the number of
+   `opaque-passthrough` theorems apart from the other statements (`auto-review-bundle.md`, "Opaque
+   passthroughs"), the items you left out, the axioms
    the statements rest on, the review rounds that were held, and which commit holds the generated
    translation and the Lake change. Then record the pull request (see "Recording the pull request").
 
@@ -174,7 +243,78 @@ reviews and merges. The statements are what an auditor trusts, so they matter mo
    Once it is merged, record the merge (see "Recording the pull request"); `/fvs:auto-execute` starts
    the proofs after that.
 
+## Default `@[step]` spec style
+
+This is the built-in style, used when the project records no guide of its own. The example is a Rust function
+`settle(balance, amount, fee)` that returns the rest or `InsufficientFunds`, and panics when `amount + fee`
+overflows. The proof file declares one tagged theorem:
+
+```lean
+-- formal/proofs/Proofs/Settle.lean, after the imports and inside the extracted namespace
+/-- **Spec theorem for `ledger::settle`**
+
+Takes `amount` and `fee` from `balance`, or reports that the balance is too small.
+Claim: `conditional` on `h_debit`, because `amount + fee` panics on overflow. -/
+@[step]
+theorem settle_spec (balance amount fee : U32)
+    (h_debit : amount.val + fee.val ≤ U32.max) :
+    settle balance amount fee ⦃ (result : core.result.Result U32 SettleError) =>
+      match result with
+      | .Ok rest => rest.val + amount.val + fee.val = balance.val
+      | .Err .InsufficientFunds => balance.val < amount.val + fee.val ⦄ := by
+  sorry
+
+/-- `settle` panics when the debit overflows. Claim: `conditional` on `h_overflow`. -/
+theorem settle_overflow (balance amount fee : U32)
+    (h_overflow : U32.max < amount.val + fee.val) :
+    settle balance amount fee = fail .integerOverflow := by
+  sorry
+```
+
+The spec file restates each of them with `recall`:
+
+```lean
+-- formal/specs/Specs/Settle.lean, after the imports and inside the extracted namespace
+recall settle_spec (balance amount fee : U32)
+    (h_debit : amount.val + fee.val ≤ U32.max) :
+    settle balance amount fee ⦃ (result : core.result.Result U32 SettleError) =>
+      match result with
+      | .Ok rest => rest.val + amount.val + fee.val = balance.val
+      | .Err .InsufficientFunds => balance.val < amount.val + fee.val ⦄
+
+recall settle_overflow (balance amount fee : U32)
+    (h_overflow : U32.max < amount.val + fee.val) :
+    settle balance amount fee = fail .integerOverflow
+```
+
+Every theorem with a `sorry` needs its `recall`, the untagged one too: the spec-only check refuses a `sorry` that no
+`recall` restates. In the spec pull request the guards are pending, because Lean still reports `sorryAx`. When the
+proofs land, the same spec file gets one guard for each `recall`:
+
+```lean
+-- formal/specs/Specs/Settle.lean, in the proof pull request, after the two restatements
+/-- info: 'ledger.settle_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms settle_spec
+
+/-- info: 'ledger.settle_overflow' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms settle_overflow
+```
+
+- The triple already says that the call returns, so it needs no `∃ result, ... = ok result`. It is false for a
+  function that fails.
+- A Rust error is a returned value, so it belongs in the `match`, with every constructor covered.
+- Each precondition is a named hypothesis. State several facts about one result as a conjunction.
+- `settle_overflow` has no `@[step]`: a triple cannot say that a call fails, so the panic path is an equation. Write no
+  other untagged companion equations.
+- One client consequence of `settle_spec` alone: "a successful settlement never leaves more than the old
+  balance".
+
 ## A statement restated with `recall`
+
+This section shows only how `recall` works. The example is minimal and stands alone: it uses `:= rfl` so that it
+compiles without Aeneas. A real spec follows "Default `@[step]` spec style" and the four rules of step 3.
 
 One statement, in the two files that step 4 describes. The proof file declares it. The spec file
 restates it with `recall`, which fails the build when the restatement is not the declared statement.
@@ -260,6 +400,22 @@ proof that all of them hold together in one model, for example
 its view. A witness for each hypothesis alone does not exclude a contradiction among them. The build
 check does not read the witness. The reviewer checks it (see below), and the pull request body names it.
 
+**A partial contract needs a returning witness.** A clause such as `f args = ok r → P args r` says nothing about
+a function that never returns, so `fun ... => fail .panic` satisfies it. For each partial contract on `f` with
+precondition `Pre`, the witness must also prove both of these:
+
+- the input domain is inhabited: `∃ args, Pre args`;
+- the call returns on every path that the specs rely on: `∀ args, Pre args → ∃ r, f args = ok r`.
+
+Reject any witness that `fun ... => fail .panic` also satisfies. A triple-shaped contract
+`∀ args, Pre args → f args ⦃ r => P args r ⦄` already includes the second point, so its witness adds only the
+inhabited domain.
+
+**Where the witnesses go.** Put one shared returning witness for each contract family in `Specs/Defs`. A spec that
+adds hypotheses of its own also gets its own returning witness, which covers its full hypothesis set, shared
+and local together, in one model. A spec whose hypothesis set has no returning witness counts as false until
+the spec is fixed or the witness is written.
+
 ## The reviewer's contract
 
 The reviewer reads the Rust source, its documentation and the generated Lean, and ends its report with
@@ -276,6 +432,30 @@ against the theorem's hypotheses. A call that no hypothesis covers is a finding:
 hypothesis and the `conditional` label, or the call needs an externals record for the owner's ruling
 (step 5). The report names each theorem with the paths and calls that were checked. A theorem that the
 report does not name was not reviewed, so the report is not a `PASS`.
+
+The reviewer then checks each theorem for the defects below. Any one of them is a finding, and a file that has
+one never gets a `PASS`:
+
+- **Body restatement.** The postcondition repeats the extracted body, or the theorem closes by `rfl` on a
+  restated body. A documented accessor equality is not a defect.
+- **Bind propagation.** The theorem only says that a caller fails when its callee fails, and the Rust code
+  neither catches nor transforms the failure.
+- **Circular hypothesis or undisclosed opaque passthrough.** A hypothesis carries the conclusion, or the main
+  postcondition comes from the contract of an opaque callee and the docstring does not say so. A theorem
+  labelled `opaque-passthrough` that names the callee, the assumed contract and the proved logic is not a
+  defect.
+- **Vacuous hypothesis set.** The hypotheses are unsatisfiable together, or no joint witness shows that they are
+  satisfiable. Treat the spec as false.
+- **Weak witness.** The witness of a partial contract on `f` with precondition `Pre` must prove both that the input
+  domain is inhabited (`∃ args, Pre args`) and that `f` returns `ok` on every input that the specs rely on
+  (`∀ args, Pre args → ∃ r, f args = ok r`). One returning call is not enough. Reject a witness that lacks either
+  part, or that `fun ... => fail .panic` satisfies too. It is also a finding when a spec with local hypotheses has
+  no witness for its full set.
+
+Last, the reviewer tests what each statement is good for. For each client consequence in the list from step 1,
+derive it from the preconditions and postconditions alone, without the function body, and show the steps. If
+it does not follow, give a concrete counterexample: an input and an output that satisfy the statement and break
+the consequence. That is a finding. An important public case with no client consequence is a finding too.
 
 `VERDICT: BLOCKED` means the reviewer cannot do its work, for one of two reasons: a source file is missing
 or unreadable, or a prerequisite is blocked, for example the build does not reach the spec file. It never

@@ -118,6 +118,22 @@ and keep exact and conditional claims as separate, labelled statements. Put in t
 body the list of exact claims that need a model or an accepted assumption, in plain words with the
 owner's choices, so the owner can rule at the merge.
 
+Follow the recorded `Spec style guide:` convention, or discover the guide with
+`fvs-lean-style-check.mjs discover`. Without one, write one `@[step]` theorem `<function>_spec` per Rust function,
+`fun_name a b ⦃ (result : ResultType) => post ⦄`, with an exhaustive `match` for error types, and untagged
+equations only for panic or failure paths. Write external contracts in `Specs/Defs` as triples, and let each proof
+file import the proof files of its callees, bottom-up. Point authors to the pinned Aeneas skills in
+`.lake/packages/aeneas/.claude/skills/`, then `.lake/packages/aeneas/documentation/skills/`, then
+`${CLAUDE_PLUGIN_ROOT}/fv-skills/upstream/aeneas/`; FVS policy wins on a conflict.
+
+Give every author and reviewer the four rules: no postcondition that restates the body or closes by `rfl` on it;
+no pure bind-propagation failure lemma unless the Rust code catches or transforms the failure; no circular
+hypothesis and no undisclosed opaque passthrough (label it `opaque-passthrough` and name the opaque callee, the
+assumed contract and the proved logic); and a vacuous hypothesis set counts as false. The witness of a partial
+contract must prove both an inhabited input domain (`∃ args, Pre args`) and that the function returns `ok` on every
+input that the specs rely on (`∀ args, Pre args → ∃ r, f args = ok r`), not only one returning call; reject one that
+`fun ... => fail .panic` satisfies. Put the plain-language client consequences in the pull request body.
+
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and
 merges.
@@ -128,6 +144,9 @@ merges.
 - [ ] Every public API item in the agreed scope is listed; nothing leaves the scope silently.
 - [ ] Every public API case, overflow included, was listed before the first review round; exact and conditional claims are separate, labelled statements.
 - [ ] Each Rust file's statements were written by an author and checked by a fresh adversarial reviewer, in at most three rounds.
+- [ ] Statements follow the recorded spec style guide or the built-in `@[step]` default, and `fvs-lean-style-check.mjs check` passes on each generated file.
+- [ ] No statement restates the body, only propagates a bind failure, hides an opaque passthrough or rests on a vacuous hypothesis set; every partial contract has a returning witness.
+- [ ] Each important public case has a client consequence that follows from the statement alone, listed in the pull request body.
 - [ ] The spec pull request body lists each exact claim that needs a model or an accepted assumption, with the owner's choices.
 - [ ] The spec pull request is a draft on the project's own repository, and the agents stop for the owner.
 - [ ] Nothing is posted as a GitHub comment or review.

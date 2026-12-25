@@ -69,7 +69,15 @@ not produce readiness, blocked sets, dependency layers, or a fixed verification 
    - Arithmetic operations and overflow potential
    - Type dependencies
    - Postcondition candidates
-8. Return structured analysis with all gathered context
+9. Read the pinned Aeneas skills: the folder the parent names, else the first that exists of
+   `.lake/packages/aeneas/.claude/skills/` (`<name>/SKILL.md`),
+   `.lake/packages/aeneas/documentation/skills/` (`<name>.instructions.md`) and the snapshot
+   `${CLAUDE_PLUGIN_ROOT}/fv-skills/upstream/aeneas/`. Open only the relevant headings of
+   `aeneas-lean-core.instructions.md`, `aeneas-tactics-quickref.instructions.md` and
+   `proof-patterns.instructions.md`. FVS policy wins when that advice conflicts: trust boundaries, frozen
+   statements, clean-copy build checks, the bounded build, and the `native_decide` and `bv_decide` rules
+10. Return structured analysis with all gathered context, the callee spec files to import, and any opaque
+   callee whose contract the spec would only pass through
 </mode>
 
 <mode name="proof-attempt">
@@ -84,7 +92,9 @@ not produce readiness, blocked sets, dependency layers, or a fixed verification 
 6. If user feedback is provided (error messages, goal state), incorporate it
 7. Apply the inlined target repository style guide when recommending tactic shapes or any
    explicitly requested theorem-statement edit.
-8. Return structured findings with:
+8. Read the pinned Aeneas skills in the same order and under the same precedence as in spec-generation mode,
+   above all `aeneas-tactics-quickref.instructions.md` and `proof-patterns.instructions.md`
+9. Return structured findings with:
    - Current proof state (which sorry is targeted)
    - Available lemmas and tactics
    - Recommended proof strategy

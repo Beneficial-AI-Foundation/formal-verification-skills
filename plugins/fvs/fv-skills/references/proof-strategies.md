@@ -27,6 +27,7 @@ strategy.
 | Bias-then-subtract               | Subtraction that adds multiples of p             | High       |
 | Function fold decomposition      | Functions with 10+ monadic steps                 | High       |
 | Algebraic bridging               | Connecting implementation to mathematical spec   | High       |
+| Proofs that compose with step    | Callers of functions that already have specs     | Low-Medium |
 
 </quick_reference>
 
@@ -48,7 +49,7 @@ concrete cases and discharge each independently.
   intro i hi
   by_cases hc : i = 0
   . subst_vars
-    have (byte : U8) : 8 | (byte &&& 248#u8).val := by bvify 8; bv_decide
+    have (byte : U8) : 8 ∣ (byte &&& 248#u8).val := by bvify 8; bv_tac 8
     simpa [*] using this _
   . have := List.mem_range.mp hi
     interval_cases i <;> scalar_tac
@@ -68,7 +69,7 @@ handle separately with `by_cases` before `interval_cases` on the rest.
 ```
 
 **Pattern:** `intro i hi; interval_cases i; all_goals tactic` handles finite
-quantifiers like `forall i < 5, P i`.
+quantifiers like `∀ i < 5, P i`.
 
 ---
 
@@ -123,11 +124,11 @@ result is congruent to the mathematical specification mod p.
 **Real example** -- Sub.lean (field subtraction mod p):
 
 ```lean
--- From Sub.lean: prove (result + b) === a [MOD p]
+-- From Sub.lean: prove (result + b) ≡ a [MOD p]
 -- Strategy: show bias constants sum to 0 mod p
 
 -- Step 1: Reduce through intermediate representation
-have htmp : Field51_as_Nat d + Field51_as_Nat b ===
+have htmp : Field51_as_Nat d + Field51_as_Nat b ≡
   Field51_as_Nat (Array.make 5#usize [i3, i7, i11, i15, i19]) +
   Field51_as_Nat b [MOD p] := by
   apply Nat.ModEq.add_right; apply Nat.ModEq.symm; exact hreduce_eq
@@ -135,7 +136,7 @@ apply Nat.ModEq.trans htmp
 
 -- Step 2: Show bias constants are divisible by p
 set kjsum := 2^(51*0) * k.val + 2^(51*1) * j.val + ... with hkjsum
-have kmod0 : kjsum === 0 [MOD p] := by
+have kmod0 : kjsum ≡ 0 [MOD p] := by
   rw [Nat.modEq_zero_iff_dvd]
   rw [hkjsum, hk, hj, p]
   simp
@@ -149,7 +150,7 @@ exact final
 **Key techniques:**
 - `Nat.ModEq.add_right` / `Nat.ModEq.add_left` -- congruence of addition
 - `Nat.ModEq.trans` -- chain congruences
-- `Nat.modEq_zero_iff_dvd` -- convert `x === 0 [MOD p]` to `p | x`
+- `Nat.modEq_zero_iff_dvd` -- convert `x ≡ 0 [MOD p]` to `p ∣ x`
 - `Nat.ModEq.symm` -- reverse direction
 
 **Real example** -- Reduce.lean (carry preserves value mod p):
@@ -179,9 +180,9 @@ propagation, schoolbook multiply output normalization).
 -- From Reduce.lean: unfold + step* resolves the entire carry chain
 @[step]
 theorem reduce_spec (limbs : Array U64 5#usize) :
-    exists result, reduce limbs = ok result /\
-    (forall i < 5, result[i]!.val <= 2^51 + (2^13 - 1) * 19) /\
-    Field51_as_Nat limbs === Field51_as_Nat result [MOD p] := by
+    reduce limbs ⦃ (result : Array U64 5#usize) =>
+      (∀ i < 5, result[i]!.val <= 2^51 + (2^13 - 1) * 19) /\
+      Field51_as_Nat limbs ≡ Field51_as_Nat result [MOD p] ⦄ := by
   unfold reduce
   step*
   -- step* steps through: extract carry0, mask limb0,
@@ -213,7 +214,7 @@ combinator (instead of recursive functions), apply `loop.spec_decr_nat` with:
 
 ```lean
 @[step]
-theorem carry_loop.spec (x : MyState) (h : x.inv) :
+theorem carry_loop_spec (x : MyState) (h : x.inv) :
   carry_loop_body.loop x ⦃ r => r.post ⦄ := by
   apply loop.spec_decr_nat (measure := fun s => s.remaining) (inv := fun s => s.inv)
   · intro s hs
@@ -247,8 +248,7 @@ theorem as_extended_spec (q : CompletedPoint)
   (h_qY_bounds : forall i, i < 5 -> (q.Y[i]!).val < 2 ^ 54)
   (h_qZ_bounds : forall i, i < 5 -> (q.Z[i]!).val < 2 ^ 54)
   (h_qT_bounds : forall i, i < 5 -> (q.T[i]!).val < 2 ^ 54) :
-exists e,
-as_extended q = ok e /\
+as_extended q ⦃ (e : EdwardsPoint) =>
 let X := Field51_as_Nat q.X
 let Y := Field51_as_Nat q.Y
 let Z := Field51_as_Nat q.Z
@@ -260,7 +260,7 @@ let T' := Field51_as_Nat e.T
 X' % p = (X * T) % p /\
 Y' % p = (Y * Z) % p /\
 Z' % p = (Z * T) % p /\
-T' % p = (X * Y) % p
+T' % p = (X * Y) % p ⦄
 := by
   unfold as_extended
   step*
@@ -300,7 +300,7 @@ What holds at the start of each iteration? Typically two parts:
 **Step 2: Write `spec_gen` with the invariant as both precondition and postcondition.**
 
 ```lean
-private theorem my_loop.spec_gen
+private theorem my_loop_spec_gen
   (iter : core.ops.range.Range Std.Usize)
   (state : State)
   (hlo : iter.start.val ≤ iter.«end».val)
@@ -327,11 +327,11 @@ decreasing_by agrind
 
 ```lean
 @[step]
-theorem my_loop.spec (state : State) :
+theorem my_loop_spec (state : State) :
   my_loop { start := 0#usize, «end» := N } state ⦃ fun result =>
     ∀ j, j < N → processed j result ⦄ := by
   apply WP.spec_mono
-  · apply my_loop.spec_gen <;> agrind
+  · apply my_loop_spec_gen <;> agrind
   · intro res h; split_conjs <;> agrind
 ```
 
@@ -339,10 +339,10 @@ theorem my_loop.spec (state : State) :
 
 ```lean
 @[step]
-theorem my_function.spec (input : InputType) :
+theorem my_function_spec (input : InputType) :
   my_function input ⦃ fun result => ... ⦄ := by
   unfold my_function
-  step*   -- step* will use my_loop.spec via @[step]
+  step*   -- step* will use my_loop_spec via @[step]
 ```
 
 ### Key rules
@@ -434,6 +434,19 @@ theorem my_recursive_fn_spec ... := by
 By splitting first, `step` sees a non-recursive goal shape and applies the
 correct inner specs rather than the theorem being proved.
 
+**It also happens without recursion.** Every `@[step]` theorem is visible to
+`step` in its own proof. If you forget `unfold f`, `step*` closes the goal with
+the theorem itself, and Lean fails the termination check. `tactic-usage.md`,
+"Six rules for `step*`", has the full list: (1) `unfold f` first, (2) split a
+top-level `match`, (3) specialise guarded hypotheses and clear the general
+`∀`-triples, (4) unfold `def` wrappers around triples, (5) `subst` an earlier
+postcondition before a dependent `match`, (6) fallbacks for `#iscalar` and
+`IScalar.hcast`, with `UScalar.cast_inBounds_spec` and
+`UScalar.hcast_inBounds_spec`.
+
+Compile the whole file to confirm that a proof is finished. A partial tactic
+run can skip the termination check.
+
 ### Proper recursive loop proof pattern
 
 For recursive `_loop` functions generated by Aeneas, use the full recursive
@@ -441,7 +454,7 @@ pattern with explicit termination:
 
 ```lean
 @[step]
-theorem my_loop.spec (x : State) (h : invariant x) :
+theorem my_loop_spec (x : State) (h : invariant x) :
   my_loop x ⦃ r => postcondition r ⦄ := by
   unfold my_loop
   split
@@ -492,7 +505,7 @@ private theorem fold_setup (params : Params) (f : A → B → Result α) :
 
 **5. Use in the main proof:**
 ```lean
-theorem main_fn.spec ... := by
+theorem main_fn_spec ... := by
   unfold main_fn
   simp only [fold_setup, fold_process, fold_finalize]  -- fold phases
   step*   -- now steps through phase calls instead of 50+ operations
@@ -515,12 +528,12 @@ postcondition:
 
 ```lean
 @[step]
-theorem my_loop.spec (out a : Slice U16) (hlen : out.length = a.length) :
+theorem my_loop_spec (out a : Slice U16) (hlen : out.length = a.length) :
   my_loop { start := 0#usize, «end» := out.len } out a ⦃ fun res =>
     res.length = out.length ∧
     ∀ j, j < res.length → res[j] = f (a[j]) (out[j]) ⦄ := by
   apply WP.spec_mono
-  · apply my_loop.spec_gen <;> agrind   -- gives raw postcondition
+  · apply my_loop_spec_gen <;> agrind   -- gives raw postcondition
   · intro res ⟨h1, h2, ...⟩            -- derive nice postcondition
     split_conjs <;> agrind
 ```
@@ -559,6 +572,51 @@ Upstream campaign advice is planning input, not orchestration authority. FVS com
 executor ownership, independent review receipts, generated-file rules, external-model workflow, and
 no-new-axiom release gate take precedence. Unsupported external behavior stops for `HUMAN_RULING`;
 it is never converted into an axiom merely to keep a campaign moving.
+
+---
+
+## Pattern 12: Proofs That Compose with step
+
+A caller's proof is short when `step` can use the specs of its callees.
+
+**1. Import the callees, bottom-up.** The caller's proof file imports the proof
+files of its callees, without cycles. `step` then finds their `@[step]` specs:
+
+```lean
+import Proofs.Fee          -- holds `@[step] theorem fee_spec`
+
+@[step]
+theorem settle_all_spec ... := by
+  unfold settle_all
+  step*                    -- applies fee_spec at each call
+```
+
+**2. Choose the style by the size of the chain.**
+- `SparsePostQuantumRatchet-verify` uses `unfold f; step*`, `step with h` for a
+  contract in a hypothesis, and `attribute [local step]
+  UScalar.cast_inBounds_spec` for casts in range. This suits short and medium call
+  chains.
+- `curve25519-dalek` (Lean) uses `unfold f`, then `step as ⟨x, hx⟩` and
+  `step with g_spec as ⟨y, hy⟩` for each call. This suits arithmetic that needs
+  each intermediate value by name. It keeps `@[step]` specs and proofs in
+  `Proofs/`, in files named after the Rust function, and the statements for
+  readers in `ForHumans/`, grouped by area.
+
+**3. Share the adapters.** Put `@[step]` adapters for common external assumptions
+in `Proofs/Lemmas/StepAdapters.lean`. When a contract is an equation about an
+earlier call's result, keep that equation with `spec_with_eq`:
+
+```lean
+theorem spec_with_eq {α : Type} {m : Result α} {p : α → Prop} (h : m ⦃ r => p r ⦄) :
+    m ⦃ r => m = ok r ∧ p r ⦄ := by
+  cases m <;> simp_all [Std.WP.spec_ok]
+
+-- in a proof: h_eq : g x = ok y
+step with spec_with_eq (g_spec x hx) as ⟨y, h_eq, hy⟩
+```
+
+If a frozen contract is an equation that `step` still cannot apply, finish the
+proof another way and record the blocking goal.
 
 </patterns>
 

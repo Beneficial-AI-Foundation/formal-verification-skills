@@ -29,6 +29,14 @@ explicit user acceptance through the existing interaction before using it. Requi
 stop without live tools; tool failure alone is not consent. Preserve applicable final compiler,
 style and trust gates. This adds no diagnostics prerequisite or Lean operation to map-code/plan.
 
+Before Lean writing, read the relevant sections of the Aeneas skills that match the project's pinned version.
+Use the folder the parent names, else the first that exists: `.lake/packages/aeneas/.claude/skills/`
+(`<name>/SKILL.md`), `.lake/packages/aeneas/documentation/skills/` (`<name>.instructions.md`), then the snapshot
+`${CLAUDE_PLUGIN_ROOT}/fv-skills/upstream/aeneas/`. Start with `aeneas-lean-core.instructions.md`,
+`aeneas-tactics-quickref.instructions.md` and `proof-patterns.instructions.md`, and open only the headings you
+need. FVS policy wins when that advice conflicts: trust boundaries, frozen statements, clean-copy build checks,
+the bounded build, and the `native_decide` and `bv_decide` rules (the audit rejects `Lean.ofReduceBool`).
+
 <mode name="map-code">
 **Dispatched by:** /fvs:map-code
 **Input:** Parent-supplied canonical inventory/count/block plus model annotations keyed by atom ID
@@ -84,10 +92,22 @@ readiness, blocked sets, dependency layers, or verification order. CODEMAP owns 
    - `sorry` placeholder for the proof body
    - Comments linking to the source function
 3. Write the spec file to the project-conventional Specs/ directory
-4. Use established naming convention: `{FunctionName}_spec`
+4. Use established naming convention: `{FunctionName}_spec`. Write one `@[step]` Hoare triple,
+   `f args ⦃ (result : T) => ... ⦄`, with an exhaustive `match` for a Rust `Result`, `Option` or enum.
+   Write contracts of external functions as triples, and import the callees' spec files
 5. Treat the target style guide as a hard output contract. Wrap at its line limit (100 columns
    when unspecified), and replace identifiers with three or more namespace dots by a scoped
    namespace/open or a local name/abbreviation.
+6. Follow the four non-triviality rules:
+   - do not restate the function body, and do not write a theorem that closes by `rfl` on a restated body;
+   - do not write a pure bind-propagation failure lemma, unless the Rust code catches or transforms
+     the failure;
+   - do not let a hypothesis carry the conclusion. Label an opaque passthrough `opaque-passthrough` in its
+     docstring, and name the opaque callee, the assumed contract and the thin logic that is proved;
+   - treat a vacuous (unsatisfiable) hypothesis set as a false spec.
+7. When the spec assumes a partial contract (`f args = ok r → ...`), write a returning witness for the full
+   hypothesis set: `∃ args, Pre args` and `∀ args, Pre args → ∃ r, f args = ok r`. A witness that
+   `fun ... => fail .panic` also satisfies does not count.
 </mode>
 
 <mode name="proof-attempt">
@@ -116,7 +136,8 @@ definitions, extracted code or the lakefile: the parent's cheat audit rejects al
 1. Read the research findings and feedback: available @[step] lemmas, recommended strategies and
    order, and any style, build or audit diagnostics from the previous dispatch.
 2. Work the sorry, inspecting goals with `lean_goal` and checking each change with
-   `lean_diagnostic_messages`. Useful steps include `unfold`, `step`, `have`, `calc` and
+   `lean_diagnostic_messages`. For an `@[step]` goal, start with `unfold f`, then `step*` or a
+   `step with g_spec as ⟨x, hx⟩` chain. Other useful steps include `have`, `calc` and
    `simp [*]; scalar_tac`.
 3. Do not repeat a tactic that already failed on the same goal.
 4. Run the bounded build before returning. Return EXECUTION COMPLETE, or NEEDS INPUT only for a

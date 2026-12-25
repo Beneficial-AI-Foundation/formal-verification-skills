@@ -33,6 +33,22 @@ Check every applicable surface:
 5. **Vacuity:** look for a precondition equivalent to the desired conclusion, an unused result,
    `True`, implications that never fire, or a statement proving only successful termination while
    omitting the advertised functional relation. Expected proof placeholders are not findings alone.
+   Reject each of these defects as BLOCKER or MAJOR, and never return `PASS` while one remains:
+   - a postcondition that restates the extracted body, or a theorem that closes by `rfl` on a restated body
+     (a documented accessor equality is valid);
+   - a failure lemma that is only monadic bind propagation (`callee x = fail e → caller x = fail e`), unless
+     the Rust code catches or transforms the failure;
+   - a circular hypothesis, or an undisclosed opaque passthrough: the main postcondition comes from the
+     assumed contract of an opaque callee, and the docstring does not say so. A theorem labelled
+     `opaque-passthrough` that names the callee, the contract and the proved logic is valid;
+   - an unsatisfiable or unwitnessed hypothesis set: treat the spec as false;
+   - a witness for a partial contract that does not prove an inhabited domain and a returning call
+     (`∃ args, Pre args` and `∀ args, Pre args → ∃ r, f args = ok r`), or that `fun ... => fail .panic`
+     also satisfies.
+
+   Then test the statement from the client's side. Name each important client consequence `G`, and derive it
+   from the preconditions and postconditions alone, without the function body. If it does not follow, give a
+   concrete counterexample: an input and an output that satisfy the statement and break `G`.
 6. **Dependencies and evidence:** inspect cited definitions and sibling specs; separate assumed
    lemmas from established facts. Mark missing Rust, extraction, interpretation, or intent evidence
    explicitly. Comments and project lessons do not establish correctness by themselves.

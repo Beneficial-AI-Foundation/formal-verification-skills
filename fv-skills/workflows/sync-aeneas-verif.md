@@ -122,6 +122,13 @@ by `## `, hash, classify added/removed/modified), maps changes via `merge_strate
 `tactic_renames`, and PROPOSES each change (yes / skip / edit). Snapshot and derived-reference
 writes are completed and verified before any metadata update.
 
+The worker lists `<aeneas-repo>/.claude/skills/` alongside `documentation/skills/` at the frozen commit
+(`<aeneas-repo>` is the root of the upstream repository). It resolves each symlinked `SKILL.md` to its target and
+indexes each source file once. For a new source it proposes an `extraction_inputs` row with the exact repo-relative
+path. It proposes a `mapping` entry only when the basename matches exactly one Aeneas row with disposition `sync`.
+Regular files that share a basename, such as several `SKILL.md` files, each get a row with their own
+`snapshot_target` and disposition `review`, no mapping entry, and a line in the report.
+
 **Inputs:** mapping, tactic_renames, snapshot SHA, Aeneas clone
 **Outputs:** worker return summary (applied / skipped / renames propagated)
 

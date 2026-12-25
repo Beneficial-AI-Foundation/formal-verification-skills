@@ -242,12 +242,13 @@ alone cannot. When `agrind` fails, try prepending `simp [*]`.
 
 ## BANNED Tactics
 
-These tactics must NEVER be used in Aeneas proofs. They are non-idiomatic and produce
-proofs that are incorrect, fragile, or unmaintainable.
+Do not use these tactics in Aeneas proofs. They are non-idiomatic and produce proofs that are
+fragile or unmaintainable. `omega` is the one entry that is discouraged and not banned: see the
+note below the table.
 
 | Banned              | Why                                                         | Use Instead (preference order)                  |
 |---------------------|-------------------------------------------------------------|-------------------------------------------------|
-| `omega`             | No scalar/Slice/Vec knowledge                               | `agrind` > `grind` > `scalar_tac`              |
+| `omega` (discouraged) | No scalar/Slice/Vec knowledge                             | Prefer `agrind` / `scalar_tac`; `omega` only on a pure `Nat`/`Int` goal where they stall |
 | `linarith`          | No scalar/Slice/Vec knowledge                               | `agrind` > `grind` > `scalar_tac`              |
 | `nlinarith`         | No scalar knowledge, explosion risk                         | `agrind` > `grind` > `scalar_tac +nonLin` / `simp_scalar` |
 | `congr N`           | Default transparency causes heartbeat timeout               | `fcongr N` (reducible transparency, same subgoals) |
@@ -255,10 +256,15 @@ proofs that are incorrect, fragile, or unmaintainable.
 | `all_goals tactic`  | Same re-elaboration problem                                 | cdot tactic per goal                            |
 | `partial_fixpoint_induct` | Needs explicit motive + sorry'd `admissible` proof   | `unfold` + `by_cases` + `step` + `termination_by` |
 
-**The first three tactics are NEVER acceptable in Aeneas proofs** -- not in `step`
+**Prefer `agrind`/`scalar_tac` over `omega`**, above all on scalar, `Slice` and `Vec`
+goals: `omega` knows nothing about U8, U32, Usize or `Slice.length`. It is acceptable
+on a pure `Nat`/`Int` obligation when `agrind` and `scalar_tac` stall, for example in
+`decreasing_by`. The project's pinned Aeneas skills or its style guide may be stricter;
+follow the stricter local rule.
+
+**`linarith` and `nlinarith` are NEVER acceptable in Aeneas proofs** -- not in `step`
 theorems, not in helper lemmas, not in `have` steps, not in `decreasing_by` (even
 for pure Nat). They cannot reason about U8, U32, Usize, Slice.length, etc.
-There are **no exceptions**.
 
 **`step* <;>` and `all_goals` are NEVER acceptable either** -- they destroy
 incrementality by forcing full re-elaboration on every edit. `all_goals` is
@@ -287,14 +293,14 @@ bind, automatically applying `@[step]` lemmas.
 -- From ClampInteger.lean: the core proof opens with unfold + step*
 @[step]
 theorem clamp_integer_spec (bytes : Array U8 32#usize) :
-    exists result, clamp_integer bytes = ok (result) /\
-    h | U8x32_as_Nat result /\
-    U8x32_as_Nat result < 2^255 /\
-    2^254 <= U8x32_as_Nat result := by
+    clamp_integer bytes ⦃ (result : Array U8 32#usize) =>
+      h ∣ U8x32_as_Nat result /\
+      U8x32_as_Nat result < 2^255 /\
+      2^254 <= U8x32_as_Nat result ⦄ := by
   unfold clamp_integer h
   step*
   unfold U8x32_as_Nat
-  refine <..., ..., ...>
+  refine ⟨?_, ?_, ?_⟩ -- one goal per conjunct; the rest of the proof is omitted here
 ```
 
 **Key insight:** `step*` iterates until all monadic steps resolve. After that,
@@ -306,9 +312,9 @@ remaining goals are pure math (bounds, divisibility, etc.).
 -- From Reduce.lean: unfold + step* resolves all 5 carry steps at once
 @[step]
 theorem reduce_spec (limbs : Array U64 5#usize) :
-    exists result, reduce limbs = ok result /\
-    (forall i < 5, result[i]!.val <= 2^51 + (2^13 - 1) * 19) /\
-    Field51_as_Nat limbs === Field51_as_Nat result [MOD p] := by
+    reduce limbs ⦃ (result : Array U64 5#usize) =>
+      (∀ i < 5, result[i]!.val <= 2^51 + (2^13 - 1) * 19) /\
+      Field51_as_Nat limbs ≡ Field51_as_Nat result [MOD p] ⦄ := by
   unfold reduce
   step*
   -- After step*, goals are pure arithmetic bounds
@@ -406,7 +412,7 @@ attribute [bvify_simps] Nat.dvd_iff_mod_eq_zero
   intro i hi
   by_cases hc : i = 0
   . subst_vars
-    have (byte : U8) : 8 | (byte &&& 248#u8).val := by bvify 8; bv_tac 8
+    have (byte : U8) : 8 ∣ (byte &&& 248#u8).val := by bvify 8; bv_tac 8
     simpa [*] using this _
   . have := List.mem_range.mp hi
     interval_cases i <;> scalar_tac
@@ -500,6 +506,60 @@ provided" -- remove the excess.
 a termination error, `step` applied the spec recursively. Fix: use `split`
 before `step` to case-split on match/if first.
 
+#### Six rules for `step*`
+
+1. **`unfold f` first, always.** An `@[step]` theorem is itself visible to `step`. Without the
+   `unfold`, `step*` applies the theorem to its own goal, and Lean then reports `fail to show
+   termination`, even when `f` is not recursive.
+2. **Split a top-level `match` before `step*`.** Use `split` or `cases` first. `step*` on an
+   unsplit top-level `match` can time out in `whnf`.
+3. **Specialise a guarded hypothesis.** For `h : ∀ x, p x → g x ⦃ ... ⦄`, write
+   `have h1 := h x hx`, then `clear h`. If the general `∀`-triple stays in the context,
+   `step*` can apply it to the wrong call.
+4. **Unfold a `def` wrapper around a triple first.** `step` does not look inside a definition such
+   as `def Contract g := ∀ x, ...`. Run `unfold Contract at h`, the outer `def` first.
+5. **Step up to the call, then `subst`.** When a later `match` depends on an earlier postcondition,
+   run `step as ⟨x, x_post⟩` up to that call, then `subst x_post`, then `step*`.
+6. **Have a fallback for casts and literals.** When `agrind` fails on an `#iscalar` match literal
+   or on `IScalar.hcast`, try `scalar_tac`, then `decide`, then a bitwise tactic that the project
+   allows (`bv_tac N`; do not call `bv_decide` directly). For casts that stay in range, use the simpler specs:
+   `attribute [local step] UScalar.cast_inBounds_spec UScalar.hcast_inBounds_spec`.
+
+`bv_tac N` preprocesses the goal first. When that closes the goal, only standard axioms remain. When it does not,
+`bv_tac` falls back to the SAT solver of `bv_decide`, which adds a native-decision axiom to `#print axioms`: a
+generated one such as `foo._native.bv_decide.ax_1_5` on Lean 4.35, or `Lean.ofReduceBool` on older toolchains. The
+auto-track build check refuses a new one, and the FC cheat audit rejects both. So run `#print axioms` after each
+`bv_tac`. If the axiom is there, replace the call with `decide` or a `Nat`/`BitVec` lemma before the check.
+
+Rules 3 and 4 on a contract that the theorem assumes:
+
+```lean
+def Contract (g : U32 → Result U32) : Prop :=
+  ∀ x : U32, x.val < 5 → g x ⦃ (r : U32) => r.val = x.val ⦄
+
+theorem twice_spec (g : U32 → Result U32) (h_g : Contract g) (x : U32) (hx : x.val < 5) :
+    (do let y ← g x; g y) ⦃ (r : U32) => r.val < 5 ⦄ := by
+  unfold Contract at h_g
+  have h1 := h_g x hx
+  step with h1 as ⟨y, hy⟩
+  have h2 := h_g y (by scalar_tac)
+  clear h_g
+  step with h2 as ⟨z, hz⟩
+  scalar_tac
+```
+
+#### `step*` or a `step ... as` chain
+
+Two verified projects show two good styles:
+
+| Style | Project | Shape | Use it when |
+|---|---|---|---|
+| Automatic | `SparsePostQuantumRatchet-verify` | `unfold f; step*`, `step with h` for a hypothesis triple, `attribute [local step] UScalar.cast_inBounds_spec` | The body is a short or medium chain of calls that all have `@[step]` specs |
+| Named | `curve25519-dalek` (Lean) | `unfold f`, then `step as ⟨x, hx⟩` and `step with g_spec as ⟨y, hy⟩` for each call | The goals after the chain need the intermediate values by name, as in field and carry arithmetic, or `step*` is slow |
+
+Start with `step*`. Move to the named chain when you need the names, or when one step needs a
+specific theorem.
+
 ### scalar_tac
 
 - `scalar_tac` -- basic integer arithmetic/bounds over Aeneas scalar types
@@ -551,7 +611,7 @@ theorem MY_CONST_val : MY_CONST.val = 42 := by decide
 
 -- Swap to simpler cast spec
 attribute [-step] UScalar.cast.step_spec
-attribute [local step] UScalar.cast_inBounds_spec
+attribute [local step] UScalar.cast_inBounds_spec UScalar.hcast_inBounds_spec
 
 -- Setup for crypto/array proofs
 #setup_aeneas_simps
@@ -605,19 +665,23 @@ lemma when they fit the goal.
 ### 3. Never skip unfold before step
 
 `step` operates on the monadic structure exposed by `unfold`. Without unfolding
-the function definition first, `step` has nothing to step through.
+the function definition first, `step` has nothing to step through. In an `@[step]`
+theorem it is worse: `step` finds the theorem itself, applies it to its own goal, and
+Lean fails the termination check, even for a non-recursive function.
 
 **Wrong:**
 ```lean
-theorem spec : exists r, my_fn x = ok r := by
-  step  -- fails: my_fn is still opaque
+@[step]
+theorem my_fn_spec (x : U32) : my_fn x ⦃ (r : U32) => ... ⦄ := by
+  step*  -- applies my_fn_spec to itself: "fail to show termination"
 ```
 
 **Right:**
 ```lean
-theorem spec : exists r, my_fn x = ok r := by
+@[step]
+theorem my_fn_spec (x : U32) : my_fn x ⦃ (r : U32) => ... ⦄ := by
   unfold my_fn
-  step
+  step*
 ```
 
 ### 4. Never use simp alone when ring/agrind would be more precise
