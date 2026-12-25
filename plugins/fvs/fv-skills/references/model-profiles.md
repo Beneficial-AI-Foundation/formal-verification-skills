@@ -106,7 +106,10 @@ the profile effort was applied.
     "automatic": true,
     "reviewer": null,
     "model": null,
-    "effort": null
+    "effort": null,
+    "skill": null,
+    "council_skill": null,
+    "fallback_reviewer": null
   },
   "crypto_review": {
     "automatic": true,

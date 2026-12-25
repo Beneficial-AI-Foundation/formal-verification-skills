@@ -41,7 +41,7 @@ merges.
 
 <success_criteria>
 - [ ] Reports the recorded state read through `fvs-auto.mjs read-state`, or why it cannot.
-- [ ] Starts only after the owner has merged the spec pull request.
+- [ ] Starts only after the owner has merged the spec pull request, unless the owner chose the `stacked` run mode at `/fvs:auto-init`; then every result against the unmerged spec head is reported as preliminary, and the proof branch is restacked with a merge and checked again after the real spec merge.
 - [ ] Statements stay unchanged while proving; a wrong or weak one becomes a refactor draft pull request.
 - [ ] Only FVS's build check in a fresh clean copy counts as accepted; worker reports establish no acceptance.
 - [ ] The build check ran with the recorded spec merge commit as `--spec-base`: a changed statement, a changed frozen file, a statement whose meaning changed through a helper or notation, a new axiom that is not exactly an accepted assumption, or a spec, proof or extraction file that Lake does not build means not accepted.

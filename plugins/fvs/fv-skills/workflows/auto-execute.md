@@ -16,7 +16,8 @@ has accepted it in a fresh clean copy. The result is one draft pull request of p
 
 Start only when the owner has merged the spec pull request. If it is not merged, say so and stop;
 the agent never marks it ready or merges it. Once it is merged, record the merge (see "Recording the
-merge and the proof pull request").
+merge and the proof pull request"). The one exception is a run whose owner chose the `stacked` mode at
+`/fvs:auto-init` ("Snapshot and stacked modes" below).
 
 1. **Prove, one proof file per Rust item** (`formal/proofs`). The merged spec pull request holds each
    statement in a stub proof file with `sorry`; a worker replaces the `sorry` and leaves the statement
@@ -216,6 +217,92 @@ merge and the proof pull request").
    the pull request as for the first, and record its merge once the owner merges it; until then the state
    warns that a spec pull request is still open.
 
+## Snapshot and stacked modes
+
+The standard gated mode is the default: one pull request, then the owner, then the next. The other two are opt-in. The
+owner picks one at `/fvs:auto-init`, and `read-state` shows it as the `run-mode` override. With no override, the mode is
+the standard one. Never switch the mode yourself.
+
+| Mode | Pull requests | Where the run pauses |
+|---|---|---|
+| `gated` | specs (with the extraction as its first commit), then proofs | after each one |
+| `snapshot` | extraction <- specs, then proofs after the merge | after the specs, for the expert review |
+| `stacked` | extraction <- specs <- proofs, all drafts | once, at the end |
+
+Each branch starts from the one below it, for example `fvs/extraction`, `fvs/specs` and `fvs/proofs`, and each pull request
+has that branch as its base. Record them with `record-pr --kind extract`, `spec` and `proof`.
+
+**Snapshot.** The proofs start after the owner has merged the spec pull request, as in the standard mode.
+
+**Stacked.** Finish "The spec review-fix loop" of `auto-top-specs.md` first, and then prove against the head of the unmerged spec
+pull request (`SPEC_HEAD`), which holds the frozen files:
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/scripts/fvs-build-check.mjs" --project-root "$ROOT" --commit "$PROOF_HEAD" --spec-base "$SPEC_HEAD"
+```
+
+This result is preliminary, and its receipt says so for good (`preliminary: true`): recording the spec merge later never
+turns it into an acceptance, even when the merge is that same commit. `read-state` and the trust section say
+`preliminary (checked against unmerged spec PR head <SHA>; re-verify after spec merge)`. It is never an acceptance, the run
+is not `done`, and you never record a merge that did not happen. Say so in the body of the proof pull request. If a
+new commit lands on the spec branch, merge that branch into the proof branch, repair the proofs it breaks and run the check on
+the new heads. Then pause once, with the three pull requests and their heads.
+
+### Restack after the spec merge
+
+The proof branch keeps its history: use merges, no rebase and no forced push.
+
+1. Ask the owner to land the extraction pull request and then the spec pull request with **merge commits**, not with squash
+   merges. A squash drops the commits that the next branch is built on, and the restack then conflicts on files that nobody changed.
+   Each pull request gets the project's base branch as its base before it lands.
+2. Fetch the base branch and record the real merges, first the extraction and then the spec one. `SPEC_MERGE` is the merge commit of the spec pull request:
+
+   ```bash
+   node "$AUTO" record-pr --project-root . --kind extract --merged --merge-commit "$EXTRACT_MERGE"
+   node "$AUTO" record-pr --project-root . --kind spec --merged --merge-commit "$SPEC_MERGE"
+   ```
+
+3. On the proof branch, merge that commit. It contains the reviewed `fvs/specs` branch. Merge the commit itself and not
+   only the branch, because the build check needs the recorded spec merge in the history of the commit it checks:
+
+   ```bash
+   git merge --no-ff "$SPEC_MERGE"
+   ```
+
+4. The merged spec pull request is authoritative. In a conflict, take its version of the statements, `Specs/Defs`,
+   `formal/trusted`, the extraction folders and the Lake files. Keep the proof bodies and the axiom guards of the proof branch.
+   Prove what the owner merged: a pruned statement loses its proof, and a changed one gets a new proof.
+5. Build, and repair only the proofs that broke. Commit.
+6. Run the final check on the new head, with the merge as the spec base (in a multi-crate run, write
+   `allowed-axioms` for the new head first and add `--allow-axioms`):
+
+   ```bash
+   node "${CLAUDE_PLUGIN_ROOT}/scripts/fvs-build-check.mjs" --project-root "$ROOT" --commit "$NEW_PROOF_HEAD" --spec-base "$SPEC_MERGE"
+   ```
+
+7. Record the new head with `record-pr --kind proof`, generate the trust section again, and update the body and the base of
+   the proof pull request. Only now can the run be `done`.
+
+If the owner squash-merged anyway, record that commit as the spec merge, merge it the same way and expect conflicts in step 4.
+
+### Optional: attack the specs after the first snapshot
+
+Once a first version of the specs compiles, or its proofs pass, the owner can ask for one adversarial pass over the statements. It looks for
+weak or underspecified statements that a proof does not reveal. Offer it once, and run it only on a yes.
+
+- Give several fresh workers separate files. No worker attacks a statement that it wrote.
+- Each worker looks for a wrong implementation that would still satisfy the statement, an input that the statement leaves out, a hypothesis
+  that real callers do not meet, and a failure path that nobody states.
+- A finding counts only with evidence that runs: a Lean example that compiles, or a Rust test that fails. An opinion without one is dropped.
+  Workers keep these files outside the pull requests.
+- A second fresh agent repeats each finding from its evidence before you accept it.
+- While the spec pull request is open, fix a confirmed finding in the spec review-fix loop. After its merge, fix it in a refactor
+  pull request (step 5), never on the proof branch.
+- A finding that shows a real bug in the Rust code, or a possible security problem, goes to the owner in the conversation only. Do not put it in a pull request,
+  a commit or a branch name.
+
+If a safety filter stops a worker, follow "When a safety filter stops a reviewer" in `auto-top-specs.md`.
+
 ## Several crates
 
 With several target crates the build check still builds the whole project once and writes one receipt for a
@@ -325,18 +412,6 @@ crate is not affected: the receipt alone decides, and the build check runs witho
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and
 merges.
-
-## Optional sandbox-to-host boundary (experimental)
-
-Only when the owner set it up at `/fvs:auto-init`: a session in the sandbox writes a `pr-request`, `pause`,
-`seat-request` or `decision-request` file into the outbox in place of opening the pull request, and reads the reply in
-the inbox (`auto-seats.md`, "Sandbox-to-host boundary (experimental)"). The host checks commits and added lines in its own Git
-store, and nothing else. Never run the build check of step 3, Lake or any other build of the sandbox's code on the host:
-a build runs that code with the host's rights. Step 3 runs in the sandbox, in its clean worktree, and its result stays
-`sandbox-claimed` and unverified until the owner accepts it or a separate, isolated build environment repeats it. The owner approves the exact preview of each push and pull request edit. A refused review
-seat stays blocked and is never given to another provider, a report with a counterexample is held on the host, and no
-policy or deadline answers for the owner. On `parked`, stop and report the stop code; do not send the same evidence again.
-Without this setup, step 4 stays as it is.
 
 ## Probes
 

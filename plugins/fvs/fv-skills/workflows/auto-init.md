@@ -30,6 +30,10 @@ The whole auto track, so the owner sees where this entry leads:
 6. FVS's build check in a fresh clean copy decides what is accepted.
 7. The proof pull request follows as a draft. Spec refactors found later arrive as new draft pull requests.
 
+When the owner chooses 2-part snapshot or stacked 3-PR mode in Step 2, the run carries on across stacked draft
+pull requests as described under "Snapshot and stacked modes" in `auto-execute.md`, while keeping every proof
+result preliminary until the real spec merge is recorded.
+
 ## GitHub rule
 
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
@@ -64,7 +68,8 @@ Read `phase`, `warnings` and `nextAction` from the result.
   "The optional API coverage probe" in Step 3 says. Settle a `deferred` answer there too, once an extraction is
   recorded. Neither one holds the stages. When no commit identity is recorded, ask for it once as well, before any
   commit of the run ("Commit identity and AI disclosure" in Step 3). When one is recorded, still run the check of the
-  author and the committer there, and stop on a mismatch or an anonymous identity. A missing or outdated agreement is a warning: put it in the report, resolve only the
+  author and the committer there, and stop on a mismatch or an anonymous identity. When `overrides` has no
+  `run-mode`, ask the four questions of "Reviewer, council, run mode and fallback seat" once. A missing or outdated agreement is a warning: put it in the report, resolve only the
   affected setup through Steps 3 and 4, and do not hold the stages for it. When the owner asks for a
   material change, show only the affected choices and use those steps.
 - `malformed-state` or `malformed-externals`: print `message` and `nextStep` verbatim and stop.
@@ -142,7 +147,9 @@ not enforced; retain its original finite budget unchanged. Existing resource and
 never raised or reset automatically. The initial owner agreement is the setup human gate. Later
 provisional specify/review/revise cycles are autonomous within it;
 there is no per-round human contract approval.
-The owner's merge of the spec pull request is the sign-off before any proof starts.
+The owner's merge of the spec pull request is the sign-off before any proof starts, in the `gated` and `snapshot` run
+modes. In the opt-in `stacked` mode, preliminary proofs start on the unmerged spec head, and the merge is the sign-off
+before any proof can be accepted.
 Final PR acceptance remains human. Agreement storage does not dispatch; Step 6 hands off to the stages.
 
 Write the known and answered choices to a temporary file outside the project:
@@ -302,13 +309,67 @@ identity. Settings such as `author.email` or `committer.name`, and the `GIT_AUTH
 the session, override `user.*`: name the one you find and let the owner decide. A recorded section does not replace this
 check, because a new sandbox or clone starts without the repository-local values. When they are only missing there,
 set them again as above, without another question. Put the recorded trailer line, or "no AI trailer", in each worker
-brief.
+brief: `.formalising/fvs-config.json` is often absent from a linked worktree, so the brief is where `/fvs:checkpoint`
+finds the disclosure there.
 
 In a non-interactive run there is no owner to ask, so leave `git_identity` as it is. A recorded `disclosure` still
 holds: with `"pipeline"` or `"custom"`, the worker briefs and the checkpoints carry the recorded trailer line, and with
 `"none"` they carry none. Only when `git_identity` is missing or its `disclosure` is `null`, add no AI trailer. Stop
 before the first commit when the author is unset or is the anonymous container identity, and report that
 `/fvs:configure` or a rerun of `/fvs:auto-init` with the owner sets it.
+
+### Reviewer, council, run mode and fallback seat
+
+Ask these four once, as plain numbered options with the default first. `read-state` shows a `run-mode` override
+when they have been answered; do not ask again then. The owner picks numbers. You write the settings and run the
+commands: never hand the owner a flag, a key name or a command to remember.
+
+1. **Spec reviewer.** Who checks the Lean statements?
+   1. The FVS built-in spec reviewer (default).
+   2. A custom review skill that is installed here, for example `/custom-review --fc ...`. Ask which one, read its
+      usage text, and work out two complete commands: `full` for a first review and `delta` for a review of a commit
+      range. Each one fixes the mode, the depth, the models and full or delta scope, so the skill never opens a menu
+      inside a sandbox. Show both to the owner. When the skill cannot run without a menu, say so and keep option 1.
+2. **Council skill (optional).** Who settles a disputed technical finding?
+   1. No council (default): you escalate it to the owner.
+   2. Your installed council skill. Ask for its name. FVS ships none; `docs/examples/council-skill/SKILL.md` in the
+      FVS repository is an optional generic template. Say what this choice covers: disputed technical findings, and
+      the ratification of a translation patch that changes the meaning of the code (Category B) inside the agreed
+      observer set. The owner may leave the patches out. When they are in, put one entry in the agreement's
+      `conventions` in Step 4: `Council delegation: <skill> may ratify Category B translation patches inside the
+      observer set`. Without that entry in a recorded agreement, every such patch waits for the owner.
+3. **Run mode.** Where does the run stop?
+   1. Standard gated (default, `gated`): stop after each pull request.
+   2. 2-part snapshot (`snapshot`): extraction and top-level specs as two stacked pull requests, then a pause for an
+      expert review, then the proofs. Proofs start from reviewed statements, so the review breaks no proof.
+   3. 3 stacked pull requests (`stacked`): extraction, specs and proofs in one run, with one gate at the end. A
+      change that the review makes to a statement can break proofs that are already written.
+4. **Fallback reviewer seat (optional).** A provider's safety filter sometimes refuses an ordinary review by mistake.
+   1. None (default): the run stops and asks the owner.
+   2. A reviewer from another provider, and a judge from a provider other than the refusing one. The judge confirms
+      that the refusal was a false alarm before the fallback takes the seat.
+
+Check that each chosen skill and model exists here, preview the settings in plain words, and save them after the
+owner's yes. The first, second and fourth answers go in `spec_review` of `.formalising/fvs-config.json`, written
+like `git_identity` above: change only these three keys, and leave `reviewer`, `model` and `effort` alone. Keep `null`
+for each default:
+
+```json
+"skill": { "full": "<complete command>", "delta": "<complete command>" },
+"council_skill": "<command that starts the council>",
+"fallback_reviewer": { "reviewer": "<runtime>", "model": "<exact ID>", "effort": "<effort>",
+                       "judge": { "reviewer": "<runtime>", "model": "<exact ID>" } }
+```
+
+The run mode goes in the run's own record, once `init-state` has made the state. The default is recorded too, so
+that a resumed run does not ask again:
+
+```bash
+node "$AUTO" record-override --project-root . --key run-mode --value gated --reason "owner's answer at auto-init"
+```
+
+A council never decides the owner's questions: intent, assumptions, scope, permissions, publication and merges. With
+no owner to ask, record nothing; the defaults hold and the next run with the owner asks.
 
 ## Step 4: Retain the exact approved context in the existing roadmap
 
@@ -674,13 +735,6 @@ recorded state and existing decisions; a genuinely missing capability or input i
 scope interview. Do not infer dispatch permission from a stored agreement, a remembered grant, a partial
 result or a worker verdict.
 
-**Optional, experimental: a sandbox-to-host boundary.** By default the run opens its draft pull requests directly, or
-hands a local branch to the owner. When the run is in a sandbox and the owner asks for it, `fvs-auto-boundary.mjs`
-(`experimental/v1`) carries the requests instead. The host needs four things outside the checkout: an outbox (the sandbox
-writes requests), an inbox (the host writes replies), a host state directory that no sandbox mounts, and a bare Git
-mirror that only the host writes. The owner, or a session on the host, runs `doctor` with these paths before the first
-request. `auto-seats.md`, "Sandbox-to-host boundary", has the rules. Do not offer this mode unasked.
-
 ## Step 7: Report
 
 Use the refreshed post-init or post-record state, not the pre-init `no-state` result. Print:
@@ -694,6 +748,7 @@ Warnings:         {the warnings from read-state, such as a missing agreement, or
 Stages:           {the profile's stage lines, one per stage, as printed}
 API coverage:     {enabled | enabled (unverified) | deferred | skipped (<reason>) | not recorded, awaiting a manual install}
 Draft PRs:        {the recorded destination repository | not recorded}
+Review and mode:  {built-in reviewer | custom skill}; council {none | skill}; {gated | snapshot | stacked | not asked}; fallback {none | seat}
 Permissions:      {the `summary` of the permission record, which names the steps that will wait for the owner's approval | not checked | skipped by the owner}
 Pending decision: {only affected missing initial decisions, or none}
 ```

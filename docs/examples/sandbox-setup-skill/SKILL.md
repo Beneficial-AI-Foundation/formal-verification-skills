@@ -38,13 +38,19 @@ stay outside.
   authenticate sandbox requests. Run the Section 1 credential preflight before cloning or mounting
   `$PRIMARY/.git`, and stop (or switch to a sanitized read-only bare mirror) if any binding or
   embedded credential is present. Agents commit inside the sandbox and write plain-text draft-PR
-  requests; the owner reviews full diffs and publishes from the host.
+  requests; the owner reviews full diffs, and publication happens from the host under
+  "Publish only a confirmed preview" below.
 - **Check symlinks before host writes.** Before writing any host file into a sandbox-writable folder
   (such as handoffs), verify with `test ! -L` on both the folder and target file. Stop and report
   if either is a symlink.
-- **Respect human gates.** Only the owner runs `sbx login`, `sbx env create`, agent logins, Orca
-  SSH host setup, and host-side `git push` or `gh pr create --draft`. At every gate, print the
-  exact command or UI step and stop until the owner confirms.
+- **Respect human gates.** Only the owner runs `sbx login`, `sbx env create`, agent logins and Orca
+  SSH host setup. At every gate, print the exact command or UI step and stop until the owner confirms.
+- **Publish only a confirmed preview.** The host orchestrator prepares one exact, SHA-pinned preview
+  (branches, SHAs, diffs, the `.github/` check, pull request title and body, and the commands) and stops.
+  Only after the owner confirms that exact preview does the host-side `git push` and
+  `gh pr create --draft` happen: the owner runs the previewed commands, or explicitly approves the
+  host orchestrator running those same commands. Anything that changes needs a new preview. The host
+  orchestrator never comments, marks a pull request ready or merges.
 
 ## 1. Check host prerequisites and credential isolation
 
@@ -211,17 +217,32 @@ ssh -L 1455:localhost:1455 <name>.sbx
 ```
 
 Inside the sandbox session, sign in to each chosen CLI (`claude` then `/login`, `codex login`, or
-`agy`) and install FVS 3.0.0 globally so every worktree shares one copy. Do not set a global git
-identity: `/fvs:auto-init` asks once for the commit author and the AI disclosure, records them as
+`agy`) and install FVS globally so every worktree shares one copy. Use a version that has what the run needs:
+`git_identity`, `record-pr --kind extract` and the `snapshot` and `stacked` run modes came after 3.0.0,
+so the npm package `3.0.0` does not have them. Set `FVS_VERSION` to a published release or release candidate whose
+`CHANGELOG.md` lists them. While none is published, install from a source checkout at a commit you reviewed.
+Do not set a global git identity: `/fvs:auto-init` asks once for the commit author and the AI disclosure, records them as
 `git_identity` in `.formalising/fvs-config.json`, and sets `user.name` and `user.email` in the sandbox
 clone's own configuration, which its worktrees share. Commits then never carry the anonymous container
 identity (`agent <agent@<sandbox-host>.docker.internal>`). `/fvs:configure` changes it later.
 
 ```bash
 set -euo pipefail
-npx fv-skills-baif@3.0.0 --claude --global
-npx fv-skills-baif@3.0.0 --codex --global
-npx fv-skills-baif@3.0.0 --antigravity --global
+FVS_VERSION="<release-or-rc-newer-than-3.0.0>"
+npx "fv-skills-baif@${FVS_VERSION}" --claude --global
+npx "fv-skills-baif@${FVS_VERSION}" --codex --global
+npx "fv-skills-baif@${FVS_VERSION}" --antigravity --global
+```
+
+Or, from a source checkout inside the sandbox:
+
+```bash
+set -euo pipefail
+FVS_SOURCE="/absolute/path/to/formal-verification-skills"
+git -C "$FVS_SOURCE" checkout --detach "<reviewed-commit-sha>"
+node "$FVS_SOURCE/bin/install.js" --claude --global
+node "$FVS_SOURCE/bin/install.js" --codex --global
+node "$FVS_SOURCE/bin/install.js" --antigravity --global
 ```
 
 **Optional API coverage tools.** Do not install `probe-aeneas`, `probe-lean`, `probe-rust`, `scip` or
@@ -263,8 +284,7 @@ or a nested sandbox are not available, choose **skip and continue**: the run lis
 ## 6. Credential-free draft-PR handoff (on the host)
 
 When the sandbox finishes a Specs PR or Proofs PR (or an optional standalone Extraction PR; normally
-extraction lands as the opening commit on the Specs branch, and `record-pr` records only `spec` and
-`proof` PR kinds), the orchestrator commits on a branch under the run namespace (for example
+extraction lands as the opening commit on the Specs branch), the orchestrator commits on a branch under the run namespace (for example
 `fvs/specs`) and writes a plain-text request file in `$PRIMARY/.sbx/handoffs/pr-requests/<id>.md`
 containing the base branch, candidate branch, title, and body:
 
@@ -310,7 +330,7 @@ git -C "$PRIMARY" diff "${BASE_SHA}...${CAND_SHA}" -- .github/
 git -C "$PRIMARY" diff "${BASE_SHA}...${CAND_SHA}"
 ```
 
-Only after the owner approves the full diff (and explicitly approves any `.github/` edits, which
+Only after the owner confirms the exact preview, with the full diff (and explicitly approves any `.github/` edits, which
 change CI) and copies the approved body text into a **host-only regular file** outside `.sbx/` (for
 example via `mktemp`), run every file, commit, push, and remote-head check as a standalone line
 under `set -euo pipefail` (never inside an `&&`-list, which Bash exempts from `errexit`), then open
@@ -357,36 +377,52 @@ git fetch --no-tags host "${MERGE_SHA}"   # or fetch the host ref carrying it (e
 git cat-file -e "${MERGE_SHA}^{commit}"
 ```
 
-## 7. Optional: the experimental boundary protocol (on the host)
+## 7. Proactive Host Orchestrator Playbook
 
-Section 6 is the default handoff. `fvs-auto-boundary.mjs` (`experimental/v1`, opt-in) does the same checks from
-typed request files, keeps receipts, and publishes only what the owner approved by digest. It needs folders
-outside the checkout. Choose a `$BOUNDARY` folder outside `$PRIMARY`, mount `outbox` read-write and `inbox`
-read-only into the sandbox, and never mount `host-state` or `mirror.git`:
+An agent session on the host can drive the sandbox orchestrator, so that the owner does not carry messages
+between the two. It starts goals, relays decisions, fetches and checks the result, and prepares the publication.
+It never answers a question that is the owner's, and it never publishes without the owner's confirmation of the exact preview.
+
+**1. Check the sandbox before each goal.** A full disk or a low open-file limit ends a Lean build hours later:
 
 ```bash
-set -euo pipefail
-
-PRIMARY="/absolute/path/to/your/repo"
-BOUNDARY="/absolute/path/outside/your/repo/boundary"
-SANDBOX_NAME="my-project-sbx"
-
-mkdir "$BOUNDARY" "$BOUNDARY/outbox" "$BOUNDARY/inbox"
-mkdir -m 700 "$BOUNDARY/host-state"
-git init --bare "$BOUNDARY/mirror.git"
-
-# Repeat before each check: copy the run's branches, with the base commits they contain, into the host's own store.
-# --prune drops a branch that the sandbox deleted
-git --git-dir "$BOUNDARY/mirror.git" -c core.hooksPath=/dev/null fetch --prune --no-tags \
-  "ssh://${SANDBOX_NAME}.sbx${PRIMARY}/.sbx/repo" "+refs/heads/fvs/*:refs/heads/fvs/*"
-
-node <FVS_SCRIPTS>/fvs-auto-boundary.mjs doctor --outbox "$BOUNDARY/outbox" --inbox "$BOUNDARY/inbox" \
-  --host-state "$BOUNDARY/host-state" --checkout "$PRIMARY/.sbx/repo" --host-git "$BOUNDARY/mirror.git"
+ssh "${SANDBOX_NAME}.sbx" 'df -h "$HOME"; ulimit -n; ulimit -Hn'
 ```
 
-A timer may run `tick`, which verifies and previews and never publishes. The owner approves one preview digest at a
-time. Pushes, draft pull requests and body edits are the only operations; comments, reviews and merges are always
-refused. Build results from the sandbox stay `sandbox-claimed`: never run Lake or the build check on that code on the
-host, use a separate, isolated build environment when you want a second build. A report that holds a counterexample stays in
-`host-state` until the owner classifies it. The full rules are in
-[auto-seats.md](../../../fv-skills/references/auto-seats.md), "Sandbox-to-host boundary (experimental)".
+Compare the free space with the size of one `.lake/packages` folder for each worker worktree, plus one clean copy for the build check.
+If the open-file limit is low (1024 is a common default), raise it in the shell that starts the agents, for
+example `ulimit -n 65536`, up to the hard limit. Report a shortage before you start the goal.
+
+**2. Send goals and follow-ups as messages.** Do not type into the sandbox terminal: typed text is lost or lands in
+an open menu. With Orca, write the text in a host file and send it to the orchestrator's handle on the paired server:
+
+```bash
+orca orchestration send --on <server> --to <orchestrator-handle> \
+  --subject "Goal: specs snapshot" --body-file <host-file>
+```
+
+Start from [goal-prompt-template.md](../goal-prompt-template.md). Another ADE has its own message command. A message is not an approval: quote
+the owner's decision and its date when you relay one.
+
+**3. Keep decisions out of menus.** An interactive menu in an unattended session times out, or takes a default. Tell the
+sandbox orchestrator to ask in plain chat with numbered options, to end its turn with `PAUSED:`, and to write each
+answered question in the run notes. Show the owner each question in full, wait for the answer, and send it back in the
+owner's words.
+
+**4. Fetch and check, read only.** When the sandbox reports a branch, use the Section 6 commands: fetch the base and the candidate
+over SSH with `core.hooksPath=/dev/null` and pin both SHAs. Check that the fetched SHA is the one in the report, and read the full diff, `.github/`
+included. Never build sandbox code on the host and never check it out: a build result from the
+sandbox is the sandbox's claim. For a second build, use another isolated environment.
+
+**5. Show one preview, then ask.** Put everything for one publication in one message: repository, base branch and `BASE_SHA`,
+candidate branch and `CAND_SHA`, the diffs with the `.github/` check, title, body, the exact Section 6 commands, and what is
+unverified. Then stop. After the owner confirms that exact preview, either the owner runs those commands, or you run
+exactly those commands if the owner explicitly approved that. A new commit or a changed body needs a new preview. For stacked pull
+requests, show one preview for each and open them from the bottom up, each with the branch below it as its base.
+
+**6. After a merge.** Read the merge commit, make it reachable as at the end of Section 6, and send the
+sandbox the exact SHA with the restack goal. A squash merge makes the restack harder, so ask the owner for a merge
+commit before the owner lands a stacked pull request.
+
+The host session never comments, reviews, marks a pull request ready or merges. A report of a possible security problem stays between the
+sandbox, this session and the owner: do not put it in a pull request, a commit or a branch name.

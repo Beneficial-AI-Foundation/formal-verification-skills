@@ -26,6 +26,8 @@ runtime, model, and effort menu; preserve the spec and record the review and fin
 Follow the review workflow with `$ARGUMENTS`. Explicit invocation always runs the selection flow,
 even when `spec_review.automatic` is false. Automatic invocation from `lean-specify` enters the
 same workflow after generation checks, with the resolved spec/source paths and author runtime.
+The unattended review-fix loop of `/fvs:auto-top-specs` does not enter this command: it dispatches its own reviewer
+without a menu, and its own rules decide what each verdict leads to.
 
 Declare authority stage `spec_review` and apply `model-profiles.md`. Precedence is explicit one-run
 flags, non-null `spec_review.reviewer` / `spec_review.model` / `spec_review.effort`, then the quality

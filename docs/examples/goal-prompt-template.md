@@ -1,10 +1,11 @@
 # Copy-paste `/goal` prompt templates for SWVF
 
-> Optional starter templates for running FVS 3.0.0 inside an isolated sandbox or multi-agent ADE.
+> Optional starter templates for running FVS inside an isolated sandbox or multi-agent ADE. Templates 3 to 6 need
+> a version newer than 3.0.0 (`--kind extract`, the `run-mode` choice and the spec review-fix loop).
 > FVS core is ADE-agnostic and requires no specific loop runner.
 
 Long autonomous runs stall or repeat messages when a goal does not say how to stop at human gates.
-Both templates below treat pausing once with `PAUSED:` at an owner gate or draft-PR checkpoint as a
+The templates below treat pausing once with `PAUSED:` at an owner gate or draft-PR checkpoint as a
 valid completion of the turn. Replace every `<placeholder>` before pasting.
 
 ## Template 1: End-to-end auto-track run (stopping at every owner gate)
@@ -92,23 +93,122 @@ Stop condition (counts as DONE for this turn):
   ruling. Never comment on GitHub, mark ready, or merge.
 ```
 
-## Optional: runs that use the experimental boundary
+## Template 3: 2-part snapshot (extraction and specs, then pause)
 
-Only when the owner set up `fvs-auto-boundary.mjs` (`experimental/v1`, opt-in; see the
-[sandbox setup skill](sandbox-setup-skill/SKILL.md), section 7), add these rules to either template. Without it,
-keep the handoff note as written above.
+Use this when an expert should read the statements before any proof work starts.
 
 ```text
-Boundary rules:
-- Write each request as one new JSON file in <OUTBOX> (kinds: pause, pr-request, seat-request,
-  decision-request) and read the reply in <INBOX>. Never reuse a requestId for other content.
-- State only claims the host can check: full headSha and baseSha, exact added lines, exact markers. Report a
-  build only as buildClaim; it stays "sandbox-claimed", and the host never builds your code to check it.
-- On "bounced", correct the claim and send a new request. On "parked", stop with `PAUSED:` and the stop code.
-  Never send the same evidence again to get past a stop.
-- An unanswered question is not a yes. Go on only with packages that do not depend on it.
-- A refused review seat stays blocked. Never ask another provider in its place.
-- Never write an approval, a ruling or a classification into <OUTBOX>; the owner records those on the host.
+/goal Produce the 2-part snapshot for crate(s) <CRATE_NAMES> at revision <SOURCE_REV>: a draft
+extraction PR and a draft specs PR stacked on it, then pause for expert review.
+
+Execution rules:
+1. Run `node <FVS_SCRIPTS>/fvs-auto.mjs read-state --project-root .` and continue from the recorded
+   phase. The `run-mode` override must be `snapshot`; if it is not, stop and ask me.
+2. `/fvs:auto-extract` on `fvs/extraction`. Audit every translation patch, use the configured council
+   only as the agreement delegates it, and list every patch with its rationale in the PR body.
+   Record it with `record-pr --kind extract`.
+3. `/fvs:auto-top-specs` on `fvs/specs`, cut from `fvs/extraction`. Run the spec review-fix loop with
+   the reviewer configured at `/fvs:auto-init`, within its round cap. The last review must cover the
+   exact head. Never weaken a statement to end the loop: mark it `open: F-<n>` and list it.
+4. Use <THREADS> Lean threads. Ask questions in plain chat with numbered options, never in a menu.
+5. Publish only by the recorded route (FVS push command and draft PRs, or a local branch handoff).
+   Never comment, review, mark ready or merge.
+
+Stop condition (counts as DONE for this turn): both PRs or handoffs are ready and `--spec-only` passes
+on the specs head, or a gate or blocker needs me. Report once, starting with `PAUSED:`, with both
+branches and SHAs, open findings, parked questions, externals that need a ruling, and absolute paths
+to the bodies. Do not start proofs.
+```
+
+## Template 4: 3 stacked PRs in one run
+
+Use this when you want one gate at the end. Proof results stay preliminary until the specs PR is merged.
+
+```text
+/goal Produce three stacked draft PRs for crate(s) <CRATE_NAMES> at revision <SOURCE_REV>:
+extraction, then specs, then proofs, with one pause at the end.
+
+Execution rules:
+1. Run `node <FVS_SCRIPTS>/fvs-auto.mjs read-state --project-root .` and continue from the recorded
+   phase. The `run-mode` override must be `stacked`; if it is not, stop and ask me.
+2. Build `fvs/extraction`, `fvs/specs` on top of it, and `fvs/proofs` on top of that. Record each with
+   `record-pr --kind extract`, `spec` and `proof`.
+3. Finish the patch audit and the spec review-fix loop before any proof starts. List every patch, open
+   finding and parked question in the PR bodies.
+4. On `fvs/proofs`, fill the `sorry`s and leave frozen files alone. A statement that must change goes
+   back to `fvs/specs` and through its review; then merge `fvs/specs` into `fvs/proofs`.
+5. In a multi-crate run, first write the allowlist for that commit with `node <FVS_SCRIPTS>/fvs-auto.mjs
+   allowed-axioms --project-root . --commit <PROOF_HEAD>`. Then run
+   `node <FVS_SCRIPTS>/fvs-build-check.mjs --project-root . --commit <PROOF_HEAD> --spec-base <SPEC_HEAD>`
+   (with `--allow-axioms .formalising/auto-fv/allowed-axioms.json` in a multi-crate run). This result is
+   preliminary. Never call it accepted, never record a merge that did not happen, and keep the
+   `preliminary` line of the trust section in the body.
+6. Use <THREADS> Lean threads and parallel worktrees with disjoint files. Ask in plain chat.
+7. Publish only by the recorded route. Never comment, review, mark ready or merge.
+
+Stop condition (counts as DONE for this turn): all three PRs or handoffs are ready and the preliminary
+check passed on the proofs head, or a gate or blocker needs me. Report once, starting with `PAUSED:`,
+with the three branches and SHAs, unproved items, open findings, externals that need a ruling, and
+absolute paths. Ask me to land the PRs from the bottom up with merge commits, not squash merges.
+```
+
+## Template 5: Restack the proofs PR after the specs PR is merged
+
+Use this after you merged the extraction PR and the specs PR with merge commits.
+
+```text
+/goal Restack `fvs/proofs` on the merged specs PR and get the final acceptance. The extraction merge
+commit is <EXTRACT_MERGE_SHA> and the specs merge commit is <SPEC_MERGE_SHA>.
+
+Execution rules:
+1. Fetch both commits and check each with `git cat-file -e "<SHA>^{commit}"`. Record them with
+   `record-pr --kind extract --merged --merge-commit <EXTRACT_MERGE_SHA>` and
+   `record-pr --kind spec --merged --merge-commit <SPEC_MERGE_SHA>`.
+2. On `fvs/proofs`, run `git merge --no-ff <SPEC_MERGE_SHA>`. No rebase and no forced push.
+3. The merged specs win: statements, `Specs/Defs/`, `formal/trusted/`, extraction folders and Lake
+   files come from the merge. Keep the proof bodies and the axiom guards.
+4. Repair only the proofs that broke. A statement that is still wrong becomes a separate refactor PR.
+5. In a multi-crate run, first write the allowlist with `node <FVS_SCRIPTS>/fvs-auto.mjs
+   allowed-axioms --project-root . --commit <NEW_HEAD>`. Then run
+   `node <FVS_SCRIPTS>/fvs-build-check.mjs --project-root . --commit <NEW_HEAD> --spec-base <SPEC_MERGE_SHA>`
+   (with `--allow-axioms .formalising/auto-fv/allowed-axioms.json` in a multi-crate run) and confirm an
+   `accepted (build check)` receipt. A preliminary receipt never counts, so run this check even when
+   the proofs did not change.
+6. Record the new head with `record-pr --kind proof`, generate the trust section again and replace the
+   old one in the body. It must no longer say `preliminary`.
+7. Publish only by the recorded route. Never comment, review, mark ready or merge.
+
+Stop condition (counts as DONE for this turn): the receipt accepts <NEW_HEAD> and `read-state` agrees,
+or a blocker needs me. Report once, starting with `PAUSED:`, with the merge SHAs, the new head, the
+repaired proofs, and the receipt and trust section paths.
+```
+
+## Template 6: Attack the specs after the first snapshot
+
+Use this once a first version of the specs compiles or its proofs pass.
+
+```text
+/goal Run one adversarial spec-hardening pass over the statements at commit <SHA> and report which of
+them are weak, underspecified or wrong.
+
+Execution rules:
+1. Give <N> fresh workers disjoint spec files. No worker attacks a statement it wrote. Use separate
+   worktrees and <THREADS> Lean threads in total.
+2. Look for: a wrong implementation that still satisfies the statement, an input the statement leaves
+   out, a hypothesis that real callers do not meet, and a failure path that nobody states.
+3. A finding counts only with evidence that runs: a Lean example that compiles, or a Rust test that
+   fails. Save it under <SCRATCH_DIR>, outside the PRs. Drop an opinion without evidence.
+4. A second fresh agent repeats every finding from its evidence.
+5. If a safety filter stops a worker, use the configured judge and fallback reviewer with the same
+   brief. Never reword a brief to get past a filter. Without a fallback, stop and ask me.
+6. While the specs PR is open, fix confirmed findings in its review-fix loop. After its merge, prepare
+   one refactor PR. Never change a statement on `fvs/proofs`.
+7. A finding that shows a bug in the Rust code or a possible security problem goes to me in chat only.
+   Do not put it in a PR, a commit or a branch name.
+
+Stop condition (counts as DONE for this turn): every statement in scope was attacked once and every
+finding was repeated or dropped. Report once, starting with `PAUSED:`, with the confirmed findings and
+evidence paths, the fixes made, the statements that held, and what was not covered.
 ```
 
 ## Adapting across runtimes

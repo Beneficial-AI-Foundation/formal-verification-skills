@@ -109,6 +109,13 @@ Draft a commit message following these rules:
 - Focus on WHAT changed and WHY, not how
 - Be as SHORT as possible while remaining descriptive
 - AI disclosure follows `git_identity` in `.formalising/fvs-config.json`, and nothing else:
+  - In a linked worktree that file is often absent, because an ignored file does not follow the worktree. When this
+    checkout has none, take the disclosure from the first of these that gives one:
+    1. the worker brief you were started with: the approved trailer line, or "no AI trailer";
+    2. `git_identity` in the `.formalising/fvs-config.json` of the primary checkout, the first entry of
+       `git worktree list --porcelain`, when you can read it.
+
+    The rules below then apply to it, the check of the trailer included. When neither gives one, add no trailer.
   - `git_identity` missing, `disclosure` `null`, or `disclosure` `"none"`: add NO AI trailer and NO
     `Co-Authored-By` line, and do not mention AI tools or assistants. This is the default.
   - `disclosure` `"pipeline"` or `"custom"` with a valid `trailer`: append that exact `trailer` line
@@ -130,7 +137,7 @@ git var GIT_COMMITTER_IDENT
 These are the identities git will use, with `author.*`, `committer.*` and the `GIT_AUTHOR_*` and
 `GIT_COMMITTER_*` variables counted. Stop before the commit when either command fails, or when either one is
 anonymous: the name `agent`, or an address that ends in `docker.internal` or has no domain. When
-`git_identity` sets `user_name` and `user_email`, stop also when either one differs from them. Name the
+`git_identity`, from this checkout or the primary one, sets `user_name` and `user_email`, stop also when either one differs from them. Name the
 identity you found and send the user to `/fvs:configure`.
 
 Present the proposed message and staged diff to the user for approval:
@@ -156,7 +163,7 @@ discloses, or none. Add a missing disclosed trailer, leave out any other AI trai
 when it differs from what the user wrote, and wait for a yes to it.
 
 With no user to ask, for example in a non-interactive run, commit only when the description was given and all
-the checks above pass. An unset or `null` `disclosure` adds no trailer. A missing or anonymous identity stops
+the checks above pass. An unset or `null` `disclosure` adds no trailer, unless a worker brief gives one as above. A missing or anonymous identity stops
 the run before the commit. Never choose an identity or a disclosure yourself.
 
 ## Step 5: Commit and confirm

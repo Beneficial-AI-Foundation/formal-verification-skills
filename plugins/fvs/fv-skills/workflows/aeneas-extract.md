@@ -847,6 +847,28 @@ command body), never by a fixing agent.** The independence is structural:
    nor an assessor dispatch stamps on its own. The loop does NOT re-extract until the token is
    present, and it waits for it synchronously.
 
+**Council audit before the halt (optional).** It runs only when both are on record: a council skill in
+`spec_review.council_skill` of `.formalising/fvs-config.json`, and the owner's `Council delegation:` entry in the
+agreement (`/fvs:auto-init` asks for both). That entry is the recorded delegation of item 3, limited to
+Category B patches inside the observer set. Without both, item 3 applies as written and the owner decides.
+
+1. After the reviewer's "no objection", give the council the packet, the exact patch bytes with their sha256, the
+   Rust before and after, the observer set and every review record. Ask one question: can a caller see any
+   difference in the observer set, and if so, on which input? The seats read only. No seat is the model or the
+   session that wrote the patch.
+2. **Approved** when every seat answered, at least two of three approve, and no counterexample stands unrefuted. The
+   council then works section 7 itself and returns the stamp lines: `Reviewed-by:` names each seat and
+   `Delegation:` names the agreement entry. Record them unchanged and go on without a halt.
+3. **Changes asked** -> a new proposal through Step 4a with a fresh reviewer, then a new audit, inside the
+   attempt-cap (Step 7). The old packet gets `status: superseded`. After a second objection in Step 4a the patch
+   is stopped as always; the council may read both rounds and point to a different patch, which is such a new
+   proposal.
+4. **Halt for the owner** when the council disputes the equivalence or cannot settle a risk, on a tie, when a provider
+   is unavailable, at the attempt-cap, or when the patch needs a change of the observer set or the scope. Show the
+   packet and each seat's position.
+
+The packet keeps the council's record whatever the result.
+
 The packet is written to `<extract_workspace>/<target>/equivalence-gate/<change-id>.md`; it is
 the reversible record for the B-change (the minimized diff + the stamped token).
 
@@ -1069,8 +1091,12 @@ All of, for the cycle whose `OUT` built the extraction:
    copy after `prepare` fails here, and the run fails.
 3. `node "$PATCH_ENGINE" verify-restore --out "$OUT"` passes: the original sources equal the
    recorded start.
-4. Every Category-B patch, migrated ones included, carries a human ratification bound to its
-   current bytes. Run the ratification check below with `GATE_DIR` set to
+4. Every Category-B patch, migrated ones included, carries a ratification bound to its
+   current bytes: the owner's own, or that of a delegate the owner recorded (Step 5). A council
+   approval counts only under the agreement's `Council delegation:` entry, with stamp lines that
+   name each seat (`Reviewed-by:`) and that entry (`Delegation:`). With no recorded delegation, or
+   once the council halts for the owner, only a human ratification by the owner counts.
+   Run the ratification check below with `GATE_DIR` set to
    `<extract_workspace>/<target>/equivalence-gate`. For each patch whose header says
    `Classification: B` it needs an active packet in `GATE_DIR` that carries
    `equivalence-ratified:`, names the patch on a `patch-file:` line, and records on a

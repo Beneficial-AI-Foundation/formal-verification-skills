@@ -90,8 +90,11 @@ container default `agent <agent@<sandbox-host>.docker.internal>`. A recorded ide
 With no owner to ask, a recorded `disclosure` still holds, trailer included; add no AI trailer only when it is unset.
 Stop when the identity is unset or anonymous.
 
-The `experimental/v1` sandbox-to-host boundary (`fvs-auto-boundary.mjs`) is opt-in. Set it up only when the owner
-asks for it; otherwise the draft pull request route stays as it is.
+Four more choices are asked once, as plain numbered options with the default first: the spec reviewer (FVS built-in, or
+a custom installed review skill), an optional council skill (none by default), the run mode (standard gated, 2-part
+snapshot or 3 stacked pull requests) and an optional fallback reviewer seat with a judge. Save the answers yourself
+in `spec_review` and with the engine; never hand the owner a command or a flag to remember. With no owner to ask,
+the defaults hold.
 
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and
@@ -103,7 +106,7 @@ Finish with the workflow's report block, which always carries the `State:`, `Nex
 
 <codex_skill_adapter>
 On Codex, every owner question in this command (the choices, a confirmation of changed choices,
-the commit identity and disclosure, the initial roadmap agreement, the permission check's answers and the allowlist confirmation) degrades
+the commit identity and disclosure, the reviewer, council, run mode and fallback seat, the initial roadmap agreement, the permission check's answers and the allowlist confirmation) degrades
 to a plain-text question and WAITS for the answer. It is fail-closed:
 it never picks a default for the owner, never runs `init-state` before the owner has answered,
 and never passes `--confirm-overwrite`, or `--confirm` for an allowlist, or records owner agreement/authority on the owner's behalf.
@@ -126,5 +129,6 @@ Applicable existing explicit responses are reused without another question; comp
 - [ ] A Codex write never replaces or merges an existing rules file, and its recheck waits for a new session.
 - [ ] The API coverage probe question is asked at most once, also on a resumed project with an agreement and no `state.probe`, and its answer recorded with `record-probe`; a `deferred` answer is settled once after the extraction, and `--allow-unverified` is recorded only on the owner's explicit approval; a missing or incompatible probe, or a skip, blocks no stage, and nothing is installed without an explicit yes.
 - [ ] The commit identity and AI disclosure are asked at most once, written as the one key `git_identity` and set with `git config --local` only after the owner confirms the exact preview; an anonymous container identity is never accepted.
+- [ ] The spec reviewer, council skill, run mode and fallback seat are asked at most once as numbered options, default first, and saved for the owner; a custom review skill is saved as complete non-interactive `full` and `delta` commands.
 - [ ] The report carries the State, Next action, Permissions and Pending decision lines.
 </success_criteria>

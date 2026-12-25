@@ -2,9 +2,9 @@
 // Build check: build one commit of a Lean project in a fresh clean copy and report
 // what the build proves.
 //
-//   node fvs-build-check.mjs --project-root R --commit SHA [--spec-base SHA] [--allow-axioms FILE]
+//   node fvs-build-check.mjs --project-root R --commit SHA [--spec-base SHA] [--preliminary] [--allow-axioms FILE]
 //        [--packages DIR] [--receipt-dir DIR] [--workdir DIR] [--keep] [--timeout SECONDS]
-//   node fvs-build-check.mjs --project-root R --commit SHA --spec-only [--freeze-base SHA --findings-ledger FILE]
+//   node fvs-build-check.mjs --project-root R --commit SHA --spec-only
 //        [--packages DIR] [--workdir DIR] [--keep] [--timeout SECONDS]
 //
 // The copy holds exactly the tracked files of the commit, never the author's working
@@ -74,7 +74,8 @@
 // A spec base other than the spec merge commit the run state records (any --spec-base, when it records none) is
 // for a preliminary look. The receipt it makes is never read as an acceptance by the engine, which holds a receipt
 // to the recorded merge, and the check will not replace an accepting receipt of the commit with one: give it
-// another --receipt-dir.
+// another --receipt-dir. Such a receipt says `preliminary: true`, and so does one made with --preliminary. It stays
+// preliminary when its spec base is recorded as the merge later: only a new check after that can be an acceptance.
 //
 // With --spec-only the script judges one spec-stage commit on its own: it writes no receipt and no build log, takes no
 // --spec-base, prints one JSON object (not shaped like a receipt) and exits 0 only when the commit passes. The clean
@@ -84,9 +85,7 @@
 // (up to its first `:=`, and none that has a `let` or `have` before it) holds no `sorry`. A `sorry` anywhere else
 // (in a `def`, an instance, a statement, Specs/Defs, Trusted, Extraction or a lakefile), `admit`, `native_decide`,
 // `bv_decide` and `warn.sorry` fail it, and so does a Specs, Trusted or proof file that Lake does not build from that
-// very file. With --freeze-base and --findings-ledger, given together, it also holds the commit to the declaration
-// freeze: byte for byte, only the declarations that a ruled finding of the ledger names may differ from that base (see
-// "the declaration freeze gate" below). That needs no build, and a commit that breaks it is not built.
+// very file.
 //
 // The build is `lake build --wfail`: every warning, so every `sorry`, fails it. Each
 // spec file restates its statements with `recall` and pins what they rest on with
@@ -125,14 +124,13 @@ const SHA_ARGUMENT = /^[0-9a-f]{7,64}$/i;
 const FAILED_TARGETS = /^Some required targets logged failures:\s*$/m;
 const LOG_MESSAGE = /^(error|warning|info): (.+?):(\d+):(\d+): (.*)$/;
 
-export class Refusal extends Error {
+class Refusal extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 const refuse = (code, message) => { throw new Refusal(code, message); };
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
-// Every git call reads the objects that the ids name. A replacement (refs/replace) would let one step see another commit than
-// the next one.
+// A replacement (refs/replace) would let git read another commit than the id names, so every git call here ignores them.
 function gitEnvironment(extra = {}) {
   const env = { ...process.env };
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[name];
@@ -177,15 +175,10 @@ const CHARACTER = /'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[^xu\n])|[^\\'\n])'/
 // of its own width (newlines kept, as the quoted name may hold one) between its own « and », which stay: they end the token
 // next to them (open «A»renaming, open«A»), so that a line and a column of the text that is left are those of the original source and nothing
 // inside a quoted name is read as syntax; the numbered markers are not used then.
-// `layout` also returns where each docstring (`docs`) and each string or character literal (`literals`) stands. `unclosed`
-// says that a comment, a string or a quoted name runs to the end of the text.
 export function stripLean(text, { keepStrings = false, layout = false } = {}) {
   const docstrings = [];
   const strings = [];
   const quoted = [];
-  const docs = [];
-  const literals = [];
-  let unclosed = false;
   let code = '';
   let i = 0;
   const blockEnd = (from) => {
@@ -194,7 +187,6 @@ export function stripLean(text, { keepStrings = false, layout = false } = {}) {
     while (j < text.length && depth > 0) {
       if (text.startsWith('/-', j)) { depth += 1; j += 2; } else if (text.startsWith('-/', j)) { depth -= 1; j += 2; } else j += 1;
     }
-    if (depth > 0) unclosed = true;
     return j;
   };
   const newlines = (slice) => slice.replace(/[^\n]/g, '');
@@ -204,7 +196,6 @@ export function stripLean(text, { keepStrings = false, layout = false } = {}) {
     if (text[at] === '"') {
       let j = at + 1;
       while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
-      if (j >= text.length) unclosed = true;
       return Math.min(j + 1, text.length);
     }
     if (identifierBefore(text, at)) return -1;
@@ -214,7 +205,6 @@ export function stripLean(text, { keepStrings = false, layout = false } = {}) {
       if (!open) return -1;
       const close = `"${open[1]}`;
       const stop = text.indexOf(close, at + open[0].length);
-      if (stop < 0) unclosed = true;
       return stop < 0 ? text.length : stop + close.length;
     }
     if (text[at] === "'") {
@@ -227,7 +217,8 @@ export function stripLean(text, { keepStrings = false, layout = false } = {}) {
   while (i < text.length) {
     if (text.startsWith('/--', i)) {
       const end = blockEnd(i);
-      if (layout) { docs.push([i, end]); code += text.slice(i, end).replace(/[^\n]/g, ' '); } else {
+      if (layout) code += text.slice(i, end).replace(/[^\n]/g, ' ');
+      else {
         docstrings.push(text.slice(i + 3, Math.max(i + 3, end - 2)));
         code += `/--#${docstrings.length - 1}-/${newlines(text.slice(i, end))}`;
       }
@@ -250,12 +241,12 @@ export function stripLean(text, { keepStrings = false, layout = false } = {}) {
     } else {
       const end = literalEnd(i);
       if (end < 0) {
-        if (text[i] === '«' && layout) unclosed = true;
         code += text[i];
         i += 1;
       } else {
         const literal = text.slice(i, end);
-        if (layout) { literals.push([i, end]); code += literal.replace(/[^\n]/g, ' '); } else if (keepStrings) {
+        if (layout) code += literal.replace(/[^\n]/g, ' ');
+        else if (keepStrings) {
           strings.push(literal);
           code += `\u0000${strings.length - 1}\u0000`;
         } else code += literal[0] === "'" ? "'?'" : `""${newlines(literal)}`;
@@ -263,7 +254,7 @@ export function stripLean(text, { keepStrings = false, layout = false } = {}) {
       }
     }
   }
-  return { code, docstrings, strings, quoted, docs, literals, unclosed };
+  return { code, docstrings, strings, quoted };
 }
 
 const lineOf = (code, index) => code.slice(0, index).split('\n').length;
@@ -2233,16 +2224,12 @@ function commandStarts(code, text) {
   return starts;
 }
 
-// What an instance may have between its keyword and its name: (priority := low). A binder such as (n : Nat) is not one of these, so
-// the instance after it has no name.
-const INSTANCE_OPTIONS = /^(?:\s*\(\s*(?:priority|attr)\s*:=(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))+/;
-
 // The commands of a Lean file (comments, docstrings and strings blanked to their own width, so a position in the
 // text that is left is the position in the source), with the theorems and recalls in them, the namespaces each
 // one is in and the namespaces that were opened. A theorem's line and column (counted in characters, as Lean
 // does) are those of its name, where Lean reports its sorry.
 function scanSpecSource(text) {
-  const { code, quoted, docs, literals, unclosed } = stripLean(text, { layout: true });
+  const { code, quoted } = stripLean(text, { layout: true });
   // The same text with each quoted name as it is written, for reading names: the commands are found in code, where
   // nothing inside a quoted name looks like a command.
   let readable = '';
@@ -2281,20 +2268,13 @@ function scanSpecSource(text) {
     const body = code.slice(after, segment.end);
     const source = readable.slice(after, segment.end);
     // A quoted name needs no blank before it (recall«x»).
-    const options = segment.keyword === 'instance' ? (INSTANCE_OPTIONS.exec(source)?.[0].length ?? 0) : 0;
-    const named = (options > 0 ? /^\s*((?:«[^»]*»|[^\s(\[{:«])+)/u : /^(?:[ \t\r\n]+|(?=«))((?:«[^»]*»|[^\s(\[{:«])+)/u).exec(source.slice(options));
-    const nameEnd = named ? options + named[0].length : -1;
-    const nameAt = named ? after + nameEnd - named[1].length : -1;
+    const named = /^(?:[ \t\r\n]+|(?=«))((?:«[^»]*»|[^\s(\[{:«])+)/u.exec(source);
+    const nameAt = named ? after + named[0].length - named[1].length : -1;
     // A name followed by an explicit universe list (foo.{u}) is the name before the dot.
-    const nameText = named ? (named[1].endsWith('.') && source[nameEnd] === '{' ? named[1].slice(0, -1) : named[1]) : '';
+    const nameText = named ? (named[1].endsWith('.') && source[named[0].length] === '{' ? named[1].slice(0, -1) : named[1]) : '';
     const line = lineAt(match.index);
     const where = (index) => ({ line0: lineAt(index) - 1, col16: columnAt(index) });
     const scope = frames.flatMap((frame) => frame.names);
-    const key = named ? normalName(nameText) : null;
-    // `qualified` is the name Lean has for the declaration (so A.«foo» in a namespace A is A.foo), or null when it cannot be
-    // told. It is the name to compare, with the names in an .ilean and with a recall, and the one to hand to Lean.
-    const qualified = key === null || scope.some((part) => part.startsWith('\x00')) ? null : key.startsWith('_root_.') ? key.slice('_root_.'.length) : [...scope, key].join('.');
-    Object.assign(segment, { keywordAt: after - match[1].length, name: named ? nameText : null, nameEnd: named ? nameAt + nameText.length : -1, qualified });
     const carried = pending;
     pending = scopeAdds();
     // A command that ends in `in` hands what it was given to the command after it.
@@ -2353,16 +2333,19 @@ function scanSpecSource(text) {
       const at = nameAt;
       const lineStart = lineStarts[lineAt(at) - 1];
       const assign = assignAt(code, after + named[0].length, segment.end);
+      const key = normalName(nameText);
+      // `qualified` is the name Lean has for the theorem (so A.«foo» in a namespace A is A.foo), or null when it cannot be
+      // told. It is the name to compare, with the names in an .ilean and with a recall, and the one to hand to Lean.
       segment.theorem = {
         name: nameText,
-        qualified,
+        qualified: key === null || scope.some((part) => part.startsWith('\x00')) ? null : key.startsWith('_root_.') ? key.slice('_root_.'.length) : [...scope, key].join('.'),
         line: lineAt(at), column: [...text.slice(lineStart, at)].length, ...where(at), assign: assign.at, binds: assign.binds,
       };
       theorems.push(segment.theorem);
     }
     return segment;
   });
-  return { code, segments, theorems, recalls, lineAt, docs, literals, unclosed };
+  return { code, segments, theorems, recalls, lineAt };
 }
 
 // The theorems that a recall may name where it stands, by the names that the commit declares: the name as written under each
@@ -2880,519 +2863,11 @@ export function preflightProblems({ text, status, signal = null, timedOut = fals
   return problems;
 }
 
-// ---- the declaration freeze gate -----------------------------------------------------------
-//
-// In the review-fix loop of the spec stage an agent may change only the declarations that a ruled finding names. The gate
-// compares two commits as git holds them, byte for byte, and needs no build: nothing is stripped or normalized, so a changed
-// space or comment counts. Each changed Lean file is cut into declarations and the text around them, with no byte left
-// out, and every piece must be the same unless the verified finding ledger lets that declaration change. A file that
-// cannot be cut with certainty fails.
-//
-// What the ledger proves. `evidenceDigest` shows only that the ledger agrees with itself: whoever can write the file can
-// compute it again. So a gate run inside the sandbox catches mistakes and drift, and it does not stop a worker that writes
-// itself a ruling. That is what `expectedLedgerSha256` is for: the host takes it from its own state, where no sandbox writes.
-
-export const FINDINGS_LEDGER_SCHEMA = 'fvs/spec-findings-ledger';
-// The domains that only the owner decides, for the sandbox-to-host boundary as well.
-export const OWNER_DOMAINS = ['intent-modelling', 'security-classification', 'github-write', 'review-waiver'];
-// What each kind of ruling can be about. A council rules in the first domain only, and only a spec-edit lets a declaration change.
-const TECHNICAL_DOMAIN = 'technical-spec-edit';
-const RULING_DOMAINS = { 'spec-edit': [TECHNICAL_DOMAIN, 'intent-modelling'], 'keep-open': [TECHNICAL_DOMAIN, ...OWNER_DOMAINS], 'intent-clarification': ['intent-modelling'] };
-// A second line of defence behind the domain: words in the scope of a council ruling that belong to the owner.
-const OWNER_SCOPE = /intent|model(?:l)?ing|security|github|waiv|exempt|skip|bypass/i;
-const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
-// A time that exists: 31 February reads back as a day of March.
-const isUtcTime = (value) => typeof value === 'string' && UTC_TIME.test(value) && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 19) === value.slice(0, 19);
-const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-// The boundary checks the ids of a seat request with this same pattern.
-export const FINDING_ID = /^F-[1-9]\d*$/;
-// Control characters, line breaks and characters that change the direction of the text around them.
-const UNSAFE_LINE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
-const oneLine = (value) => typeof value === 'string' && value !== '' && value === value.trim() && !UNSAFE_LINE.test(value);
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const leanPath = (value) => oneLine(value) && value.endsWith('.lean') && !value.includes('\\') && !/^[A-Za-z]:/.test(value)
-  && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
-
-export const findingsEvidenceDigest = ({ freezeBase, baseTreeSha, roundCap, findings }) => sha256(canonicalJson({ freezeBase, baseTreeSha, roundCap, findings }));
-
-// A ledger that passed every check, with the digest that a host pins (of its content, whatever the order of its keys).
-// `input` is the text of the file or the parsed object. The expected values come from the caller, never from the ledger.
-export function validateFindingsLedger(input, { expectedFreezeBase, expectedBaseTreeSha, expectedLedgerSha256 } = {}) {
-  const invalid = (message) => refuse('findings-ledger-invalid', `the finding ledger ${message}`);
-  let ledger = input;
-  if (typeof input === 'string' || Buffer.isBuffer(input)) {
-    try { ledger = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(input))); } catch { invalid('is not UTF-8 JSON'); }
-  }
-  const exact = (value, keys, what) => {
-    if (!isObject(value)) invalid(`has ${what} that is not an object`);
-    const missing = keys.filter((key) => !Object.hasOwn(value, key));
-    const extra = Object.keys(value).filter((key) => !keys.includes(key));
-    if (missing.length + extra.length > 0) invalid(`has ${what} ${missing.length > 0 ? `without ${missing.join(', ')}` : `with the unknown field ${JSON.stringify(extra[0])}`}`);
-  };
-  exact(ledger, ['schema', 'schemaVersion', 'freezeBase', 'baseTreeSha', 'evidenceDigest', 'roundCap', 'findings'], 'a top level');
-  if (ledger.schema !== FINDINGS_LEDGER_SCHEMA || ledger.schemaVersion !== 1) invalid(`is not a ${FINDINGS_LEDGER_SCHEMA} version 1 file`);
-  for (const key of ['freezeBase', 'baseTreeSha']) if (typeof ledger[key] !== 'string' || !FULL_SHA.test(ledger[key])) invalid(`needs a full lower-case git id as ${key}`);
-  if (!Number.isSafeInteger(ledger.roundCap) || ledger.roundCap < 1 || ledger.roundCap > 100) invalid('needs a whole number from 1 to 100 as roundCap');
-  if (!Array.isArray(ledger.findings)) invalid('needs a list as findings');
-  const ids = new Set();
-  for (const finding of ledger.findings) {
-    exact(finding, ['id', 'severity', 'status', 'file', 'declaration', 'requestedAction', 'ruling'], 'a finding');
-    if (typeof finding.id !== 'string' || !FINDING_ID.test(finding.id)) invalid('has a finding whose id is not F- and a number from 1');
-    if (ids.has(finding.id)) invalid(`has two findings with the id ${finding.id}`);
-    ids.add(finding.id);
-    const bad = (message) => invalid(`has a finding ${finding.id} ${message}`);
-    if (!['BLOCKER', 'MAJOR', 'MINOR'].includes(finding.severity)) bad('whose severity is not BLOCKER, MAJOR or MINOR');
-    if (!['active', 'resolved', 'open'].includes(finding.status)) bad('whose status is not active, resolved or open');
-    if (!leanPath(finding.file)) bad('whose file is not a plain .lean path from the root of the repository');
-    if (!oneLine(finding.declaration) || normalName(finding.declaration) === null) bad('whose declaration is not a plain Lean name');
-    if (!oneLine(finding.requestedAction)) bad('whose requestedAction is not one trimmed line of plain text');
-    const { ruling } = finding;
-    if (ruling === null) continue;
-    exact(ruling, ['by', 'decisionId', 'domain', 'scope', 'kind', 'at'], `a ruling of ${finding.id}`);
-    if (!['owner', 'council'].includes(ruling.by)) bad('with a ruling by neither the owner nor a council');
-    if (!['spec-edit', 'keep-open', 'intent-clarification'].includes(ruling.kind)) bad('with a ruling whose kind is not spec-edit, keep-open or intent-clarification');
-    if (!oneLine(ruling.decisionId) || !oneLine(ruling.scope)) bad('with a ruling whose decisionId or scope is not one trimmed line of plain text');
-    if (!isUtcTime(ruling.at)) bad('with a ruling whose at is not an ISO date and time in UTC, such as 2026-12-01T09:00:00Z');
-    if (![TECHNICAL_DOMAIN, ...OWNER_DOMAINS].includes(ruling.domain)) bad(`with a ruling whose domain is not ${TECHNICAL_DOMAIN} or one of ${OWNER_DOMAINS.join(', ')}`);
-    if (ruling.by === 'council' && (ruling.domain !== TECHNICAL_DOMAIN || ruling.kind === 'intent-clarification' || OWNER_SCOPE.test(ruling.scope))) {
-      bad(`with a council ruling about what only the owner decides (${OWNER_DOMAINS.join(', ')})`);
-    }
-    if (!RULING_DOMAINS[ruling.kind].includes(ruling.domain)) bad(`with a ${ruling.kind} ruling in the domain ${ruling.domain}, which must be one of ${RULING_DOMAINS[ruling.kind].join(', ')}`);
-  }
-  const digest = findingsEvidenceDigest(ledger);
-  if (ledger.evidenceDigest !== digest) invalid(`has an evidenceDigest that does not match its content, which gives ${digest}`);
-  if (expectedFreezeBase !== undefined && ledger.freezeBase !== expectedFreezeBase) invalid(`is for the freeze base ${ledger.freezeBase}, not for ${expectedFreezeBase}`);
-  if (expectedBaseTreeSha !== undefined && ledger.baseTreeSha !== expectedBaseTreeSha) invalid(`names the tree ${ledger.baseTreeSha}, but the freeze base has the tree ${expectedBaseTreeSha}`);
-  const ledgerSha256 = sha256(canonicalJson(ledger));
-  if (expectedLedgerSha256 !== undefined && ledgerSha256 !== expectedLedgerSha256) invalid(`has the digest ${ledgerSha256}, not the pinned ${expectedLedgerSha256}`);
-  return { ledger, ledgerSha256 };
-}
-
-// Whether a finding lets its declaration change: it is active, it is a blocker or a major one, and its ruling is a spec-edit.
-const allowsEdit = (finding) => finding.status === 'active' && finding.severity !== 'MINOR' && finding.ruling?.kind === 'spec-edit';
-
-const FREEZE_KEYWORDS = new Set(['theorem', 'lemma', 'def', 'abbrev', 'axiom', 'instance', 'opaque', 'structure', 'inductive', 'coinductive', 'class', 'recall']);
-// The declarations that state something and can have a proof. At the round cap an open one keeps its statement with sorry.
-const STATEMENTS = new Set(['theorem', 'lemma', 'recall']);
-const DECLARATION_MODIFIER = new RegExp(`(?<!${ID_CHAR})(?:${MODIFIER}|local|scoped)$`, 'u');
-// Words that start a command. shortcut: a command that the project defines itself is told only at the left edge of the declaration, by
-// a % at its end or by its family; ask Lean for the end of each declaration when a project needs more.
-const COMMAND_WORDS = new Set(`theorem lemma def abbrev axiom instance opaque structure inductive coinductive class recall example namespace section end
-  variable universe attribute notation notation3 macro_rules macro syntax elab_rules elab mutual import export initialize builtin_initialize alias
-  run_cmd run_elab run_meta infixl infixr infix prefix postfix omit include simproc dsimproc simproc_decl dsimproc_decl declare_syntax_cat
-  declare_config_elab declare_simp_like_tactic register_simp_attr register_option register_label_attr add_decl_doc seal unseal irreducible_def
-  suppress_compilation unsuppress_compilation assert_not_exists assert_exists compile_inductive compile_def library_note unif_hint
-  grind_pattern init_grind_norm binder_predicate gen_injective_theorems initialize_simps_projections extend_docs proof_wanted with_weak_namespace
-  init_quot docs_to_verso deprecated_module deprecated_syntax unlock_limits register_tactic_tag tactic_extension recommended_spelling
-  register_error_explanation assert_not_imported recall? variable? initialize_simps_projections? mk_iff_of_inductive_prop
-  cbv_simproc cbv_simproc_decl simproc_pattern dsimproc_pattern grind_propagator norm_cast_add_elim end_local_scope set_library_suggestions
-  test_extern library_note2 add_aesop_rules erase_aesop_rules insert_to_additive_translation
-  reset_grind_attrs grind_annotated open_locale`.split(/\s+/));
-// Lean and Mathlib name whole families of commands like this, and a project can add more. A plain name of this form in the code of a
-// declaration is refused with them, because the text does not tell the two apart; a dotted one (ledger.register_user) is a name.
-const COMMAND_FAMILY = /^(?:register|declare|builtin)_[^.]+$/;
-// These families are also how functions are named (reset_counter), so they count only at the start of a line, and not where the
-// line above ends in something that still needs a term. add_ is no family: too many lemmas are called add_comm and the like.
-const LINE_FAMILY = /^(?:reset|grind)_/;
-const NEEDS_TERM = /(?:[([{⟨,=→←↦▸]|<\||=>)$/u;
-// A command such as gen_injective_theorems% has an underscore and ends in %. In n% 2, n%2, n%m and n%(m + 1) the % is the operator.
-const PERCENT_WORD = /^[a-z][a-z0-9]*_[a-z0-9_]+$/;
-const PERCENT_OPERAND = /^%(?:[\p{L}\p{N}_(↑]|[ \t]*\d)/u;
-// Words that start a command only where they start a line: a modifier, and words that are plain names elsewhere (a binder can be
-// called module). A deriving clause belongs to its structure, and the word instance gives the command deriving instance away.
-const LINE_STARTERS = new Set([...MODIFIER.split('|'), 'local', 'scoped', 'module', 'prelude', 'greatest_fixpoint', 'least_fixpoint']);
-// Words that may start a line at the left edge of a declaration and still belong to it.
-const CONTINUES = new Set(['where', 'termination_by', 'decreasing_by', 'partial_fixpoint', 'inductive_fixpoint', 'coinductive_fixpoint', 'by', 'with', 'then', 'else', 'do', 'fun']);
-const NAME_TOKEN = new RegExp(NAME, 'gu');
-// The first word of a line, after the attributes that stand before it.
-const LINE_WORD = new RegExp(String.raw`^[^\S\n]*(?:@\[[^\]]*\]\s*)*(${NAME_PART})(\.?)`, 'u');
-const HAS_IN = new RegExp(IN_WORD, 'u');
-
-// Where the declaration whose keyword stands at `at` starts: before its modifiers, its attributes and its docstring.
-function declarationStart(solid, docs, at) {
-  let start = at;
-  for (;;) {
-    let end = start;
-    while (end > 0 && /\s/.test(solid[end - 1])) end -= 1;
-    const doc = docs.filter(([from, to]) => from >= end && to <= start).at(-1);
-    if (doc) return { start: doc[0], doc };
-    if (solid[end - 1] === ']') {
-      let open = end - 1;
-      for (let depth = 1; depth > 0 && open > 0;) { open -= 1; if (solid[open] === ']') depth += 1; else if (solid[open] === '[') depth -= 1; }
-      if (solid[open - 1] !== '@') return { start, doc: null };
-      start = open - 1;
-      continue;
-    }
-    const modifier = DECLARATION_MODIFIER.exec(solid.slice(Math.max(0, end - 40), end));
-    if (!modifier) return { start, doc: null };
-    start = end - modifier[0].length;
-  }
-}
-
-// A Lean file as pieces that cover it from the first byte to the last: text, declaration, text, ..., text. A piece also keeps
-// its code (`solid`: comments blank, literals filled), so that bytes that did not change but now stand inside a comment
-// count as changed. An unnamed instance and an example have no name to rule on, so they belong to the text around.
-function freezePieces(bytes) {
-  let text;
-  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return { problem: 'it is not UTF-8' }; }
-  const scan = scanSpecSource(text);
-  if (scan.unclosed) return { problem: 'a comment, a string or a quoted name in it is not closed' };
-  let solid = '';
-  let copied = 0;
-  for (const [from, to] of scan.literals) { solid += scan.code.slice(copied, from) + text.slice(from, to).replace(/[^\n]/g, '"'); copied = to; }
-  solid += scan.code.slice(copied);
-  const piece = (from, to, more = {}) => ({ from, to, text: text.slice(from, to), solid: solid.slice(from, to), ...more });
-  const pieces = [];
-  const names = new Set();
-  let at = 0;
-  const heads = scan.segments.map((segment) => declarationStart(solid, scan.docs, segment.keywordAt));
-  for (const [index, segment] of scan.segments.entries()) {
-    if (!FREEZE_KEYWORDS.has(segment.keyword)) continue;
-    const line = scan.lineAt(segment.keywordAt);
-    if (segment.name === null && segment.keyword === 'instance') continue;
-    if (segment.name === null || segment.qualified === null || (segment.keyword === 'class' && ['inductive', 'abbrev'].includes(segment.name))) return { problem: `the name of the ${segment.keyword} at line ${line} cannot be read` };
-    if (names.has(segment.qualified)) return { problem: `${segment.qualified} is declared twice, the second time at line ${line}` };
-    names.add(segment.qualified);
-    const { start, doc } = heads[index];
-    const next = index + 1 < heads.length ? heads[index + 1].start : text.length;
-    let end = next;
-    while (/\s/.test(solid[end - 1])) end -= 1;
-    const lineEnd = text.indexOf('\n', end);
-    end = Math.min(lineEnd < 0 ? text.length : lineEnd, next);
-    // The whole line break stays in the text around, so an edit that a ruling allows cannot turn a CRLF into a LF.
-    while (text[end - 1] === '\r') end -= 1;
-    const indent = /[ \t]*$/.exec(text.slice(text.lastIndexOf('\n', start - 1) + 1, start))[0];
-    pieces.push(piece(at, start), piece(start, end, { name: segment.qualified, keyword: segment.keyword, keywordAt: segment.keywordAt, nameEnd: segment.nameEnd, doc, indent }));
-    at = end;
-  }
-  pieces.push(piece(at, text.length));
-  return { text, scan, pieces, declarations: new Map(pieces.filter((item) => item.name).map((item) => [item.name, item])) };
-}
-
-// What stands in a stretch of code beyond the one command that it should hold, or null. Lean needs no line break before a
-// command, so a second one is looked for anywhere, and a line at the left edge must not start with a word that could be one.
-function foreignCode({ text, scan }, from, to, { edge = -1 } = {}) {
-  const code = scan.code.slice(from, to);
-  const raw = text.slice(from, to);
-  for (const { 0: word, index } of code.matchAll(NAME_TOKEN)) {
-    if (COMMAND_WORDS.has(word) || COMMAND_FAMILY.test(word)) return `the command word ${word}`;
-    const after = index + word.length;
-    if (code[after] === '%' && PERCENT_WORD.test(word) && !PERCENT_OPERAND.test(code.slice(after))) return `the command word ${word}% (put a blank before a % that is the operator)`;
-    if ((word === 'open' || word === 'set_option') && !HAS_IN.test(code.slice(index).split('\n', 1)[0])) return `${word} without an in on its line`;
-  }
-  const hash = /#[a-z_]{2,}(?!\[)/.exec(code);
-  if (hash) return `the command ${hash[0]}`;
-  if (ENDS_IN_IN.test(code)) return 'an in at its end, which governs the next command';
-  // Quotes inside the braces of an interpolated string can pair up differently for Lean than for this reader.
-  if (scan.literals.some(([start, end]) => start >= from && end <= to && text[start - 1] === '!' && text.slice(start, end).includes('{'))) return 'an interpolated string, whose end this check cannot tell';
-  for (let start = code.indexOf('\n') + 1; start > 0; start = code.indexOf('\n', start) + 1) {
-    const [head, word, dot] = LINE_WORD.exec(code.slice(start)) ?? [];
-    if (!word) continue;
-    // A comment before the word does not indent it, and one that started on a line above hides where the word stands.
-    const before = raw.slice(start, start + head.length);
-    const close = before.indexOf('-/');
-    const blank = close >= 0 && !before.slice(0, close).includes('/-') ? 0 : /^\s*/.exec(before)[0].length;
-    const above = code.slice(0, start).trimEnd();
-    // Comments and literals are both blank in the code; only a literal is the term that the line above needs.
-    const needsTerm = NEEDS_TERM.test(above) && !scan.literals.some(([open]) => open >= from + above.length && open < from + start);
-    const family = LINE_FAMILY.test(word) && dot === '' && !needsTerm;
-    if (edge >= 0 && (family || LINE_STARTERS.has(word))) return `a line that starts with ${word}, which can start another command`;
-    if (blank <= edge && !CONTINUES.has(word)) return `a line that starts with ${word} at the left edge (indent it if it belongs to the declaration)`;
-  }
-  return null;
-}
-const indentAt = ({ text }, at) => /^[ \t]*/.exec(text.slice(text.lastIndexOf('\n', at - 1) + 1))[0].length;
-// From the end of its name on: a theorem can be called register_user_spec.
-const foreignInDeclaration = (file, item) => foreignCode(file, item.nameEnd, item.to, { edge: indentAt(file, item.from) });
-
-// Whether the proof of a statement holds sorry. Only the text after the := of the proof counts, so a sorry in the statement and a
-// binder called sorry' do not. Where a let or the like stands before the first :=, the proof is told by its end instead.
-const SORRY = String.raw`(?<!${ID_CHAR})(?<![\p{L}\p{N}\x60])sorry(?!${ID_CHAR})(?![\p{L}\p{N}])`;
-const HAS_SORRY = new RegExp(SORRY, 'u');
-const ENDS_IN_SORRY = new RegExp(String.raw`:=\s*(?:by\s+)?${SORRY}\s*$`, 'u');
-const WHERE_WORD = new RegExp(`(?<!${ID_CHAR})where(?!${ID_CHAR})`, 'u');
-// The proof ends where a where starts: what follows are declarations of their own, and a sorry in one of them stubs only that one.
-function isStubbed({ scan }, item) {
-  const where = scan.code.slice(item.nameEnd, item.to).search(WHERE_WORD);
-  const to = where < 0 ? item.to : item.nameEnd + where;
-  const { at, binds } = assignAt(scan.code, item.nameEnd, to);
-  return at >= 0 && !binds ? HAS_SORRY.test(scan.code.slice(at + 2, to)) : ENDS_IN_SORRY.test(scan.code.slice(item.nameEnd, to));
-}
-
-// The marker of an unresolved finding: a line of its own in the docstring of the declaration.
-const OPEN_MARKER = /(?:^|\n)[ \t]*open: (F-[1-9]\d*)(?=[ \t]*(?:\r?\n|$))/g;
-const ANY_MARKER = /(?<!\w)open:\s*F-\d+/gi;
-const docOf = (item) => (item.doc ? item.text.slice(3, item.doc[1] - item.from - 2) : '');
-const markersOf = (item) => [...docOf(item).matchAll(OPEN_MARKER)].map((match) => match[1]);
-// A declaration as it is without the lines of these markers, with every other byte kept: one line of the docstring for each, and
-// for a docstring that is only a marker the docstring with its line.
-function withoutMarkers(item, ids) {
-  if (!item.doc) return item.text;
-  let doc = docOf(item);
-  const rest = item.text.slice(item.doc[1] - item.from);
-  const lineBreak = new RegExp(`^\\r?\\n${item.indent}`);
-  for (const id of ids) {
-    if (doc === ` open: ${id} ` && lineBreak.test(rest)) return rest.replace(lineBreak, '');
-    const line = new RegExp(`\\r?\\n[ \\t]*open: ${id}(?=[ \\t]*(?:\\r?\\n|$))`);
-    doc = line.test(doc) ? doc.replace(line, '') : doc.replace(new RegExp(`^([ \\t]*)open: ${id}\\r?\\n`), '$1');
-  }
-  return `/--${doc}-/${rest}`;
-}
-
-// Whether every declaration outside the ruled findings, and all the text around the declarations, is what it was at the freeze
-// base, and whether the markers in the source and the ledger agree. Pure: `base` and `head` map each path to
-// { mode, blob, bytes }, as freezeTrees reads them.
-export function verifyDeclarationFreeze({ base, head, ledger: given, freezeBase, baseTreeSha, expectedLedgerSha256 }) {
-  const problems = [];
-  const edited = [];
-  const add = (kind, file, statement, detail) => problems.push({ kind, file, line: null, statement, detail: statement === null ? detail : `${statement}: ${detail}` });
-  const result = (details = {}) => ({ ok: problems.length === 0, freezeBase, baseTreeSha, ledgerSha256: null, roundCap: null, openFindings: [], ...details, edited, problems });
-  let checked;
-  try { checked = validateFindingsLedger(given, { expectedFreezeBase: freezeBase, expectedBaseTreeSha: baseTreeSha, expectedLedgerSha256 }); } catch (error) {
-    if (!(error instanceof Refusal)) throw error;
-    add(error.code, null, null, error.message);
-    return result();
-  }
-  const { ledger, ledgerSha256 } = checked;
-  const byId = new Map(ledger.findings.map((finding) => [finding.id, finding]));
-
-  const parsed = new Map();
-  const parse = (side, rel) => {
-    const key = `${side === base ? 'base' : 'head'}:${rel}`;
-    if (!parsed.has(key)) {
-      const entry = side.get(rel);
-      const file = entry?.bytes ? freezePieces(entry.bytes) : null;
-      if (file?.problem) add('ambiguous-declaration-boundary', rel, null, `the declarations of this file at the ${side === base ? 'freeze base' : 'head'} cannot be told apart: ${file.problem}`);
-      parsed.set(key, file);
-    }
-    return parsed.get(key);
-  };
-
-  // The one declaration that each finding names, by its full name or by the end of it, in the file at either commit.
-  const targets = new Map();
-  for (const finding of ledger.findings) {
-    const wanted = normalName(finding.declaration);
-    const root = wanted.startsWith('_root_.') ? wanted.slice('_root_.'.length) : null;
-    const names = new Set([base, head].flatMap((side) => [...(parse(side, finding.file)?.declarations?.keys() ?? [])]));
-    const found = [...names].filter((name) => (root === null ? name === wanted || name.endsWith(`.${wanted}`) : name === root));
-    if (found.length === 1) targets.set(finding.id, found[0]);
-    else if (found.length > 1 && finding.status !== 'resolved') add('ambiguous-finding-target', finding.file, null, `${finding.id} names ${finding.declaration}, which could be ${found.join(' or ')}; write the full name`);
-  }
-  const findingsOf = (rel, name) => ledger.findings.filter((finding) => finding.file === rel && targets.get(finding.id) === name);
-  const mayEdit = (rel, name) => findingsOf(rel, name).some(allowsEdit);
-  const unauthorized = (rel, name, kind, detail) => {
-    if (mayEdit(rel, name)) add(kind, rel, name, detail);
-    else if (findingsOf(rel, name).some((finding) => finding.status === 'active')) add('unruled-finding-edit', rel, name, `${detail}, and its active finding is not a BLOCKER or MAJOR one with an owner or council ruling that allows an edit`);
-    else add(kind, rel, name, `${detail}, and no active finding with a ruling names it`);
-  };
-  // A declaration that may change is read at both commits, also when it is gone at the head: what else stands inside it at
-  // the freeze base would otherwise go or change with it.
-  const bounded = new Set();
-  const checkBoundary = (rel, file, item) => {
-    if (bounded.has(item)) return;
-    bounded.add(item);
-    const foreign = foreignInDeclaration(file, item);
-    if (foreign) add('ambiguous-declaration-boundary', rel, item.name, `the end of this declaration at the ${parsed.get(`base:${rel}`) === file ? 'freeze base' : 'head'} cannot be told: it holds ${foreign}`);
-  };
-  const changed = (rel, name, ...sides) => {
-    for (const [file, item] of sides) checkBoundary(rel, file, item);
-    edited.push({ file: rel, declaration: name });
-  };
-
-  const compareFile = (rel, was, now) => {
-    const names = (file) => [...file.declarations.keys()];
-    const common = names(was).filter((name) => now.declarations.has(name));
-    if (common.join('\n') !== names(now).filter((name) => was.declarations.has(name)).join('\n')) {
-      add('unauthorized-context-edit', rel, null, 'the declarations of this file are in another order than at the freeze base');
-      return;
-    }
-    // The pieces between two declarations that both commits have. `gone` are the declarations that only this side has there.
-    const slots = (file, other) => {
-      const list = [{ texts: [], gone: [] }];
-      for (const item of file.pieces) {
-        if (!item.name) list.at(-1).texts.push(item);
-        else if (other.declarations.has(item.name)) list.push({ texts: [], gone: [] });
-        else list.at(-1).gone.push(item);
-      }
-      return list;
-    };
-    const [before, after] = [slots(was, now), slots(now, was)];
-    before.forEach((slot, index) => {
-      const { texts, gone: added } = after[index];
-      const refused = [slot.gone, added].map((items) => items.filter((item) => !mayEdit(rel, item.name)));
-      if (refused[0].length + refused[1].length > 0) {
-        // A declaration that went and one that came in the same place are one that was renamed: both names need a ruling.
-        const pairs = Math.min(slot.gone.length, added.length);
-        for (let k = 0; k < pairs; k += 1) unauthorized(rel, slot.gone[k].name, 'unauthorized-declaration-renamed', `it was renamed or replaced: ${added[k].name} stands in its place, and a rename needs a ruled finding for each of the two names`);
-        for (const item of slot.gone.slice(pairs).filter((entry) => refused[0].includes(entry))) unauthorized(rel, item.name, 'unauthorized-declaration-deleted', 'it was deleted');
-        for (const item of added.slice(pairs).filter((entry) => refused[1].includes(entry))) unauthorized(rel, item.name, 'unauthorized-declaration-added', 'it was added');
-        return;
-      }
-      for (const item of added) changed(rel, item.name, [now, item]);
-      for (const item of slot.gone) changed(rel, item.name, [was, item]);
-      // Every byte around the declarations stays, blank lines as well. With as many declarations as before, each text keeps its
-      // place too. Where one more came or went, the texts on its two sides together are what they were.
-      const join = (items, key) => items.map((item) => item[key]).join('');
-      const paired = slot.texts.length === texts.length;
-      if (['text', 'solid'].some((key) => (paired ? slot.texts.some((item, k) => item[key] !== texts[k][key]) : join(slot.texts, key) !== join(texts, key)))) {
-        const k = paired ? Math.max(0, slot.texts.findIndex((item, n) => item.text !== texts[n].text)) : -1;
-        const diff = paired ? firstDifference(slot.texts[k].text, texts[k].text) : firstDifference(join(slot.texts, 'text'), join(texts, 'text'));
-        add('unauthorized-context-edit', rel, null, `the text ${index === 0 ? 'before the first declaration' : `after ${common[index - 1]}`} changed (imports, open, namespaces, commands, comments and blank lines around declarations are frozen): was ${JSON.stringify(diff.was)}, now ${JSON.stringify(diff.now)}`);
-      }
-    });
-    for (const name of common) {
-      const [old, item] = [was.declarations.get(name), now.declarations.get(name)];
-      if (old.text === item.text && old.solid === item.solid) continue;
-      if (mayEdit(rel, name)) { changed(rel, name, [was, old], [now, item]); continue; }
-      const ids = new Set(findingsOf(rel, name).map((finding) => finding.id));
-      const [had, has] = [markersOf(old), markersOf(item)];
-      const [went, came] = [had.filter((id) => !has.includes(id)), has.filter((id) => !had.includes(id))];
-      if (went.length + came.length > 0 && [...went, ...came].every((id) => ids.has(id)) && withoutMarkers(old, went) === withoutMarkers(item, came)) continue;
-      const diff = firstDifference(old.text, item.text);
-      unauthorized(rel, name, 'frozen-declaration-changed', `its bytes differ from the freeze base (was ${JSON.stringify(diff.was)}, now ${JSON.stringify(diff.now)})`);
-    }
-  };
-
-  // A whole file may come or go only when a ruled finding names every declaration in it, and when it holds nothing else but
-  // imports and the commands that open and close scopes: any other command would come or go without a ruling.
-  const FRAME = new Set(['import', 'open', 'namespace', 'section', 'end', 'variable', 'universe', 'mutual']);
-  const wholeFile = (rel, file, kind, detail) => {
-    const names = [...file.declarations.keys()];
-    if (names.length === 0 || !names.every((name) => mayEdit(rel, name))) { add(kind, rel, null, `${detail}, and no active finding with a ruling names every declaration in it`); return; }
-    for (const item of file.declarations.values()) changed(rel, item.name, [file, item]);
-    const { segments, code } = file.scan;
-    const items = [...file.declarations.values()];
-    const ruled = new Set(items.map((item) => item.keywordAt));
-    const stray = code.slice(0, Math.min(segments[0].start, items[0].from)).trim() !== '' || segments.some((segment) => !ruled.has(segment.keywordAt)
-      && (!FRAME.has(segment.keyword) || foreignCode(file, segment.keywordAt + segment.keyword.length, segment.end, { edge: indentAt(file, segment.keywordAt) }) !== null));
-    if (stray) add('unauthorized-context-edit', rel, null, `${detail}, and it holds more than the ruled declarations, imports and the commands that open and close scopes`);
-  };
-
-  // Two paths that some file system takes for one file (see foldPath): which of them is built is not told by the commit.
-  for (const [side, where] of [[base, 'freeze base'], [head, 'head']]) {
-    const seen = new Map();
-    for (const rel of side.keys()) {
-      const folded = foldPath(rel);
-      if (seen.has(folded)) add('case-colliding-paths', rel, null, `at the ${where} this path and ${seen.get(folded)} differ only in case or in the Unicode form of a letter`);
-      seen.set(folded, rel);
-    }
-  }
-  for (const rel of [...new Set([...base.keys(), ...head.keys()])].sort()) {
-    const [was, now] = [base.get(rel), head.get(rel)];
-    if (was && now && was.blob === now.blob && was.mode === now.mode) continue;
-    if (!was?.bytes && !now?.bytes) { add('frozen-file-changed', rel, null, 'this file decides what is built (a lakefile, the manifest, the toolchain, git attributes, a link or a submodule), and it differs from the freeze base'); continue; }
-    if ((was && !was.bytes) || (now && !now.bytes) || (was && now && was.mode !== now.mode)) { add('frozen-file-changed', rel, null, 'the kind or the mode of this Lean file differs from the freeze base'); continue; }
-    const [old, file] = [was ? parse(base, rel) : null, now ? parse(head, rel) : null];
-    if (old?.problem || file?.problem) continue;
-    if (!was) wholeFile(rel, file, 'unauthorized-file-added', 'this Lean file is not at the freeze base');
-    else if (!now) wholeFile(rel, old, 'unauthorized-file-deleted', 'this Lean file was deleted');
-    else compareFile(rel, old, file);
-  }
-
-  // Every marker in the source, in changed and unchanged files alike, belongs to an open finding of that very declaration.
-  for (const [rel, entry] of [...head].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    if (!entry.bytes || !new RegExp(ANY_MARKER.source, 'i').test(entry.bytes.toString('utf8'))) continue;
-    const file = parse(head, rel);
-    if (file.problem) continue;
-    let structured = 0;
-    for (const item of file.declarations.values()) {
-      const ids = markersOf(item);
-      structured += ids.length;
-      for (const id of new Set(ids)) {
-        if (ids.indexOf(id) !== ids.lastIndexOf(id)) add('open-marker-mismatch', rel, item.name, `its docstring says open: ${id} more than once`);
-        const finding = byId.get(id);
-        if (finding?.status !== 'open' || finding.file !== rel || targets.get(id) !== item.name) add('open-marker-mismatch', rel, item.name, `its docstring says open: ${id}, and the ledger has ${finding ? `${id} as ${finding.status} for ${finding.declaration} in ${finding.file}` : `no finding ${id}`}`);
-      }
-    }
-    if ([...file.text.matchAll(ANY_MARKER)].length !== structured) add('open-marker-mismatch', rel, null, 'an open: F-N marker stands somewhere else than on a line of its own in the docstring of a named declaration');
-  }
-  const openFindings = ledger.findings.filter((finding) => finding.status === 'open');
-  for (const { id, file: rel, declaration } of openFindings) {
-    const file = parse(head, rel);
-    if (file?.problem) continue;
-    const item = file?.declarations.get(targets.get(id));
-    if (!item) { add('open-marker-missing', rel, null, `${id} is open, and ${declaration} is not in this file at the head`); continue; }
-    if (!markersOf(item).includes(id)) add('open-marker-missing', rel, item.name, `${id} is open, and the docstring has no line "open: ${id}"`);
-    // Another command inside it would lend it its sorry. A definition has no proof: its frozen text and the marker are enough.
-    checkBoundary(rel, file, item);
-    if (STATEMENTS.has(item.keyword) && !isStubbed(file, item)) add('open-statement-not-stubbed', rel, item.name, `${id} is open, so this ${item.keyword} must keep its statement with := and sorry as its proof${item.keyword === 'recall' ? '; for a recall without a proof, name the theorem that it restates' : ''}`);
-  }
-  return result({ ledgerSha256, roundCap: ledger.roundCap, openFindings: openFindings.map((finding) => finding.id) });
-}
-
-// The files of each commit that the gate reads, by path from the root of the repository. `run(args, input)` runs git on the
-// caller's object store and returns { status, stdout } with the output as bytes. Links, submodules and the files that
-// decide what is built have no `bytes`, because they may not change at all. The names count as foldPath gives them, as they do for
-// Lean and Lake on a file system without case.
-const FREEZE_LEAN_FILE = /\.lean$/;
-const FREEZE_BUILD_FILE = /(?:^|\/)(?:lakefile\.(?:toml|lean)|lake-manifest\.json|lean-toolchain|\.gitattributes)$/;
-// One form for all the names that a file system may take for one. Upper case turns ſ into s and ß into ss, but it leaves ẞ, which only
-// lower case turns into ß, so the folding runs until nothing changes.
-function foldPath(rel) {
-  let folded = rel.normalize('NFKD');
-  for (let i = 0; i < 4; i += 1) {
-    const next = folded.toLowerCase().toUpperCase().toLowerCase().normalize('NFKD');
-    if (next === folded) break;
-    folded = next;
-  }
-  return folded.normalize('NFC');
-}
-function freezeTrees(run, commits) {
-  const trees = commits.map((commit) => {
-    const listing = run(['ls-tree', '-r', '-z', '--full-tree', commit]);
-    if (listing.status !== 0) refuse('commit-unreadable', `cannot list the files of ${commit}`);
-    const tree = new Map();
-    for (const line of listing.stdout.toString('utf8').split('\0').filter(Boolean)) {
-      const tab = line.indexOf('\t');
-      const [mode, , blob] = line.slice(0, tab).split(' ');
-      const rel = line.slice(tab + 1);
-      const regular = mode === '100644' || mode === '100755';
-      const folded = foldPath(rel);
-      const [lean, decides] = [FREEZE_LEAN_FILE.test(folded), FREEZE_BUILD_FILE.test(folded)];
-      if (!regular || lean || decides) tree.set(rel, { mode, blob, lean: regular && lean && !decides });
-    }
-    return tree;
-  });
-  const wanted = [...new Set(trees.flatMap((tree) => [...tree.values()].filter((entry) => entry.lean).map((entry) => entry.blob)))];
-  if (wanted.length === 0) return trees;
-  const batch = run(['cat-file', '--batch'], `${wanted.join('\n')}\n`);
-  if (batch.status !== 0) refuse('commit-unreadable', 'cannot read the Lean files of the two commits');
-  const contents = new Map();
-  let at = 0;
-  for (const blob of wanted) {
-    const lineEnd = batch.stdout.indexOf(10, at);
-    const [id, type, length] = batch.stdout.toString('latin1', at, Math.max(lineEnd, at)).split(' ');
-    if (id !== blob || type !== 'blob') refuse('commit-unreadable', `cannot read the file ${blob}`);
-    contents.set(blob, batch.stdout.subarray(lineEnd + 1, lineEnd + 1 + Number(length)));
-    at = lineEnd + 1 + Number(length) + 1;
-  }
-  for (const tree of trees) for (const entry of tree.values()) if (entry.lean) entry.bytes = contents.get(entry.blob);
-  return trees;
-}
-
-// The gate on two commits of one object store.
-export function checkDeclarationFreeze({ run, freezeBase, headSha, ledger, expectedLedgerSha256 }) {
-  const id = (name) => { const shown = run(['rev-parse', '--verify', '--quiet', name]); return shown.status === 0 ? shown.stdout.toString('utf8').trim() : null; };
-  const stopped = (kind, detail) => ({ ok: false, freezeBase, headSha, baseTreeSha: null, ledgerSha256: null, roundCap: null, openFindings: [], edited: [], problems: [{ kind, file: null, line: null, statement: null, detail }] });
-  const baseTreeSha = id(`${freezeBase}^{tree}`);
-  if (id(`${freezeBase}^{commit}`) !== freezeBase || baseTreeSha === null) return stopped('freeze-base-missing', `the freeze base ${freezeBase} is not a commit of this repository`);
-  if (id(`${headSha}^{commit}`) !== headSha) return stopped('freeze-head-missing', `the head ${headSha} is not a commit of this repository`);
-  if (run(['merge-base', '--is-ancestor', freezeBase, headSha]).status !== 0) return stopped('freeze-base-not-ancestor', `the freeze base ${freezeBase} is not in the history of ${headSha}`);
-  const [base, head] = freezeTrees(run, [freezeBase, headSha]);
-  return { headSha, ...verifyDeclarationFreeze({ base, head, ledger, freezeBase, baseTreeSha, expectedLedgerSha256 }) };
-}
-
-const checkoutGit = (top) => (args, input) => {
-  const run = spawnSync('git', ['--no-optional-locks', '-C', top, ...args], { env: gitEnvironment(), input, maxBuffer: 256 * 1024 * 1024 });
-  return { status: run.status, stdout: run.stdout };
-};
-
-function specOnlyCheck({ top, root, full, tree, sub, below, prefix, cleanRoot, leanRoot, work, layout, packages, timeoutSeconds, freeze }) {
+function specOnlyCheck({ top, root, full, tree, sub, below, prefix, cleanRoot, leanRoot, work, layout, packages, timeoutSeconds }) {
   const head = gitTree(top, full, prefix, layout);
   const integrity = checkIntegrity({ base: null, head, layout, specOnly: true });
   const stage = specStageProblems(head, layout);
-  const frozen = freeze ? checkDeclarationFreeze({ run: checkoutGit(top), headSha: full, ...freeze }) : null;
-  const problems = [...(frozen?.problems ?? []), ...stage.problems, ...integrity.problems];
+  const problems = [...stage.problems, ...integrity.problems];
   const allowed = [];
   const verdict = (details = {}) => {
     const passed = problems.length === 0;
@@ -3400,10 +2875,9 @@ function specOnlyCheck({ top, root, full, tree, sub, below, prefix, cleanRoot, l
       : `spec check failed: ${describeSpecProblem(problems[0])}${problems.length > 1 ? ` (and ${problems.length - 1} more)` : ''}`;
     const report = [label, `commit ${full}`, `tree ${tree}`, `recalled statements: ${stage.recalled.join(', ') || 'none'}`,
       `theorems proved by sorry for now: ${allowed.map((stub) => stub.name).join(', ') || 'none'}`,
-      ...(frozen ? [`declaration freeze since ${frozen.freezeBase}: ${frozen.ok ? 'holds' : 'broken'} (finding ledger ${frozen.ledgerSha256 ?? 'not valid'})`] : []),
       ...problems.map((problem) => `not passed: ${problem.kind}: ${describeSpecProblem(problem)}`), 'no receipt and no build log were written'];
     return { ok: true, code: passed ? 'spec-passed' : 'spec-failed', specOnly: true, passed, label, commit: full, tree, leanRoot: path.join(sub, below) || '.', toolchain: toolchainOf(leanRoot),
-      recalled: stage.recalled, stubs: allowed, problems, ...(frozen ? { freeze: frozen } : {}), ...details, report };
+      recalled: stage.recalled, stubs: allowed, problems, ...details, report };
   };
   // The text alone can fail the commit, and then no build is run.
   if (problems.length > 0) return verdict();
@@ -3456,13 +2930,11 @@ function specOnlyCheck({ top, root, full, tree, sub, below, prefix, cleanRoot, l
   return verdict({ lake: prepared.lakeVersion, packages: { source: prepared.source, copy: prepared.copy, revisions: prepared.revisions }, build: { argv: build.argv, exitCode: build.status, seconds } });
 }
 
-export function buildCheck({ projectRoot, commit, specBase, specOnly = false, allowAxioms, freezeBase, findingsLedger, packages, receiptDir, workdir, keep = false, timeoutSeconds = 7200 }) {
-  if ((freezeBase === undefined) !== (findingsLedger === undefined)) refuse('usage', '--freeze-base and --findings-ledger are given together or not at all');
-  if (freezeBase !== undefined && !specOnly) refuse('usage', '--freeze-base and --findings-ledger need --spec-only');
-  if (freezeBase !== undefined && !FULL_SHA.test(freezeBase)) refuse('usage', '--freeze-base must be a full commit hash in lower case');
+export function buildCheck({ projectRoot, commit, specBase, preliminary = false, specOnly = false, allowAxioms, packages, receiptDir, workdir, keep = false, timeoutSeconds = 7200 }) {
   if (!projectRoot) refuse('usage', '--project-root is required');
   if (!SHA_ARGUMENT.test(commit ?? '')) refuse('usage', '--commit must be a commit hash of 7 to 64 hexadecimal digits');
   if (specOnly && (specBase !== undefined || allowAxioms !== undefined)) refuse('usage', '--spec-only checks one commit on its own and takes neither --spec-base nor --allow-axioms');
+  if (specOnly && preliminary) refuse('usage', '--spec-only writes no receipt, so it does not take --preliminary');
   const root = fs.existsSync(projectRoot) ? fs.realpathSync(projectRoot) : refuse('usage', `no such project root: ${projectRoot}`);
   const topLevel = git(root, ['rev-parse', '--show-toplevel']);
   if (topLevel === null) refuse('not-a-git-checkout', `${root} is not inside a git checkout`);
@@ -3470,10 +2942,6 @@ export function buildCheck({ projectRoot, commit, specBase, specOnly = false, al
   const full = git(top, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`]);
   const tree = full === null ? null : git(top, ['rev-parse', `${full}^{tree}`]);
   if (full === null || tree === null) refuse('commit-not-found', `${commit} is not a commit of this repository`);
-  let freeze = null;
-  if (freezeBase !== undefined) {
-    try { freeze = { freezeBase, ledger: fs.readFileSync(findingsLedger) }; } catch (error) { refuse('findings-ledger-unreadable', `cannot read the finding ledger ${findingsLedger} (${error.code})`); }
-  }
 
   // Once a proof check holds the lock and has made its work folder, an earlier receipt for the commit no longer
   // stands in for it: a non-accepting receipt replaces it at once, and the verdict (or, if the check is refused
@@ -3489,14 +2957,18 @@ export function buildCheck({ projectRoot, commit, specBase, specOnly = false, al
     if (specBase !== undefined && !SHA_ARGUMENT.test(specBase)) refuse('usage', '--spec-base must be a commit hash of 7 to 64 hexadecimal digits');
     const { chosen: specBaseFull, recorded, given } = specOnly ? { chosen: null, recorded: null, given: null } : resolveSpecBase({ top, root, full, specBase });
     const baseName = specBaseFull !== null && specBaseFull === recorded ? 'the merged spec' : 'the spec base';
+    // Kept in the receipt: this commit may be recorded as the spec merge later, and that must not turn this check into the final one.
+    const isPreliminary = preliminary || recorded === null || specBaseFull !== recorded;
     // A --spec-base other than the recorded merge (or any --spec-base when no merge is recorded) makes a
     // preliminary receipt that the engine does not count, so it must not replace the acceptance that one holds.
-    const held = given !== null && given !== recorded ? receiptState(receipts, full) : 'absent';
+    // The same holds for a check that --preliminary asks for.
+    const held = preliminary || (given !== null && given !== recorded) ? receiptState(receipts, full) : 'absent';
+    const asked = preliminary ? '--preliminary' : `--spec-base ${given?.slice(0, 12)}`;
     if (held === 'unreadable') {
-      refuse('receipt-unreadable', `the receipt held for ${full.slice(0, 12)} in ${receipts} cannot be read or parsed, and this preliminary check (--spec-base ${given.slice(0, 12)}${recorded === null ? ', with no spec merge recorded' : ', not the recorded spec merge'}) would replace it; repair or move that file, or give another --receipt-dir`);
+      refuse('receipt-unreadable', `the receipt held for ${full.slice(0, 12)} in ${receipts} cannot be read or parsed, and this preliminary check (${asked}${preliminary ? '' : recorded === null ? ', with no spec merge recorded' : ', not the recorded spec merge'}) would replace it; repair or move that file, or give another --receipt-dir`);
     }
     if (held === 'accepting') {
-      refuse('spec-base-would-replace-acceptance', `--spec-base ${given.slice(0, 12)} is ${recorded === null ? 'given while the run state records no spec merge commit' : `not the spec merge commit the run state records (${recorded.slice(0, 12)})`}, and the receipt held for ${full.slice(0, 12)} is an acceptance that this check would replace; for a preliminary check give another --receipt-dir, or leave --spec-base out to check against the recorded merge`);
+      refuse('spec-base-would-replace-acceptance', `${asked} is ${preliminary ? 'given' : recorded === null ? 'given while the run state records no spec merge commit' : `not the spec merge commit the run state records (${recorded.slice(0, 12)})`}, and the receipt held for ${full.slice(0, 12)} is an acceptance that this check would replace; for a preliminary check give another --receipt-dir, or leave ${preliminary ? '--preliminary' : '--spec-base'} out to check against the recorded merge`);
     }
     if (allowAxioms === '') refuse('usage', '--allow-axioms needs the path of the allowed-axioms file');
     const allowed = allowAxioms === undefined ? null : loadAllowedAxioms(allowAxioms);
@@ -3521,7 +2993,7 @@ export function buildCheck({ projectRoot, commit, specBase, specOnly = false, al
     const prefix = path.join(sub, below).split(path.sep).filter((part) => part && part !== '.').join('/');
     const runState = readRunRecord(root, 'state.json');
     const layout = extractionLayout(runState, { root, top, prefix });
-    if (specOnly) return specOnlyCheck({ top, root, full, tree, sub, below, prefix, cleanRoot, leanRoot, work, layout, packages, timeoutSeconds, freeze });
+    if (specOnly) return specOnlyCheck({ top, root, full, tree, sub, below, prefix, cleanRoot, leanRoot, work, layout, packages, timeoutSeconds });
     // externals.json is read once, when the first rule needs it or, if none does, before the receipt is made,
     // and every use (the records a new Trusted axiom is tied to, the ids the Lean program may bind, the digests
     // in the receipt) is of that snapshot. A file that cannot be read refuses the check; it never reads as no
@@ -3556,7 +3028,7 @@ export function buildCheck({ projectRoot, commit, specBase, specOnly = false, al
       return finish(receipts, full, {
         schema: RECEIPT_SCHEMA, kind: 'fvs-build-check', accepted: false, label: labelFailed(reason), commit: full, tree,
         leanRoot: path.join(sub, below) || '.', toolchain: toolchainOf(leanRoot), lake: null, packages: null, build: null,
-        specFiles: [], flags: [], warnings: [], specBase: specBaseFull, allowAxioms: allowedRecord, externals: externalsRecord, integrity: integrityRecord, checkedAt: new Date().toISOString(),
+        specFiles: [], flags: [], warnings: [], specBase: specBaseFull, preliminary: isPreliminary, allowAxioms: allowedRecord, externals: externalsRecord, integrity: integrityRecord, checkedAt: new Date().toISOString(),
       }, baseName);
     }
 
@@ -3678,7 +3150,7 @@ export function buildCheck({ projectRoot, commit, specBase, specOnly = false, al
       leanRoot: path.join(sub, below) || '.', toolchain: toolchainOf(leanRoot),
       lake: lakeVersion, packages: { source, copy, revisions },
       build: { argv: build.argv, exitCode: build.status, seconds, log: logFile, logSha256: sha256(logBytes) },
-      specFiles, flags, warnings, specBase: specBaseFull, allowAxioms: allowedRecord, externals: externalsRecord, integrity: integrityRecord, checkedAt: new Date().toISOString(),
+      specFiles, flags, warnings, specBase: specBaseFull, preliminary: isPreliminary, allowAxioms: allowedRecord, externals: externalsRecord, integrity: integrityRecord, checkedAt: new Date().toISOString(),
     };
     return finish(receipts, full, receipt, baseName);
   } catch (error) {
@@ -3814,6 +3286,7 @@ function reportLines(receipt, baseName = 'the merged spec') {
   lines.push(integrity.compared ? `spec base ${integrity.specBase}: statements, frozen paths and added code compared with ${baseName}`
     : 'spec base: none given or recorded, so the statements were not compared with a merged spec and this is not an acceptance');
   if (integrity.compared && baseName !== 'the merged spec') lines.push('this spec base is not the spec merge commit the run state records, so the engine does not count this receipt as an acceptance');
+  else if (integrity.compared && receipt.preliminary) lines.push('this check was made with --preliminary, so the engine does not count this receipt as an acceptance');
   lines.push(receipt.allowAxioms ? `allowed axioms: ${receipt.allowAxioms.names} names${receipt.allowAxioms.crates === undefined ? '' : ` in ${receipt.allowAxioms.crates} crate${receipt.allowAxioms.crates === 1 ? '' : 's'}`} from ${receipt.allowAxioms.file} (sha256 ${receipt.allowAxioms.sha256}); a statement that rests on any other non-standard axiom does not pass`
     : 'allowed axioms: no list given, so no statement is held to a list of axioms');
   const { folders, files } = integrity.extraction ?? { folders: [], files: [] };
@@ -3843,10 +3316,11 @@ function reportLines(receipt, baseName = 'the merged spec') {
 
 function parseArguments(argv) {
   const options = {};
-  const valued = { '--project-root': 'projectRoot', '--commit': 'commit', '--spec-base': 'specBase', '--allow-axioms': 'allowAxioms', '--freeze-base': 'freezeBase', '--findings-ledger': 'findingsLedger', '--packages': 'packages', '--receipt-dir': 'receiptDir', '--workdir': 'workdir', '--timeout': 'timeoutSeconds' };
+  const valued = { '--project-root': 'projectRoot', '--commit': 'commit', '--spec-base': 'specBase', '--allow-axioms': 'allowAxioms', '--packages': 'packages', '--receipt-dir': 'receiptDir', '--workdir': 'workdir', '--timeout': 'timeoutSeconds' };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--keep') options.keep = true;
     else if (argv[i] === '--spec-only') options.specOnly = true;
+    else if (argv[i] === '--preliminary') options.preliminary = true;
     else if (valued[argv[i]] && i + 1 < argv.length) { options[valued[argv[i]]] = argv[i + 1]; i += 1; } else refuse('usage', `unknown or incomplete argument ${argv[i]}`);
   }
   if (options.timeoutSeconds !== undefined) {

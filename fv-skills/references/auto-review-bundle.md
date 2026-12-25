@@ -94,20 +94,37 @@ translated logic, 6 `opaque-passthrough`".
 For the spec pull request, `rulings` prints the claims that need a ruling before any proof starts:
 
 ```text
-node <installed-scripts>/fvs-auto-bundle.mjs rulings --project-root DIR [--notes FILE] [--findings-ledger FILE] [--format markdown|json] [--full] [--full-out FILE]
+node <installed-scripts>/fvs-auto-bundle.mjs rulings --project-root DIR [--notes FILE] [--format markdown|json] [--full] [--full-out FILE]
 ```
 
-It needs only `externals.json`. With `--findings-ledger FILE` it also lists every finding that the review-fix loop left
-`open` at its round cap, under "Open review findings (at round cap)": the id, the severity, the declaration and its file, the requested
-action and any ruling (`openFindings` in the JSON). The ledger is refused when it is malformed or its `evidenceDigest`
-is wrong. The command does not compare it with a commit; the declaration freeze gate does (`auto-top-specs.md`,
-"The bounded review-fix loop"). Each open record is listed with its layer, the behaviour it
+It needs only `externals.json`. Each open record is listed with its layer, the behaviour it
 assumes, why it has no model, the claims the caller names for it and the owner's four choices (accept
 it as a named assumption, have it modelled, narrow the claim, block it). A record with no claim named
 reads `NOT STATED`. The list is as complete as the records are: a function that no record names is
 not in it, so the reviewers confirm that each external function a statement reaches has a record
 before the pull request opens. The list records no ruling. After the owner rules, the orchestrator
 records the decision with `record-externals`.
+
+### Open findings and parked questions
+
+The person or agent who writes the body of the spec pull request adds this list, outside the pasted ruling list. Its rows come from the
+review reports of "The spec review-fix loop" (`auto-top-specs.md`):
+
+| Id | Kind | File and theorem | What is open | Who decides |
+|---|---|---|---|---|
+| `F-3` | open finding (`MAJOR`) | `Specs/Foo.lean`, `foo_spec` | The error case is not stated | next round, or the owner |
+| `Q-1` | parked question | `Specs/Bar.lean`, `bar_spec` | Is a panic on empty input intended? | owner |
+
+An open finding has the marker `open: F-<n>` in the docstring of its theorem, so the list and the file agree. Below the table,
+give the head commit that the last review covered, the rounds held, each sweep with its number of hits, any switch to the
+fallback reviewer, and the follow-up list (`MINOR` findings and older defects). Write "none" for an empty part.
+
+### A preliminary build check
+
+When a proof commit was checked against the head of a spec pull request that is not merged yet, `trust` and `read-state` say
+`preliminary (checked against unmerged spec PR head <SHA>; re-verify after spec merge)`. It is not an acceptance and never
+makes a run `done`. Keep the line in the body. After the merge, run the build check again on the recorded merge commit
+(`auto-execute.md`, "Restack after the spec merge") and generate the section again.
 
 ## API coverage
 
@@ -145,17 +162,6 @@ stderr of the refused or failed run. Both are untrusted text, because a log can 
 printed. Never paste a recorded reason or a line of a log into a pull request body yourself. The command makes it
 one short line of code text, in which links, images, HTML, backticks, `@` mentions and issue references (so also
 closing keywords such as `Fixes #12`) do nothing.
-
-## Bodies that cross the sandbox boundary
-
-In the opt-in `experimental/v1` boundary mode (`fvs-auto-boundary.mjs`; `auto-seats.md`, "Sandbox-to-host boundary
-(experimental)") the pull request body travels as the `body` of a `pr-request`. Paste the sections above into it
-unchanged, as in the direct route. The preview shows the whole body as an `Untrusted Sandbox Claim`, the trust section
-included, because the host did not write it: it checks the commits, the added lines and the markers, and labels a build
-result `sandbox-claimed`. The host reads Git objects only. Never run the build check or Lake on the host to confirm the
-trust section, because a build runs the sandbox's code there. The section stays unverified until the owner accepts it, or
-until a separate, isolated build environment builds the same commit and its receipt agrees. The owner's approval covers the exact body, so any later change, also a
-regenerated section, needs a new preview and a new approval. Never put the text of a held counterexample report in a body.
 
 ## Size of the text
 

@@ -542,7 +542,8 @@ version, so a version line shows that the CLI runs and nothing more. In the macO
 
 **Worktrees.** Every worker runs in its own linked git worktree. Ignored local files do not follow it: a
 project-level FVS install (the `.claude` or `.codex` folder), `.formalising/` and local settings live
-only in the checkout where they were made. Choose one route per runtime and keep one trusted engine
+only in the checkout where they were made. That includes `git_identity`: put the approved disclosure trailer, or
+"no AI trailer", in each worker brief, because `/fvs:checkpoint` in a linked worktree takes it from there. Choose one route per runtime and keep one trusted engine
 identity for the whole run:
 - Install FVS in each worker worktree once the worktree exists, repeating the exact-source steps above.
 - Or install FVS once for your user account (`bin/install.js` with `--global`) so every worktree finds
@@ -688,7 +689,8 @@ none: install one yourself if you want this pattern. Five rules bound it.
 2. **The owner's boundaries stay closed.** A council never decides any of these, and no majority changes
    that. Only the owner decides:
    - an edit of upstream Rust source outside the recorded patches;
-   - a Category-B semantic patch;
+   - a Category-B semantic patch, unless the agreement holds the owner's `Council delegation:` entry
+     (`/fvs:auto-init` asks for it), which covers such patches inside the agreed observer set only;
    - accepting, weakening or retiring a record in `externals.json` or a `Trusted/` axiom;
    - weakening a theorem or shrinking the scope;
    - a change to the agreement or to the crates;

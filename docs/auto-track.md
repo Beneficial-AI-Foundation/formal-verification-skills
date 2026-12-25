@@ -52,12 +52,18 @@ OpenCode spellings.
 | Command | What it does | Draft PR / owner gate |
 |---|---|---|
 | `/fvs:auto-init` | Checks tools (`profile`), records target crates, observer set, and limits (`init-state`), drafts the agreement fence, and configures permissions or skipped push handoff. | Owner inspects the digest and runs `record-agreement`. |
-| `/fvs:auto-extract` | Runs Charon and Aeneas in `translation-patches` mode inside a disposable copy, records extraction status and `externals.json` boundaries, and escalates Category B patches. | Normally committed as the opening commit of the Specs branch (or an **optional standalone Extraction PR** / local handoff; `record-pr` records only `spec` and `proof` PRs): owner checks patches and boundaries. |
+| `/fvs:auto-extract` | Runs Charon and Aeneas in `translation-patches` mode inside a disposable copy, records extraction status and `externals.json` boundaries, and audits every patch (Category B patches wait for the owner, or for the council the owner delegated them to). | Normally committed as the opening commit of the Specs branch (or an **optional standalone Extraction PR** / local handoff, recorded with `record-pr --kind extract`): owner checks patches and boundaries. |
 | `/fvs:auto-top-specs` | Authors `sorry` stubs plus `recall` statements per Rust file, runs a fresh reviewer using the chosen author/reviewer seats (up to 3 rounds; cross-provider review is a configured choice, not enforced by `record-spec`), runs stateless `--spec-only` checking, and generates the `rulings` list. | **Specs PR** (draft PR or local handoff; main human review): owner refines statements, rules on externals, and merges. |
 | `/fvs:auto-execute` | Pins the owner's spec merge SHA, proves units in parallel worktrees with `#print axioms` guards, runs clean-copy acceptance, and generates the `<= 45 KB` `trust` summary. | **Proofs PR** (draft PR or local handoff): owner audits the trust bundle and diff, then merges. |
 
 Spec fixes found during proof work never edit frozen files on the proof branch. They go through a
 separate reviewed `--spec-only` refactor PR, whose merge SHA becomes the new `--spec-base`.
+
+`/fvs:auto-init` also asks for the spec reviewer (built-in, or your installed review skill), an optional
+council skill, an optional fallback reviewer and the run mode. The default run mode stops after each
+PR. The two opt-in modes are a 2-part snapshot (extraction and specs stacked, then a pause) and 3 stacked PRs
+with one gate at the end. In the stacked mode a build check against the unmerged specs is only
+preliminary, and the proofs are checked again after the spec merge.
 
 | Seat | Runs in | Owns | Boundary |
 |---|---|---|---|
@@ -106,7 +112,8 @@ none of them:
 - [Sandbox setup skill](examples/sandbox-setup-skill/SKILL.md) ([overview](examples/sandbox-setup-skill/README.md)):
   agent-driven setup for a credential-free Docker `sbx` sandbox with Orca and host-side draft-PR handoff.
 - [Goal prompt templates](examples/goal-prompt-template.md): copy-paste `/goal` prompts for
-  end-to-end runs and post-spec proof filling in Claude Code, Codex, and Antigravity.
+  end-to-end, snapshot and stacked runs, proof filling, restacking and spec hardening in Claude Code,
+  Codex, and Antigravity.
 - [Council skill](examples/council-skill/SKILL.md): three-provider read-only
   tactical and review aid adapted from `tstack-council`, keeping all owner trust boundaries closed.
 

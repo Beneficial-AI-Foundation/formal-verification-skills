@@ -114,8 +114,7 @@ reviews and merges. The statements are what an auditor trusts, so they matter mo
 3. **Write and review, one Rust file at a time.** An author agent writes the statements for the
    file's items, and a fresh adversarial reviewer (the chosen pair) checks them against the Rust code
    and its documentation. Is each statement faithful, strong enough to be useful, and free of
-   assumptions it should prove? At most three rounds by default: where the owner set another `roundCap`
-   (default 3), that cap counts instead. Put anything still open in the pull request body.
+   assumptions it should prove? At most three rounds; put anything still open in the pull request body.
    Keep exact and conditional claims apart. An exact statement holds for every input. A statement
    that needs a hypothesis (a bound on the inputs, a capacity, an assumption about an external
    function) is conditional. Write them as separate statements with separate names, and label each
@@ -183,8 +182,7 @@ reviews and merges. The statements are what an auditor trusts, so they matter mo
    The reviewer is a different agent from the author, and a new reviewer reads each round. Put "The
    reviewer's contract" below into its brief. After every round the orchestrator records it for each
    spec file (see "Recording the review rounds"). A file that still needs changes after the third round
-   is recorded as `blocked`, so it does not hold the pull request back. The third round is the default
-   cap: with another `roundCap`, do this after the last round that it allows, and not before.
+   is recorded as `blocked`, so it does not hold the pull request back.
 4. **Put them where an auditor looks.** The default layout for a new project is `formal/specs/Specs/Defs`
    for the definitions the statements use and `formal/specs/Specs` with one file per Rust file. Each
    statement is declared once, in a proof file under `formal/proofs` with a placeholder proof (`sorry`),
@@ -250,9 +248,11 @@ reviews and merges. The statements are what an auditor trusts, so they matter mo
    `node "$HOME/.claude/scripts/fvs-auto.mjs" record-externals --project-root . --input "$RECORDS"`
    (the `decision` names the owner, the date and where the ruling is). Only the owner decides; never
    record a ruling yourself.
-6. **Stop for the owner.** The owner reviews, prunes, marks the pull request ready and merges it.
-   Once it is merged, record the merge (see "Recording the pull request"); `/fvs:auto-execute` starts
-   the proofs after that.
+6. **Stop for the owner, unless the run mode is `stacked`.** The owner reviews, prunes, marks the pull request
+   ready and merges it. Once it is merged, record the merge (see "Recording the pull request"); `/fvs:auto-execute`
+   starts the proofs after that. When `read-state` shows the `run-mode` override `stacked`, do not stop here: record
+   the draft and go on to the preliminary proofs ("Snapshot and stacked modes" in `auto-execute.md`). The phase
+   stays `specs` until the real merge is recorded, and the run pauses once, at the end.
 
 ## Default `@[step]` spec style
 
@@ -524,8 +524,8 @@ the consequence. That is a finding. An important public case with no client cons
 or unreadable, or a prerequisite is blocked, for example the build does not reach the spec file. It never
 reports an unfinished review. A reviewer that did not finish says what it did not check and returns
 `CHANGES`. After a `BLOCKED` report, remove the blocker and run the round again with a fresh reviewer.
-A file that is still unresolved after the last round that `roundCap` allows (the third by default), because
-it needs changes or because the blocker stays, is recorded as `blocked`, and the pull request body names it with the reason.
+A file that is still unresolved after the third round, because it needs changes or because the blocker
+stays, is recorded as `blocked`, and the pull request body names it with the reason.
 
 ## Several crates
 
@@ -620,9 +620,7 @@ committed, so the report stays out of the spec pull request. If your environment
 reviewer's worktree, have the reviewer return the report text in its final reply and save it yourself. The IDs are the items' Rust paths without spaces, for
 example `crate::module::function`, and `--out-of-scope` names the items an agent left out. The command
 stores a hash of both files. A later row for the same spec file is the current one, and a round past the
-third is recorded with a warning. Three is the default cap. In the bounded review-fix loop the `roundCap` of the
-finding ledger counts instead: with a higher cap the warning is expected and the rounds go on, and with a lower one they
-stop earlier.
+third is recorded with a warning.
 
 If the authors' files are only on a branch, add `--commit SHA`. The spec file is then read from that
 commit instead of the checkout, so the checkout can stay where it is: do not check the branch out just
@@ -642,8 +640,7 @@ It lists each spec file with its items, round, verdict and label: `spec reviewed
 `out of scope (noted by agent)`. It says whether the file changed since its review (`stale`) and
 reports `readyForPr`: at least one pass, no file still waiting for changes and nothing stale. A blocked
 file does not hold the pull request back; the body names it with its label. A file that still needs
-changes after the third round never becomes ready on its own, so record that round as `blocked`. In the bounded
-review-fix loop, do this at its `roundCap` and not before. When a
+changes after the third round never becomes ready on its own, so record that round as `blocked`. When a
 file is stale, have it reviewed again and record that round before opening the pull request.
 
 ## Recording the pull request
@@ -659,7 +656,8 @@ The step never calls GitHub and does not refuse on content; it warns when no spe
 pass, when the status is not ready, when `SHA` is not a commit in the checkout (fetch the pull request
 branch first, or take the local ref in a handoff), and when a recorded spec file is missing from the head or differs there from the file
 that was reviewed. Fix what a warning names, or name it in the pull request body. The state stays in the
-spec phase, and its next action says the owner reviews and merges the pull request.
+spec phase: in standard gated or 2-part snapshot mode its next action says the owner reviews and merges the
+pull request, while in stacked mode it directs continuing to preliminary proofs against that spec PR head.
 
 When the pull request has no URL yet (see "Direct push or local branch handoff"), leave `--url` out and
 record the branch and its head:
@@ -716,15 +714,13 @@ request. Do not open a second one.
    `git log` and `git diff` on the local refs show the owner's changes. Note each request in the owner's
    words.
 2. Give each request to the author or a worker in a brief that names the branch, the files and the exact
-   change. A fresh reviewer reads every changed spec file again, and you record that round.
-3. Commit the fix locally as new commits on the same branch, and do not push yet. Run the checks on the new head: the
-   spec check for a spec pull request, the build check for a proof pull request (`auto-execute.md`). When the
-   change went through "The bounded review-fix loop", two more things come before any pull request publication
-   or update: the declaration freeze gate passes on this head, and the final independent host review of this same
-   head passes. Nothing is pushed and no body is edited until all of these pass. A new commit needs all of them again.
-4. Push the commits with the push command or, in a local branch handoff, leave them on the local branch and
-   name the new head to the owner. Never rewrite the history the owner has already read. Record the new head
-   with `record-pr`.
+   change. A fresh reviewer reads every changed spec file again, and you record that round. For a spec pull
+   request, scope the edits and review the new commits as "The spec review-fix loop" says.
+3. Push the fix as new commits on the same branch, with the push command or, in a local branch handoff,
+   by leaving them on the local branch and naming the new head to the owner. Never rewrite the history
+   the owner has already read.
+4. Run the checks again on the new head: the spec check for a spec pull request, the build check for a
+   proof pull request (`auto-execute.md`). Record the new head with `record-pr`.
 5. Update the pull request body so that it matches the new head: what changed, the rulings, the rounds
    held and the counts. Replace the old claims, so that none of them is stale. In a local branch handoff,
    save the new body in a file for the owner or the publisher.
@@ -732,108 +728,78 @@ request. Do not open a second one.
 Only the owner comments, reviews, marks the pull request ready and merges. The agents answer the owner in
 the conversation and never post on GitHub.
 
-## The bounded review-fix loop
+## The spec review-fix loop
 
-Step 3 of the pipeline writes the statements. Use this loop once statements have an approved base commit and a
-review finds something in them. Agents can then fix the findings inside the sandbox, and nothing else changes on the way.
+The per-file rounds of step 3 settle each file. This loop then reviews the whole spec pull request, inside the
+session, before you open it for the owner. Nobody has to pass findings back and forth by hand.
 
-**1. Start from a verified finding ledger.** It is one JSON file, outside the commit, for example under
-`.formalising/`:
+**Reviewer.** Use the FVS built-in reviewer ("The reviewer's contract" above) unless
+`spec_review.skill` in `.formalising/fvs-config.json` names a custom review skill. Then run its saved `full` command for a first review and its
+`delta` command for a commit range, exactly as saved: they are non-interactive, for example
+`/custom-review --fc ...`. A skill that opens a menu anyway is a failed review, so use the built-in reviewer and say
+so in the report. Every review is a fresh reviewer that did not write the statements.
 
-```json
-{ "schema": "fvs/spec-findings-ledger", "schemaVersion": 1,
-  "freezeBase": "<full commit id>", "baseTreeSha": "<git rev-parse FREEZE_BASE^{tree}>",
-  "roundCap": 3, "evidenceDigest": "<sha256>",
-  "findings": [{ "id": "F-1", "severity": "BLOCKER", "status": "active",
-    "file": "formal/proofs/Proofs/Ledger.lean", "declaration": "ledger.settle_spec",
-    "requestedAction": "State the total after the call.",
-    "ruling": { "by": "owner", "decisionId": "D-1", "domain": "technical-spec-edit",
-      "scope": "the postcondition of settle", "kind": "spec-edit", "at": "2026-12-01T09:00:00Z" } }] }
-```
+**The built-in reviewer in this loop.** You dispatch it yourself: a fresh, blind context that gets the head commit, the
+Rust source, the generated Lean and "The reviewer's contract" above, and nothing about the author's reasoning or the
+result you expect. Do not open the selection menu or the confirmation of `/fvs:lean-spec-review`: they are for a person
+who runs that command. Take the reviewer pair that the run already uses. The rules of this loop decide what a verdict leads to, not the
+ones of that command. There, `APPROVE-WITH-EDITS` can end the review once the edits pass their gates. Here, any
+substantive edit, and so every `APPROVE-WITH-EDITS`, `CHANGES` or `REVISE`, needs a fresh review of the updated head.
 
-- `freezeBase` is the approved base commit, and `baseTreeSha` is its tree.
-- An id `F-<n>` never changes and is never used again. The severity is `BLOCKER`, `MAJOR` or `MINOR`, and the
-  status is `active`, `resolved` or `open`.
-- `file` is the path from the root of the repository, with `/` between folders. `roundCap` is a whole number from 1 to 100.
-- `ruling` is `null` until the owner or a council decides. Every ruling names its `domain`. A council rules only in
-  `technical-spec-edit`; `intent-modelling`, `security-classification`, `github-write` and `review-waiver` are the
-  owner's. `at` is a time in UTC.
-- The `kind` says what the ruling allows. Only a `spec-edit` lets the named declaration change, in
-  `technical-spec-edit` or, by the owner, in `intent-modelling`. A `keep-open` keeps the finding for the round cap. An
-  `intent-clarification` is an answer of the owner in `intent-modelling`; to change a statement because of it, the
-  owner also gives a `spec-edit`.
-- `evidenceDigest` is the SHA-256 of the canonical JSON (sorted keys, no spaces) of `freezeBase`, `baseTreeSha`,
-  `roundCap` and `findings`. When it is wrong, the gate prints the digest that the content gives.
+**Verdicts.** Read the reviewer's last verdict line:
 
-The digest shows a change made by mistake. It does not stop a worker that writes itself a ruling, because whoever writes the
-file can compute the digest again. Only a ledger that the host pinned is evidence (`auto-seats.md`, "The declaration freeze on the host").
+| Verdict | What you do |
+|---|---|
+| `PASS`, `APPROVE` | The loop is done for this head. |
+| `APPROVE-WITH-EDITS`, `CHANGES`, `REVISE` | Run a fix round. |
+| `NO-VERDICT`, all files reviewed, no open `BLOCKER` or `MAJOR` apart from questions parked for a human | Stop the loop and list the parked questions in the pull request body. |
+| `NO-VERDICT` in any other case, or a line not in this table | The review is incomplete: run it again with a fresh reviewer. A second one in a row goes to the owner. |
+| `BLOCKED` | Remove the blocker, or stop and ask the owner. |
 
-**2. Fix, build, and run the declaration freeze gate.** Fix the active BLOCKER and MAJOR findings. Edit only a
-declaration that an active finding names and that has an owner or council ruling. Commit, then run:
+**The merge rule comes first.** Put it in every review brief: only a defect that this pull request adds or makes
+worse can block. A `MINOR` finding, and a defect that was there before and is untouched, goes to a follow-up list in the
+pull request body and starts no round.
 
-```bash
-node "$HOME/.claude/scripts/fvs-build-check.mjs" --project-root "$ROOT" --commit "$SHA" --spec-only \
-  --freeze-base "$FREEZE_BASE" --findings-ledger "$LEDGER"
-```
+**One fix round.**
 
-The gate compares the Lean files of the two commits byte for byte, before the build and without it. A changed space
-or comment in any other declaration fails it, and so does a change to the imports, the `open` lines or the comments
-between declarations, a declaration or file that was added, deleted or renamed, or a marker `open: F-<n>` that does
-not match the ledger. `freeze` in the JSON lists each problem. Keep to these rules:
+1. Commit everything, and note `PRE_ROUND_SHA="$(git rev-parse HEAD)"`.
+2. Give the author the blocking findings, each with an id (`F-1`, `F-2`) and the files it may change.
+3. After the fix is committed, run `git diff --name-only "$PRE_ROUND_SHA..HEAD"`. Undo a change outside those files with a new
+   commit. Read the diff of the allowed files too: a fix that weakens or removes a statement nobody questioned is
+   undone the same way.
+4. Run `fvs-build-check.mjs --spec-only` on the new head.
+5. Have a fresh reviewer check it, and record the round with `record-spec` for each changed file. The engine's
+   warning about a round past the third is expected here.
 
-- A `recall` is a declaration of its own. To change a statement, have one finding for the theorem in the proof file and
-  one for its `recall` in the spec file. A rename needs a finding for the old name and one for the new name.
-- Write new comments inside the declaration. A new import or `open` needs a new approved base.
-- Blank lines around declarations count too. Put a new declaration on a blank line that is already there, and when you
-  delete one, leave the blank lines around it.
-- One declaration holds one command. The gate stops with `ambiguous-declaration-boundary` when a ruled or open
-  declaration has another command inside it, indented or not, at the freeze base or at the head.
-- Two Lean or build configuration files whose paths differ only in case fail the gate.
-- A finding whose fix is in the commit stays `active` while the ledger has this `freezeBase`. Mark it `resolved` when a
-  new approved base holds the fix.
-- A MINOR finding, a finding without a ruling and a ruling that is not a `spec-edit` allow no edit.
+**Rounds.** The loop runs at most five fix rounds. The owner can set another number, which you keep as the override
+`review-round-cap`. The limit of three rounds per file in step 3 does not change.
 
-**3. Have the change reviewed blind.** A fresh adversarial reviewer seat, a strong model at `high` or `xhigh` effort,
-reads the delta since `freezeBase` from scratch, with the Rust source and "The reviewer's contract", and without the
-author's session history or arguments. New findings get new ids.
+**Sweep a repeated defect.** At the second `MAJOR` of the same kind, stop fixing one at a time. Write a small script or search that
+finds that kind in every spec file of the crate, run it, and fix all the hits in one round. Name the sweep and
+its number of hits in the pull request body.
 
-**4. Verify on another provider.** A verifier on a different model provider than that reviewer checks every new
-BLOCKER or MAJOR finding and every active earlier finding of the ledger, each against the source. This step fails
-closed. When the sandbox has no second provider, ask the host to run the seat outside the sandbox
-(`fvs-auto-boundary.mjs`, a `seat-request` as in `auto-seats.md`, with the `ledgerSha256` that the owner saved on the host
-and the `findingIds` to check), or stop for the owner. The loop never falls back to the same provider,
-and a round without this check does not count as clean.
+**Council.** When `spec_review.council_skill` is set, take a disputed technical finding, or a finding that comes back after two fixes, to the
+council with the statement, the Rust code and both positions. Its answer decides the technical point only. The
+owner decides intent, assumptions and scope, and any tie. Without a council, the owner decides the dispute too.
 
-**5. Repeat up to the round cap, then stop.** Repeat fix, gate, blind review and verification until the verifier
-confirms that no BLOCKER or MAJOR finding is left. `roundCap` in the ledger limits the rounds, for example 3, the
-default of step 3 of the pipeline. Where the owner set another cap, that cap counts here and when you record the
-rounds. At the cap:
+**When a safety filter stops a reviewer.** This can happen to an ordinary review or falsification task. With
+a `spec_review.fallback_reviewer`, first have its judge read the refused brief and confirm that it is ordinary review work on the owner's own
+code and that the refusal is a false alarm. Then give the same brief, unchanged, to the fallback reviewer, and name the switch in the
+pull request body. Never reword a brief to get past a filter. If the judge does not confirm, or no fallback is set, stop
+and ask the owner.
 
-1. Keep each intended statement as it is at `freezeBase`, with `sorry` as its proof. Do not weaken it and do not drop it.
-   A definition, a structure or another declaration without a proof stays as it is at `freezeBase`, and needs no `sorry`.
-2. Set each unresolved finding to `open`, naming the declaration (for a statement the theorem in the proof file, not its
-   `recall`), and put its marker once, on a line of its own, in the docstring of that declaration: `open: F-<n>`. This is
-   the one edit that an open finding allows, and no other byte may change with it. A declaration without a docstring gets
-   `/-- open: F-<n> -/` on the line above it. A half-made fix goes back out, unless another active finding with a ruling covers it.
-3. Run the gate again. Every open finding needs its marker, and every marker needs its open finding.
-4. Put the open findings in the pull request body, and paste the output unchanged:
+**The last review covers the head.** The final fresh review must cover the exact head commit of the spec pull
+request. If any commit lands later, run a delta review over `git diff "$REVIEWED_SHA..HEAD"`, which reads the specs, the proof stubs and
+`Specs/Defs`, before you record the new head.
 
-   ```bash
-   node "$HOME/.claude/scripts/fvs-auto-bundle.mjs" rulings --project-root . --notes "$NOTES" --findings-ledger "$LEDGER"
-   ```
+**At the round limit.** Never weaken or drop a statement to end the loop. Keep the intended statement with its `sorry`, put
+`open: F-<n>` in its docstring, record the file as `blocked`, and list the finding in the pull request body
+(`auto-review-bundle.md`, "Open findings and parked questions"). These markers get one delta review, which starts no new
+round.
 
-Then stop. Do not start another round, and do not raise the cap yourself.
-
-**6. Leave to the owner what is the owner's.** Questions of intent and modelling go to the owner, or first to a
-council that prepares the question. A council is a group of reviewers that the owner lets rule on technical statement
-edits. Approval of intent and modelling, the security classification of a finding, GitHub writes and waivers of a review rule
-stay with the owner alone, and the ledger refuses a council ruling on them.
-
-A clean loop is not an approval. The final independent host review is mandatory, also when the loop stopped at the cap:
-outside the sandbox, the host runs one more fresh review and the freeze check on its own Git objects
-(`fvs-auto-boundary.mjs verify-freeze`) before any pull request update is approved or published. For a request with a
-`declarationFreeze` claim, the boundary enforces this: without a `final-host-review` seat that passed at the very head
-commit, it refuses the approval (`final-host-review-required`).
+**Snapshot and stacked modes.** With `run-mode` `snapshot` or `stacked`, the spec branch starts from the
+extraction branch, and the spec pull request uses that branch as its base. In `snapshot` mode the run pauses once
+the loop is done and both pull requests are open. In `stacked` mode it goes on with "Snapshot and stacked modes" in `auto-execute.md`.
 
 ## Step 3: Run the pipeline, then report
 

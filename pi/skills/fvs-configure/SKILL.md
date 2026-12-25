@@ -188,6 +188,12 @@ Codex/Claude, fresh Pi, or acknowledged Other alternatives; reconfirm before sav
 selection. Preserve preexisting values and ordinary five-runtime stage choices. Unknown telemetry
 alone never removes a working choice or forces a new approval.
 
+`spec_review` also holds three optional keys that `/fvs:auto-init` asks for and the auto track reads: `skill`
+(a custom review skill, as complete non-interactive `full` and `delta` commands), `council_skill` (an installed
+council skill) and `fallback_reviewer` (a second reviewer with a `judge`). `null` means the FVS built-in reviewer,
+no council and no fallback. Keep them unchanged unless the user edits them here; `reviewer` stays a runtime name
+from the list above, never a skill.
+
 Quality recommends the authenticated opposite provider/runtime and its authority-tier model at
 `xhigh` effort; `max` is an explicit opt-in.
 On Pi, OpenAI review of Claude-authored work prefers a fresh provider-qualified Pi seat only when

@@ -2912,25 +2912,6 @@ describe('--spec-only', () => {
     assert.match(result.stderr, /no receipt and no build log were written/);
   });
 
-  test('builds a commit that keeps the declaration freeze, reports it, and still writes no receipt', async () => {
-    const { findingsEvidenceDigest } = await import(require('node:url').pathToFileURL(SCRIPT).href);
-    const fx = stage();
-    const freezeBase = fx.commit;
-    write(path.join(fx.lean, 'Proofs/P.lean'), 'theorem foo : True := by\n  sorry -- ruled\n');
-    git(fx.repo, 'commit', '-qam', 'fix');
-    const commit = git(fx.repo, 'rev-parse', 'HEAD');
-    const body = { freezeBase, baseTreeSha: git(fx.repo, 'rev-parse', `${freezeBase}^{tree}`), roundCap: 3, findings: [{ id: 'F-1', severity: 'MAJOR', status: 'active', file: 'Proofs/P.lean', declaration: 'foo', requestedAction: 'Say it.', ruling: { by: 'council', decisionId: 'D-1', domain: 'technical-spec-edit', scope: 'the text of foo', kind: 'spec-edit', at: '2026-12-01T09:00:00Z' } }] };
-    const ledger = path.join(fx.base, 'ledger.json');
-    write(ledger, JSON.stringify({ schema: 'fvs/spec-findings-ledger', schemaVersion: 1, ...body, evidenceDigest: findingsEvidenceDigest(body) }));
-    const result = specOnly(fx, { commit, args: ['--spec-only', '--freeze-base', freezeBase, '--findings-ledger', ledger] });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.json.passed, true);
-    assert.deepEqual([result.json.freeze.ok, result.json.freeze.freezeBase, result.json.freeze.edited], [true, freezeBase, [{ file: 'Proofs/P.lean', declaration: 'foo' }]]);
-    assert.match(seen(fx, 'build-args'), /^build --no-ansi$/, 'the freeze does not replace the build');
-    assert.equal(fs.existsSync(fx.receipts), false);
-    assert.equal(Object.hasOwn(specOnly(fx, { commit }).json, 'freeze'), false, 'without the flags the result is as before');
-  });
-
   test('prints a result that is not shaped like a receipt, so nothing can read it as an acceptance', () => {
     const result = specOnly(stage());
     for (const key of ['kind', 'accepted', 'schema', 'receipt']) assert.equal(Object.hasOwn(result.json, key), false, key);
@@ -4118,6 +4099,36 @@ describe('the copied packages: where they go and what they hold', () => {
     assert.ok(fs.existsSync(path.join(fx.stub, 'build-cwd')), 'the commit was built');
     assert.equal(fs.existsSync(path.join(fx.stub, 'base-build-cwd')), false, 'the base was not');
     assert.equal(fs.readdirSync(fx.work).length, 0);
+  });
+});
+
+describe('the preliminary mark of a receipt', () => {
+  const held = (fx, commit) => JSON.parse(fs.readFileSync(path.join(fx.receipts, commit + '.json'), 'utf8'));
+
+  test('is set for a spec base that is not the recorded merge, a failed check included, and not for the recorded one', () => {
+    const open = fixture();
+    assert.equal(check(open).json.preliminary, true, 'no merge is recorded');
+    assert.deepEqual([held(open, open.commit).accepted, held(open, open.commit).preliminary], [true, true]);
+    const fx = layered({ recorded: true });
+    assert.equal(check(fx, { commit: fx.tip, args: ['--spec-base', fx.tip], oleans: OLEANS }).json.preliminary, true);
+    for (const options of [{ noBase: true }, {}]) {
+      const result = check(fx, { commit: fx.tip, oleans: OLEANS, ...options, ...(options.noBase ? {} : { args: ['--spec-base', fx.merged], noBase: true }) });
+      assert.deepEqual([result.status, result.json.preliminary], [0, false], result.stderr);
+    }
+  });
+
+  test('is set by --preliminary on the recorded merge, which never replaces an acceptance', () => {
+    const fx = layered({ recorded: true });
+    const args = ['--preliminary'];
+    const first = check(fx, { commit: fx.tip, oleans: OLEANS, noBase: true, args });
+    assert.deepEqual([first.json.accepted, first.json.preliminary], [true, true], first.stderr);
+    assert.match(first.stderr, /made with --preliminary, so the engine does not count/);
+    assert.equal(check(fx, { commit: fx.tip, oleans: OLEANS, noBase: true }).json.preliminary, false, 'the final check replaces it');
+    const again = check(fx, { commit: fx.tip, oleans: OLEANS, noBase: true, args });
+    assert.deepEqual([again.status, again.json.code], [2, 'spec-base-would-replace-acceptance'], again.stderr);
+    assert.match(again.json.message, /^--preliminary is given, and the receipt held/);
+    assert.equal(held(fx, fx.tip).preliminary, false);
+    assert.equal(check(fx, { args: ['--spec-only', '--preliminary'], noBase: true }).json.code, 'usage');
   });
 });
 
