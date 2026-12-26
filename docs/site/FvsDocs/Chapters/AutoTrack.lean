@@ -36,7 +36,7 @@ tag := "lifecycle"
   * Owner inspects the digest and runs `record-agreement`.
 * * `/fvs:auto-extract`
   * Runs Charon and Aeneas in `translation-patches` mode inside a disposable copy, records extraction status and `externals.json` boundaries, and escalates Category B patches.
-  * Normally committed at the start of the Specs branch (or an *optional standalone Extraction PR* / local handoff; `record-pr` records only `spec` and `proof` PRs): owner checks patches and boundaries.
+  * Normally committed at the start of the Specs branch (or an *optional standalone Extraction PR* / local handoff, recorded with `record-pr --kind extract`): owner checks patches and boundaries.
 * * `/fvs:auto-top-specs`
   * Authors `sorry` stubs plus `recall` statements per Rust file, runs a fresh reviewer using the chosen author/reviewer seats (up to 3 rounds; cross-provider review is a configured choice, not enforced by `record-spec`), runs stateless `--spec-only` checking, and generates the `rulings` list.
   * *Specs PR* (draft PR or local handoff; main human review): owner refines statements, rules on externals, and merges.

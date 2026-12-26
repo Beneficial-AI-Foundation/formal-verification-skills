@@ -17,6 +17,7 @@ file, an author writes the statements and a fresh adversarial reviewer checks th
 rounds). Statements go in `formal/specs/Specs/Defs` (definitions) and `formal/specs/Specs`, one file per Rust file, each
 restated with `recall` and a guarded `#print axioms` list; hand-written axioms go in `formal/trusted`.
 Open the spec pull request as a draft on the project's own repository, then stop for the owner.
+Only in the opt-in `stacked` run mode, go on to preliminary proofs instead.
 The goal and the pipeline are fixed; how the agents get there is theirs to decide.
 </objective>
 
@@ -57,6 +58,11 @@ contract must prove both an inhabited input domain (`∃ args, Pre args`) and th
 input that the specs rely on (`∀ args, Pre args → ∃ r, f args = ok r`), not only one returning call; reject one that
 `fun ... => fail .panic` satisfies. Put the plain-language client consequences in the pull request body.
 
+Before the pull request opens, run "The spec review-fix loop" on the whole change with the reviewer chosen at
+`/fvs:auto-init`: the FVS built-in reviewer, or the saved non-interactive commands of a custom review skill. Only a
+defect that the pull request adds or makes worse blocks. At most five fix rounds, unless the owner set another
+number. At the limit keep the intended statement with `sorry`, mark it `open: F-<n>`, and list it in the body.
+
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and
 merges.
@@ -72,6 +78,7 @@ merges.
 - [ ] Each important public case has a client consequence that follows from the statement alone, listed in the pull request body.
 - [ ] The spec pull request body lists each exact claim that needs a model or an accepted assumption, with the owner's choices.
 - [ ] The spec pull request body has the API Coverage table with its notes, made at the head commit of that pull request, or the line `API coverage probe: skipped (<reason>)`; neither one blocks the stage.
-- [ ] The spec pull request is a draft on the project's own repository, and the agents stop for the owner.
+- [ ] The final fresh review covers the exact head of the spec pull request; every open finding and parked question is listed in its body, and no statement was weakened or dropped to end the loop.
+- [ ] The spec pull request is a draft on the project's own repository, and the agents stop for the owner; with the `stacked` run mode they go on to preliminary proofs instead, and the phase stays `specs` until the real merge is recorded.
 - [ ] Nothing is posted as a GitHub comment or review.
 </success_criteria>

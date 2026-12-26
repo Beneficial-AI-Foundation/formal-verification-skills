@@ -44,7 +44,7 @@ Beads (`bd`) is optional. If you use it, it holds decisions and pointers only; `
 | `record-externals` | orchestrator | Records one entry per boundary; it refuses to drop one. |
 | `record-spec` | orchestrator | Records one review round for one spec file, in the project checkout; authors and reviewers never run it. |
 | `spec-status` | any | Reads the recorded spec files and whether the pull request can open; changes nothing. |
-| `record-pr` | orchestrator | Records the draft spec or proof pull request after it is opened, and the owner's merge of the spec pull request after the owner merges it. It never calls GitHub. |
+| `record-pr` | orchestrator | Records the draft extraction, spec or proof pull request (`--kind extract`, `spec` or `proof`) after it is opened, and the owner's merge of the extraction or spec pull request after the owner merges it. The extraction one is optional and changes no phase. It never calls GitHub. |
 | `allowed-axioms` | orchestrator | In a multi-crate run, writes the list of axioms each crate's statements may rest on, for the commit the build check will check (the open proof pull request's head, else HEAD); the build check takes the file with `--allow-axioms`. It refuses in a one-crate project and when the list cannot be derived. |
 | `list-items` | any | Lists the Rust functions Aeneas translated, narrowed by a scope you give; reads `translation.json` and changes nothing. It records no visibility, so the list holds candidates for the public API. |
 | `record-override` | orchestrator | Records a run decision made after the agreement, such as a changed pull request base, so a resumed run keeps it. It is append-only and does not amend the agreement. |

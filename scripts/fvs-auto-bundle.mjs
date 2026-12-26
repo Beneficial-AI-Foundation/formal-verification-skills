@@ -212,9 +212,11 @@ export function trustSection({ projectRoot, commit: sha, notes = null, full = fa
   // the externals records it relied on, the Lean checks of stitched files): a receipt the engine would not accept still
   // supplies the axiom lists below, but the section says that the build check did not accept it, and why.
   const verdict = buildCheckReceipt(root, sha);
-  const build = !receipt.accepted ? { accepted: false, label: receipt.label }
+  const safeRejectedLabel = (label) => (typeof label === 'string' && label.trim() !== '' && !/^(?:accepted\b|build check(?:\s+result)?\s*:\s*accepted\b)/i.test(label.trim())
+    ? label : 'not accepted (build check failed)');
+  const build = !receipt.accepted ? { accepted: false, label: safeRejectedLabel(receipt.label) }
     : verdict !== null && verdict.accepted ? { accepted: true, label: receipt.label }
-      : { accepted: false, label: `not accepted (${verdict?.stale ?? 'the engine does not read this receipt'})` };
+      : { accepted: false, label: `not accepted (${verdict?.stale ?? 'the engine does not read this receipt'})`, ...(verdict?.preliminary ? { preliminary: verdict.preliminary } : {}) };
   const statements = receipt.specFiles.flatMap(f => f.statements.map(s => ({ file: f.path, name: s.name, built: s.status === 'built' && s.axioms !== null,
     axioms: s.axioms ?? [], flags: strings(s.flags) ? s.flags : [] })));
   const beyondLean = list => list.filter(a => !LEAN_STANDARD.includes(a));
@@ -318,6 +320,7 @@ export function renderTrust(m, { full = false, cap = Infinity, listAccepted = tr
   const pr = m.recordedProofPr, merge = m.mergedProofPr;
   out.push('## Trust base', '',
     `Commit ${code(m.commit)}. Build check: ${defang(m.build.label, false)}.`,
+    ...(m.build.preliminary ? [`Build check result: ${m.build.preliminary}.`] : []),
     ...(pr === null ? ['Recorded proof pull request head: none.'] : [
       `Recorded proof pull request: ${defang(pr.url ?? 'no URL recorded', false)}${pr.branch ? ' (branch ' + code(pr.branch) + ')' : ''}.`,
       `Recorded proof pull request head: ${pr.head ? code(pr.head) : 'no head recorded'}${!pr.head || pr.head === m.commit ? '' : ' (not the commit above; this text describes the commit above)'}.`]),
@@ -402,7 +405,7 @@ function incompleteTrust(m) {
   const changed = m.reviews.filter(r => r.changedSinceReview === true).length;
   const unstated = m.reviews.filter(r => r.ownerQuestions === null || r.briefChanges === null).length;
   return ['## Trust base (INCOMPLETE: do not paste this text)', '',
-    `Commit ${code(m.commit)}. Build check: ${defang(clip(m.build.label, 200), false)}.`, '',
+    `Commit ${code(m.commit)}. Build check: ${defang(clip(m.build.label, 200), false)}.`, ...(m.build.preliminary ? [`Build check result: ${m.build.preliminary}.`] : []), '',
     `The parts of this section that must be shown in full are over ${BUNDLE_LIMITS.textBytes} bytes together, so none of them is shown here. Not shown: ${c.records.open + c.records.blocked + c.retiredRecordsInAxiomLists.length} open, blocked or reached retired records; ${m.unnamedAxioms.length} axioms no record names; ${c.statements.notBuilt.length} statements not built; ${flagged} flagged statements; ${m.receiptFlags.length} flags the build check raised; ${m.ambiguousAxioms.length} ambiguous axioms; ${changed} spec files changed since their review; ${unstated} spec file rows whose qualifications are NOT STATED. The complete text is in the file given with --full-out.`].join('\n');
 }
 

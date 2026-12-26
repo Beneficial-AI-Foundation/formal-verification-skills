@@ -40,7 +40,10 @@
     "automatic": true,
     "reviewer": null,
     "model": null,
-    "effort": null
+    "effort": null,
+    "skill": null,
+    "council_skill": null,
+    "fallback_reviewer": null
   },
   "crypto_review": {
     "automatic": true,
@@ -50,6 +53,12 @@
   },
   "behavior": {
     "mode": "interactive"
+  },
+  "git_identity": {
+    "user_name": null,
+    "user_email": null,
+    "disclosure": null,
+    "trailer": null
   },
   "knowledge_bases": [],
   "issues": {

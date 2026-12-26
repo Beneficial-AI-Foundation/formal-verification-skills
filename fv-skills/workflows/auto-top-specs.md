@@ -248,9 +248,11 @@ reviews and merges. The statements are what an auditor trusts, so they matter mo
    `node "$HOME/.claude/scripts/fvs-auto.mjs" record-externals --project-root . --input "$RECORDS"`
    (the `decision` names the owner, the date and where the ruling is). Only the owner decides; never
    record a ruling yourself.
-6. **Stop for the owner.** The owner reviews, prunes, marks the pull request ready and merges it.
-   Once it is merged, record the merge (see "Recording the pull request"); `/fvs:auto-execute` starts
-   the proofs after that.
+6. **Stop for the owner, unless the run mode is `stacked`.** The owner reviews, prunes, marks the pull request
+   ready and merges it. Once it is merged, record the merge (see "Recording the pull request"); `/fvs:auto-execute`
+   starts the proofs after that. When `read-state` shows the `run-mode` override `stacked`, do not stop here: record
+   the draft and go on to the preliminary proofs ("Snapshot and stacked modes" in `auto-execute.md`). The phase
+   stays `specs` until the real merge is recorded, and the run pauses once, at the end.
 
 ## Default `@[step]` spec style
 
@@ -654,7 +656,8 @@ The step never calls GitHub and does not refuse on content; it warns when no spe
 pass, when the status is not ready, when `SHA` is not a commit in the checkout (fetch the pull request
 branch first, or take the local ref in a handoff), and when a recorded spec file is missing from the head or differs there from the file
 that was reviewed. Fix what a warning names, or name it in the pull request body. The state stays in the
-spec phase, and its next action says the owner reviews and merges the pull request.
+spec phase: in standard gated or 2-part snapshot mode its next action says the owner reviews and merges the
+pull request, while in stacked mode it directs continuing to preliminary proofs against that spec PR head.
 
 When the pull request has no URL yet (see "Direct push or local branch handoff"), leave `--url` out and
 record the branch and its head:
@@ -711,7 +714,8 @@ request. Do not open a second one.
    `git log` and `git diff` on the local refs show the owner's changes. Note each request in the owner's
    words.
 2. Give each request to the author or a worker in a brief that names the branch, the files and the exact
-   change. A fresh reviewer reads every changed spec file again, and you record that round.
+   change. A fresh reviewer reads every changed spec file again, and you record that round. For a spec pull
+   request, scope the edits and review the new commits as "The spec review-fix loop" says.
 3. Push the fix as new commits on the same branch, with the push command or, in a local branch handoff,
    by leaving them on the local branch and naming the new head to the owner. Never rewrite the history
    the owner has already read.
@@ -723,6 +727,79 @@ request. Do not open a second one.
 
 Only the owner comments, reviews, marks the pull request ready and merges. The agents answer the owner in
 the conversation and never post on GitHub.
+
+## The spec review-fix loop
+
+The per-file rounds of step 3 settle each file. This loop then reviews the whole spec pull request, inside the
+session, before you open it for the owner. Nobody has to pass findings back and forth by hand.
+
+**Reviewer.** Use the FVS built-in reviewer ("The reviewer's contract" above) unless
+`spec_review.skill` in `.formalising/fvs-config.json` names a custom review skill. Then run its saved `full` command for a first review and its
+`delta` command for a commit range, exactly as saved: they are non-interactive, for example
+`/custom-review --fc ...`. A skill that opens a menu anyway is a failed review, so use the built-in reviewer and say
+so in the report. Every review is a fresh reviewer that did not write the statements.
+
+**The built-in reviewer in this loop.** You dispatch it yourself: a fresh, blind context that gets the head commit, the
+Rust source, the generated Lean and "The reviewer's contract" above, and nothing about the author's reasoning or the
+result you expect. Do not open the selection menu or the confirmation of `/fvs:lean-spec-review`: they are for a person
+who runs that command. Take the reviewer pair that the run already uses. The rules of this loop decide what a verdict leads to, not the
+ones of that command. There, `APPROVE-WITH-EDITS` can end the review once the edits pass their gates. Here, any
+substantive edit, and so every `APPROVE-WITH-EDITS`, `CHANGES` or `REVISE`, needs a fresh review of the updated head.
+
+**Verdicts.** Read the reviewer's last verdict line:
+
+| Verdict | What you do |
+|---|---|
+| `PASS`, `APPROVE` | The loop is done for this head. |
+| `APPROVE-WITH-EDITS`, `CHANGES`, `REVISE` | Run a fix round. |
+| `NO-VERDICT`, all files reviewed, no open `BLOCKER` or `MAJOR` apart from questions parked for a human | Stop the loop and list the parked questions in the pull request body. |
+| `NO-VERDICT` in any other case, or a line not in this table | The review is incomplete: run it again with a fresh reviewer. A second one in a row goes to the owner. |
+| `BLOCKED` | Remove the blocker, or stop and ask the owner. |
+
+**The merge rule comes first.** Put it in every review brief: only a defect that this pull request adds or makes
+worse can block. A `MINOR` finding, and a defect that was there before and is untouched, goes to a follow-up list in the
+pull request body and starts no round.
+
+**One fix round.**
+
+1. Commit everything, and note `PRE_ROUND_SHA="$(git rev-parse HEAD)"`.
+2. Give the author the blocking findings, each with an id (`F-1`, `F-2`) and the files it may change.
+3. After the fix is committed, run `git diff --name-only "$PRE_ROUND_SHA..HEAD"`. Undo a change outside those files with a new
+   commit. Read the diff of the allowed files too: a fix that weakens or removes a statement nobody questioned is
+   undone the same way.
+4. Run `fvs-build-check.mjs --spec-only` on the new head.
+5. Have a fresh reviewer check it, and record the round with `record-spec` for each changed file. The engine's
+   warning about a round past the third is expected here.
+
+**Rounds.** The loop runs at most five fix rounds. The owner can set another number, which you keep as the override
+`review-round-cap`. The limit of three rounds per file in step 3 does not change.
+
+**Sweep a repeated defect.** At the second `MAJOR` of the same kind, stop fixing one at a time. Write a small script or search that
+finds that kind in every spec file of the crate, run it, and fix all the hits in one round. Name the sweep and
+its number of hits in the pull request body.
+
+**Council.** When `spec_review.council_skill` is set, take a disputed technical finding, or a finding that comes back after two fixes, to the
+council with the statement, the Rust code and both positions. Its answer decides the technical point only. The
+owner decides intent, assumptions and scope, and any tie. Without a council, the owner decides the dispute too.
+
+**When a safety filter stops a reviewer.** This can happen to an ordinary review or falsification task. With
+a `spec_review.fallback_reviewer`, first have its judge read the refused brief and confirm that it is ordinary review work on the owner's own
+code and that the refusal is a false alarm. Then give the same brief, unchanged, to the fallback reviewer, and name the switch in the
+pull request body. Never reword a brief to get past a filter. If the judge does not confirm, or no fallback is set, stop
+and ask the owner.
+
+**The last review covers the head.** The final fresh review must cover the exact head commit of the spec pull
+request. If any commit lands later, run a delta review over `git diff "$REVIEWED_SHA..HEAD"`, which reads the specs, the proof stubs and
+`Specs/Defs`, before you record the new head.
+
+**At the round limit.** Never weaken or drop a statement to end the loop. Keep the intended statement with its `sorry`, put
+`open: F-<n>` in its docstring, record the file as `blocked`, and list the finding in the pull request body
+(`auto-review-bundle.md`, "Open findings and parked questions"). These markers get one delta review, which starts no new
+round.
+
+**Snapshot and stacked modes.** With `run-mode` `snapshot` or `stacked`, the spec branch starts from the
+extraction branch, and the spec pull request uses that branch as its base. In `snapshot` mode the run pauses once
+the loop is done and both pull requests are open. In `stacked` mode it goes on with "Snapshot and stacked modes" in `auto-execute.md`.
 
 ## Step 3: Run the pipeline, then report
 

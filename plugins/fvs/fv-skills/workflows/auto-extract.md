@@ -108,7 +108,7 @@ before the extraction. The patch engine's `--out` option names the attempt's own
 checkout, and keep it for as long as the extraction record cites it.
 
 Run `/fvs:aeneas-extract "$CRATE_ROOT"` with the recorded configuration (features, target and
-extraction options) and scope. It keeps all of its own pre-flight, gates, human ratification and
+extraction options) and scope. It keeps all of its own pre-flight, gates, ratification rule and
 success oracle; nothing here relaxes them. Take three facts from its run-end summary: from the `Copy:`
 line, `OUT`, the copy of the last cycle, and `BUILD_STATUS`, that cycle's real exit status (`255` when
 the run stopped before the build); from the `Oracle:` line, `ORACLE`, the final success-oracle verdict
@@ -116,6 +116,24 @@ the run stopped before the build); from the `Oracle:` line, `ORACLE`, the final 
 oracle refusal after a clean build (an unratified Category-B patch, a failed diff-to-record check) is
 `refused`. When the summary has no `Oracle:` line, or the run stopped before the oracle ran, pass
 `unknown`; never pass `complete` unless the summary says so.
+
+### Auditing the translation patches
+
+Every new or changed patch goes through an internal audit before a human is asked: a writer, then a fresh adversarial
+reviewer on another model (`aeneas-extract.md`, Step 4a). A patch that changes the meaning of the code (Category B) then goes
+to the installed council skill, when the owner configured one and delegated this at `/fvs:auto-init` (Step 5
+there, "Council audit before the halt"). A requested change is a new proposal and a new audit, inside the attempt-cap.
+
+Pause for the owner only when it is needed: a disputed or unresolved risk, a tie, an unavailable provider, or a change of scope or of the
+observer set. With no council or no delegation, every Category B patch pauses for the owner's ratification, as before.
+
+List every patch in the body of the pull request that carries the extraction, audited or not, so that the owner can overrule one:
+
+| Patch | sha256 | Category | What changes | Why it is equivalent | Rounds | Ratified by | Open obligations |
+|---|---|---|---|---|---|---|---|
+
+Take the values from the patch headers, the gate packets and the review records. A Category A patch has "not needed" under
+"Ratified by". Name each patch that was rejected or replaced, with the reason.
 
 ### Extracting several crates
 
@@ -318,6 +336,19 @@ crates add the extraction spec (each crate's package, directory, `publishDir`, `
 `substitutions`, and the non-targets), and the lock's origin and hash (`state.extraction.run.lock`):
 a lock that was generated or updated is not in the checkout, so say where its copy is kept.
 
+### The extraction pull request (snapshot and stacked modes)
+
+In the standard mode the extraction is the first commit of the spec pull request. When the run mode is `snapshot` or
+`stacked` (`run-mode` in `overrides`), it is a draft pull request of its own on a branch such as `fvs/extraction`, and
+its body has the patch table of Step 3, the externals and the regeneration steps. Record it with:
+
+```bash
+node "$AUTO" record-pr --project-root . --kind extract --url "$URL" --branch "$BRANCH" --head "$SHA"
+```
+
+`read-state` shows it as `extractPr`. It changes no phase and accepts nothing. Leave `--url` out for a branch without
+a pull request yet. Do not wait for its merge: `/fvs:auto-top-specs` starts from this branch.
+
 ## Step 7: Report
 
 ```
@@ -328,6 +359,7 @@ Restored source:       {verify-restore ok | refused}
 Crates:                {one crate | each crate with its status; stitched to which providers; non-targets and who decided}
 Lock:                  {read | generated | updated} {sha256 prefix}; copy kept at {path}
 Evidence:              tree check {ok | refused}; B patches ratified as aeneas-extract reported
+Patch audit:           {A} Category A, {B} Category B: ratified by {owner | council under the recorded delegation}; {waiting for the owner, or none}
 Obligations remaining: {open externals by kind, and the patches' open Obligations: lines}
 Note:                  Extraction success is not a proof; no specification has been stated or proved.
 

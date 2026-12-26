@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- `/fvs:auto-init` asks once, as numbered options, for the spec reviewer (built-in or an installed review
+  skill), an optional council skill, the run mode and an optional fallback reviewer, and saves the answers.
+- Two opt-in run modes for the auto track: a 2-part snapshot (extraction and specs, then a pause) and 3
+  stacked pull requests with one gate at the end. The gated mode stays the default. `auto-execute.md`
+  describes the merge-based restack after the spec merge and an optional adversarial pass over the specs.
+- `record-pr --kind extract` records an optional extraction pull request. `read-state` and
+  `fvs-auto-bundle.mjs trust` label a build check against an unmerged spec head as preliminary; it is never
+  an acceptance. The receipt keeps `preliminary: true`, so recording that same commit as the spec merge later does not
+  accept it either: a new build check has to run. `fvs-build-check.mjs --preliminary` asks for such a receipt.
+- In the stacked mode `read-state` sends the run on to preliminary proofs, and the phase stays `specs` until the real merge.
+- A bounded review-fix loop for the whole spec pull request, and an audit of translation patches that can use a council
+  the owner delegated Category B patches to.
+- A host orchestrator playbook and four more `/goal` templates in `docs/examples/`.
+
+### Fixed
+
+- `read-state` and the trust section never print the text a receipt file holds under `preliminary` or `stale`.
+- `/fvs:checkpoint` in a linked worktree takes the disclosure trailer from the worker brief or the primary checkout.
+- The build check ignores git replace refs and treats `coinductive` as a Lean declaration.
+
 ## [3.0.0] - 2026-11-30
 
 This is the first stable release of the selected-target SWVF line: the automatic Rust-to-Lean

@@ -384,7 +384,9 @@ a fixing subagent:
    The orchestrator records the delegate's stamp lines unchanged. With no delegation on record
    there is no stamp. Use `AskUserQuestion` to present the halt; on Codex, degrade to a plain-text
    question and WAIT (fail-closed -- never auto-pick a default, and nothing stamps a packet
-   without the owner or a recorded delegate).
+   without the owner or a recorded delegate). With an installed council skill and the owner's recorded
+   `Council delegation:` entry, the workflow's council audit runs before this halt; it halts for the owner
+   on a dispute, an open risk, a tie, an unavailable provider or a change of scope.
 4. Re-extract only once the token `equivalence-ratified:` is present. Reject -> record the
    reason and a `status: rejected` line in the packet and ESCALATE; never re-submit the identical
    change.
@@ -419,8 +421,12 @@ Patch mode, for the cycle whose `OUT` built the extraction:
    `prepare` fails the run.
 3. `node "$PATCH_ENGINE" verify-restore --out "$OUT"` passes: the original sources equal the
    recorded start.
-4. Every Category-B patch, migrated ones included, carries a human ratification bound to its
-   current bytes: the workflow's ratification check finds, in
+4. Every Category-B patch, migrated ones included, carries a ratification bound to its
+   current bytes: the owner's own, or that of a delegate the owner recorded (Step 4). A council
+   approval counts only under the agreement's `Council delegation:` entry, with stamp lines that
+   name each seat (`Reviewed-by:`) and that entry (`Delegation:`). With no recorded delegation, or
+   once the council halts for the owner, only a human ratification by the owner counts.
+   The workflow's ratification check finds, in
    `<extract_workspace>/<target>/equivalence-gate/`, an active packet that carries
    `equivalence-ratified:`, names the patch on a `patch-file:` line, and records on a
    `patch-sha256:` line the sha256 the

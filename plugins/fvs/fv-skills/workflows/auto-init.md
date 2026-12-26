@@ -30,6 +30,10 @@ The whole auto track, so the owner sees where this entry leads:
 6. FVS's build check in a fresh clean copy decides what is accepted.
 7. The proof pull request follows as a draft. Spec refactors found later arrive as new draft pull requests.
 
+When the owner chooses 2-part snapshot or stacked 3-PR mode in Step 2, the run carries on across stacked draft
+pull requests as described under "Snapshot and stacked modes" in `auto-execute.md`, while keeping every proof
+result preliminary until the real spec merge is recorded.
+
 ## GitHub rule
 
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
@@ -62,7 +66,10 @@ Read `phase`, `warnings` and `nextAction` from the result.
   re-interview, after the one-time permission check of Step 5 when it has no permission record yet, and after
   the one probe question when `state.probe` is absent. An agreement does not answer that question, so ask it as
   "The optional API coverage probe" in Step 3 says. Settle a `deferred` answer there too, once an extraction is
-  recorded. Neither one holds the stages. A missing or outdated agreement is a warning: put it in the report, resolve only the
+  recorded. Neither one holds the stages. When no commit identity is recorded, ask for it once as well, before any
+  commit of the run ("Commit identity and AI disclosure" in Step 3). When one is recorded, still run the check of the
+  author and the committer there, and stop on a mismatch or an anonymous identity. When `overrides` has no
+  `run-mode`, ask the four questions of "Reviewer, council, run mode and fallback seat" once. A missing or outdated agreement is a warning: put it in the report, resolve only the
   affected setup through Steps 3 and 4, and do not hold the stages for it. When the owner asks for a
   material change, show only the affected choices and use those steps.
 - `malformed-state` or `malformed-externals`: print `message` and `nextStep` verbatim and stop.
@@ -140,7 +147,9 @@ not enforced; retain its original finite budget unchanged. Existing resource and
 never raised or reset automatically. The initial owner agreement is the setup human gate. Later
 provisional specify/review/revise cycles are autonomous within it;
 there is no per-round human contract approval.
-The owner's merge of the spec pull request is the sign-off before any proof starts.
+The owner's merge of the spec pull request is the sign-off before any proof starts, in the `gated` and `snapshot` run
+modes. In the opt-in `stacked` mode, preliminary proofs start on the unmerged spec head, and the merge is the sign-off
+before any proof can be accepted.
 Final PR acceptance remains human. Agreement storage does not dispatch; Step 6 hands off to the stages.
 
 Write the known and answered choices to a temporary file outside the project:
@@ -229,6 +238,138 @@ print it. The record is `state.probe`. It changes no choice, no `choicesGenerati
 run reads `enabled` and `skipped` and does not ask again. It asks once when there is no record, also for a
 project that already has an agreement, and it settles `deferred` once after the extraction. When the owner asks to
 change the answer, run `record-probe` with the new one.
+
+### Commit identity and AI disclosure
+
+Read `git_identity` in `.formalising/fvs-config.json`. When `user_name`, `user_email` and `disclosure` are all set,
+reuse them without a question, say that `/fvs:configure` changes them, and go on to the check at the end of this
+section. When the section is missing or one of the three is `null`, ask once:
+
+1. **Commit author.** Which `user.name` and `user.email` do the commits of this run carry? Offer the current
+   `git config --get user.name` and `git config --get user.email` as the default when they name a person or a
+   team. Never offer or accept the anonymous container default `agent <agent@<sandbox-host>.docker.internal>`, an
+   address without a domain, or an empty value: ask the owner instead. Refuse a control character, comma, angle
+   bracket or double quote in either one, and a name that starts or ends with punctuation: git drops some of these,
+   and the commit would carry another name.
+2. **AI disclosure.** `"none"` (the recommended default: no AI trailer), `"pipeline"` (one trailer that names the
+   pipeline, for example `Co-authored-by: SWVF`) or `"custom"` (one `Name: value` line in the owner's words, with no
+   control character).
+
+Show the exact section as it will be stored, the trailer line (or "no trailer") and the file it goes into:
+
+```json
+{
+  "git_identity": {
+    "user_name": "<commit author name>",
+    "user_email": "<commit author email>",
+    "disclosure": "none",
+    "trailer": null
+  }
+}
+```
+
+Use `AskUserQuestion`: write it, change something, or cancel. Nothing is written until the owner confirms. Then:
+
+```bash
+mkdir -p .formalising
+[ -f .formalising/fvs-config.json ] || cp ${CLAUDE_PLUGIN_ROOT}/fv-skills/templates/config.json .formalising/fvs-config.json
+```
+
+Read the file; when it is malformed JSON, stop before writing. Replace only the top-level `git_identity` key and
+preserve every other key and nested value, unknown ones included. Write it with the Write tool and read it back.
+Then look at what the repository's own configuration is and holds, before you change it:
+
+```bash
+GIT_COMMON="$(git rev-parse --git-common-dir)"
+ls -ld "$GIT_COMMON" "$GIT_COMMON/config"
+git config --local --get-all user.name
+git config --local --get-all user.email
+```
+
+Stop when the folder or the file is a symbolic link, or when the file has a link count other than 1: a write could
+change the owner's global file. When the repository already sets another value, or more than one, show the old and
+the new one and ask before you replace it. Then set the author there, never with `git config --global`:
+
+```bash
+git config --local --replace-all user.name "$USER_NAME"
+git config --local --replace-all user.email "$USER_EMAIL"
+```
+
+Linked worktrees share the repository-local configuration, so the workers' commits get the same author.
+
+On every run, fresh or resumed, check the identities that git will really use, before the first commit:
+
+```bash
+git var GIT_AUTHOR_IDENT
+git var GIT_COMMITTER_IDENT
+```
+
+Both must be the recorded `user_name` and `user_email`. Stop when either one is anonymous or is not the recorded
+identity. Settings such as `author.email` or `committer.name`, and the `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables of
+the session, override `user.*`: name the one you find and let the owner decide. A recorded section does not replace this
+check, because a new sandbox or clone starts without the repository-local values. When they are only missing there,
+set them again as above, without another question. Put the recorded trailer line, or "no AI trailer", in each worker
+brief: `.formalising/fvs-config.json` is often absent from a linked worktree, so the brief is where `/fvs:checkpoint`
+finds the disclosure there.
+
+In a non-interactive run there is no owner to ask, so leave `git_identity` as it is. A recorded `disclosure` still
+holds: with `"pipeline"` or `"custom"`, the worker briefs and the checkpoints carry the recorded trailer line, and with
+`"none"` they carry none. Only when `git_identity` is missing or its `disclosure` is `null`, add no AI trailer. Stop
+before the first commit when the author is unset or is the anonymous container identity, and report that
+`/fvs:configure` or a rerun of `/fvs:auto-init` with the owner sets it.
+
+### Reviewer, council, run mode and fallback seat
+
+Ask these four once, as plain numbered options with the default first. `read-state` shows a `run-mode` override
+when they have been answered; do not ask again then. The owner picks numbers. You write the settings and run the
+commands: never hand the owner a flag, a key name or a command to remember.
+
+1. **Spec reviewer.** Who checks the Lean statements?
+   1. The FVS built-in spec reviewer (default).
+   2. A custom review skill that is installed here, for example `/custom-review --fc ...`. Ask which one, read its
+      usage text, and work out two complete commands: `full` for a first review and `delta` for a review of a commit
+      range. Each one fixes the mode, the depth, the models and full or delta scope, so the skill never opens a menu
+      inside a sandbox. Show both to the owner. When the skill cannot run without a menu, say so and keep option 1.
+2. **Council skill (optional).** Who settles a disputed technical finding?
+   1. No council (default): you escalate it to the owner.
+   2. Your installed council skill. Ask for its name. FVS ships none; `docs/examples/council-skill/SKILL.md` in the
+      FVS repository is an optional generic template. Say what this choice covers: disputed technical findings, and
+      the ratification of a translation patch that changes the meaning of the code (Category B) inside the agreed
+      observer set. The owner may leave the patches out. When they are in, put one entry in the agreement's
+      `conventions` in Step 4: `Council delegation: <skill> may ratify Category B translation patches inside the
+      observer set`. Without that entry in a recorded agreement, every such patch waits for the owner.
+3. **Run mode.** Where does the run stop?
+   1. Standard gated (default, `gated`): stop after each pull request.
+   2. 2-part snapshot (`snapshot`): extraction and top-level specs as two stacked pull requests, then a pause for an
+      expert review, then the proofs. Proofs start from reviewed statements, so the review breaks no proof.
+   3. 3 stacked pull requests (`stacked`): extraction, specs and proofs in one run, with one gate at the end. A
+      change that the review makes to a statement can break proofs that are already written.
+4. **Fallback reviewer seat (optional).** A provider's safety filter sometimes refuses an ordinary review by mistake.
+   1. None (default): the run stops and asks the owner.
+   2. A reviewer from another provider, and a judge from a provider other than the refusing one. The judge confirms
+      that the refusal was a false alarm before the fallback takes the seat.
+
+Check that each chosen skill and model exists here, preview the settings in plain words, and save them after the
+owner's yes. The first, second and fourth answers go in `spec_review` of `.formalising/fvs-config.json`, written
+like `git_identity` above: change only these three keys, and leave `reviewer`, `model` and `effort` alone. Keep `null`
+for each default:
+
+```json
+"skill": { "full": "<complete command>", "delta": "<complete command>" },
+"council_skill": "<command that starts the council>",
+"fallback_reviewer": { "reviewer": "<runtime>", "model": "<exact ID>", "effort": "<effort>",
+                       "judge": { "reviewer": "<runtime>", "model": "<exact ID>" } }
+```
+
+The run mode goes in the run's own record, once `init-state` has made the state. The default is recorded too, so
+that a resumed run does not ask again:
+
+```bash
+node "$AUTO" record-override --project-root . --key run-mode --value gated --reason "owner's answer at auto-init"
+```
+
+A council never decides the owner's questions: intent, assumptions, scope, permissions, publication and merges. With
+no owner to ask, record nothing; the defaults hold and the next run with the owner asks.
 
 ## Step 4: Retain the exact approved context in the existing roadmap
 
@@ -607,6 +748,7 @@ Warnings:         {the warnings from read-state, such as a missing agreement, or
 Stages:           {the profile's stage lines, one per stage, as printed}
 API coverage:     {enabled | enabled (unverified) | deferred | skipped (<reason>) | not recorded, awaiting a manual install}
 Draft PRs:        {the recorded destination repository | not recorded}
+Review and mode:  {built-in reviewer | custom skill}; council {none | skill}; {gated | snapshot | stacked | not asked}; fallback {none | seat}
 Permissions:      {the `summary` of the permission record, which names the steps that will wait for the owner's approval | not checked | skipped by the owner}
 Pending decision: {only affected missing initial decisions, or none}
 ```

@@ -45,7 +45,7 @@ project root that holds `.formalising/auto-fv/state.json`.
 <process>
 Follow the auto-extract workflow end to end. Every state change goes through `fvs-auto.mjs`; never
 write or edit `state.json` or `externals.json` by hand. The aeneas-extract run keeps all of its own
-gates, its success oracle and its human ratification.
+gates, its success oracle and its ratification by the owner or a recorded delegate.
 
 Finish with the workflow's report block, which always carries the `State:`, `Next action:` and
 `Pending decision:` lines.

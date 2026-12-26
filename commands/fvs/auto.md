@@ -21,16 +21,21 @@ Next action:      {nextAction, or the result's nextStep when the state is malfor
 Pending decision: {pendingDecisions, or none}
 ```
 
-The pipeline: `auto-init` records the agreement, `auto-extract` extracts the recorded revision,
-`auto-top-specs` writes and reviews the statements and opens the spec pull request as a draft, and
-after the owner merges it `auto-execute` proves them and opens the proof pull request as a draft.
+The pipeline: `auto-init` records the agreement and run options (commit identity and disclosure,
+optional `probe-aeneas` coverage, built-in or custom spec reviewer skill, optional council skill,
+fallback reviewer seat, and gated / 2-part snapshot / 3-stacked-PR run mode), `auto-extract`
+extracts the recorded revision with patch auditing, `auto-top-specs` writes and reviews the
+statements in a bounded loop and opens the spec pull request as a draft, and `auto-execute` proves
+them (after the spec merge in gated or 2-part snapshot mode, or as preliminary stacked proofs in
+3-stacked-PR mode followed by merge-based restacking and a final build check after the spec merge)
+and opens the proof pull request as a draft.
 
 | User wants | Invoke |
 |---|---|
-| Check the host and record the source revision, scope and agreement | fvs:auto-init |
-| Extract the recorded revision and record its externals | fvs:auto-extract |
-| Write and review the Lean statements for the agreed scope, then open the draft spec pull request | fvs:auto-top-specs |
-| Prove the merged statements, check them in a fresh clean copy and open the draft proof pull request | fvs:auto-execute |
+| Check the host and record the source revision, scope, agreement and run options | fvs:auto-init |
+| Extract the recorded revision, audit translation patches and record externals | fvs:auto-extract |
+| Write and review the Lean statements in a bounded loop, then open the draft spec pull request | fvs:auto-top-specs |
+| Prove statements (final after spec merge, or preliminary stacked proofs + restack) and open the draft proof pull request | fvs:auto-execute |
 
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and

@@ -2,7 +2,7 @@
 // Build check: build one commit of a Lean project in a fresh clean copy and report
 // what the build proves.
 //
-//   node fvs-build-check.mjs --project-root R --commit SHA [--spec-base SHA] [--allow-axioms FILE]
+//   node fvs-build-check.mjs --project-root R --commit SHA [--spec-base SHA] [--preliminary] [--allow-axioms FILE]
 //        [--packages DIR] [--receipt-dir DIR] [--workdir DIR] [--keep] [--timeout SECONDS]
 //   node fvs-build-check.mjs --project-root R --commit SHA --spec-only
 //        [--packages DIR] [--workdir DIR] [--keep] [--timeout SECONDS]
@@ -74,7 +74,8 @@
 // A spec base other than the spec merge commit the run state records (any --spec-base, when it records none) is
 // for a preliminary look. The receipt it makes is never read as an acceptance by the engine, which holds a receipt
 // to the recorded merge, and the check will not replace an accepting receipt of the commit with one: give it
-// another --receipt-dir.
+// another --receipt-dir. Such a receipt says `preliminary: true`, and so does one made with --preliminary. It stays
+// preliminary when its spec base is recorded as the merge later: only a new check after that can be an acceptance.
 //
 // With --spec-only the script judges one spec-stage commit on its own: it writes no receipt and no build log, takes no
 // --spec-base, prints one JSON object (not shaped like a receipt) and exits 0 only when the commit passes. The clean
@@ -129,10 +130,11 @@ class Refusal extends Error {
 const refuse = (code, message) => { throw new Refusal(code, message); };
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
+// A replacement (refs/replace) would let git read another commit than the id names, so every git call here ignores them.
 function gitEnvironment(extra = {}) {
   const env = { ...process.env };
   for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) delete env[name];
-  return { ...env, ...extra };
+  return { ...env, GIT_NO_REPLACE_OBJECTS: '1', ...extra };
 }
 
 function git(cwd, args, extra = {}) {
@@ -912,7 +914,7 @@ export function isFrozen(rel, layout = {}) {
     || folders.some((name, i) => name === 'specs' && folders[i + 1] === 'defs');
 }
 
-const DECLARATION = /(?:^|\s)(?:theorem|lemma|def|abbrev|axiom|instance|opaque|structure|inductive|class|recall|notation|macro|syntax)\s+([^\s(\[{:]+)/g;
+const DECLARATION = /(?:^|\s)(?:theorem|lemma|def|abbrev|axiom|instance|opaque|structure|inductive|coinductive|class|recall|notation|macro|syntax)\s+([^\s(\[{:]+)/g;
 // The declaration a position falls in, so a message can name it. Null before the first one.
 const declarationNear = (code, index) => [...code.slice(0, index + 1).matchAll(DECLARATION)].at(-1)?.[1] ?? null;
 
@@ -1088,7 +1090,7 @@ function forbiddenAdded(rel, was, now, problems) {
 }
 
 const AXIOM = /(?:\/--#(\d+)-\/\s*)?(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe)\s+)*\baxiom\s+([^\s(\[{:]+)/g;
-const EXTRA_COMMAND = /(?:^|\s)(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|partial|local|scoped)\s+)*(def|theorem|lemma|instance|macro_rules|macro|syntax|elab|notation|infixl|infixr|infix|prefix|postfix|attribute|set_option|opaque|abbrev|structure|inductive|class|example|initialize|run_cmd|#[a-z_]+)(?=\s)/;
+const EXTRA_COMMAND = /(?:^|\s)(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|partial|local|scoped)\s+)*(def|theorem|lemma|instance|macro_rules|macro|syntax|elab|notation|infixl|infixr|infix|prefix|postfix|attribute|set_option|opaque|abbrev|structure|inductive|coinductive|class|example|initialize|run_cmd|#[a-z_]+)(?=\s)/;
 
 // A new Trusted file is allowed only for axioms the owner accepted: each axiom's docstring names, in
 // backticks, the id of an externals record with status assumption-accepted, one axiom for each record.
@@ -1940,8 +1942,8 @@ const SPEC_FORBIDDEN = [...FORBIDDEN, ['sorryAx', /\bsorryAx\b/g]];
 // the whole header is taken as the start of the command when a section follows it. A line may also start with the ] that closes
 // a bracket of the command above (variable [A newline ] section; ] ) } ⟩ and ⦄ close the binders, and a run of them may close nested ones): the command starts after it.
 const SECTION_HEADER = String.raw`(?:@\[\s*expose\s*\]\s*)?(?:public(?!${IDENTIFIER_CHARACTER.source})\s+)?(?:noncomputable(?!${IDENTIFIER_CHARACTER.source})\s+)?(?:meta(?!${IDENTIFIER_CHARACTER.source})\s+)?`;
-const COMMAND_LINE = new RegExp(String.raw`^[ \t]*(?:[\])}⟩⦄][ \t]*)*(?:${SECTION_HEADER}(?=section(?!${IDENTIFIER_CHARACTER.source})))?(?:\/--#\d+-\/[ \t]*)?(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|public|meta|noncomputable|unsafe|partial|nonrec|local|scoped)[ \t]+)*(theorem|lemma|def|abbrev|axiom|instance|opaque|structure|inductive|class|recall|example|namespace|section|end|open|variable|universe|attribute|set_option|notation|macro_rules|macro|syntax|elab_rules|elab|mutual|import|export|deriving|initialize|alias|run_cmd|run_elab|infixl|infixr|infix|prefix|postfix|omit|include|#[a-z_]+)` + '(?:(?!' + IDENTIFIER_CHARACTER.source + ')|(?<=#[a-z_]+|variable)[!?](?!' + IDENTIFIER_CHARACTER.source + '))', 'gmu');
-const DECLARING = new Set(['theorem', 'lemma', 'def', 'abbrev', 'instance', 'example', 'structure', 'inductive', 'class', 'axiom', 'opaque']);
+const COMMAND_LINE = new RegExp(String.raw`^[ \t]*(?:[\])}⟩⦄][ \t]*)*(?:${SECTION_HEADER}(?=section(?!${IDENTIFIER_CHARACTER.source})))?(?:\/--#\d+-\/[ \t]*)?(?:@\[[^\]\n]*\][ \t]*)*(?:(?:private|protected|public|meta|noncomputable|unsafe|partial|nonrec|local|scoped)[ \t]+)*(theorem|lemma|def|abbrev|axiom|instance|opaque|structure|inductive|coinductive|class|recall|example|namespace|section|end|open|variable|universe|attribute|set_option|notation|macro_rules|macro|syntax|elab_rules|elab|mutual|import|export|deriving|initialize|alias|run_cmd|run_elab|infixl|infixr|infix|prefix|postfix|omit|include|#[a-z_]+)` + '(?:(?!' + IDENTIFIER_CHARACTER.source + ')|(?<=#[a-z_]+|variable)[!?](?!' + IDENTIFIER_CHARACTER.source + '))', 'gmu');
+const DECLARING = new Set(['theorem', 'lemma', 'def', 'abbrev', 'instance', 'example', 'structure', 'inductive', 'coinductive', 'class', 'axiom', 'opaque']);
 // A Specs or Trusted file is one the spec stage must see built, whether or not it holds a recall.
 const specStagePath = (rel) => lowerFolders(rel).includes('specs') || isTrusted(rel);
 // Only a file below Specs holds a recall that the spec stage counts.
@@ -2928,10 +2930,11 @@ function specOnlyCheck({ top, root, full, tree, sub, below, prefix, cleanRoot, l
   return verdict({ lake: prepared.lakeVersion, packages: { source: prepared.source, copy: prepared.copy, revisions: prepared.revisions }, build: { argv: build.argv, exitCode: build.status, seconds } });
 }
 
-export function buildCheck({ projectRoot, commit, specBase, specOnly = false, allowAxioms, packages, receiptDir, workdir, keep = false, timeoutSeconds = 7200 }) {
+export function buildCheck({ projectRoot, commit, specBase, preliminary = false, specOnly = false, allowAxioms, packages, receiptDir, workdir, keep = false, timeoutSeconds = 7200 }) {
   if (!projectRoot) refuse('usage', '--project-root is required');
   if (!SHA_ARGUMENT.test(commit ?? '')) refuse('usage', '--commit must be a commit hash of 7 to 64 hexadecimal digits');
   if (specOnly && (specBase !== undefined || allowAxioms !== undefined)) refuse('usage', '--spec-only checks one commit on its own and takes neither --spec-base nor --allow-axioms');
+  if (specOnly && preliminary) refuse('usage', '--spec-only writes no receipt, so it does not take --preliminary');
   const root = fs.existsSync(projectRoot) ? fs.realpathSync(projectRoot) : refuse('usage', `no such project root: ${projectRoot}`);
   const topLevel = git(root, ['rev-parse', '--show-toplevel']);
   if (topLevel === null) refuse('not-a-git-checkout', `${root} is not inside a git checkout`);
@@ -2954,14 +2957,18 @@ export function buildCheck({ projectRoot, commit, specBase, specOnly = false, al
     if (specBase !== undefined && !SHA_ARGUMENT.test(specBase)) refuse('usage', '--spec-base must be a commit hash of 7 to 64 hexadecimal digits');
     const { chosen: specBaseFull, recorded, given } = specOnly ? { chosen: null, recorded: null, given: null } : resolveSpecBase({ top, root, full, specBase });
     const baseName = specBaseFull !== null && specBaseFull === recorded ? 'the merged spec' : 'the spec base';
+    // Kept in the receipt: this commit may be recorded as the spec merge later, and that must not turn this check into the final one.
+    const isPreliminary = preliminary || recorded === null || specBaseFull !== recorded;
     // A --spec-base other than the recorded merge (or any --spec-base when no merge is recorded) makes a
     // preliminary receipt that the engine does not count, so it must not replace the acceptance that one holds.
-    const held = given !== null && given !== recorded ? receiptState(receipts, full) : 'absent';
+    // The same holds for a check that --preliminary asks for.
+    const held = preliminary || (given !== null && given !== recorded) ? receiptState(receipts, full) : 'absent';
+    const asked = preliminary ? '--preliminary' : `--spec-base ${given?.slice(0, 12)}`;
     if (held === 'unreadable') {
-      refuse('receipt-unreadable', `the receipt held for ${full.slice(0, 12)} in ${receipts} cannot be read or parsed, and this preliminary check (--spec-base ${given.slice(0, 12)}${recorded === null ? ', with no spec merge recorded' : ', not the recorded spec merge'}) would replace it; repair or move that file, or give another --receipt-dir`);
+      refuse('receipt-unreadable', `the receipt held for ${full.slice(0, 12)} in ${receipts} cannot be read or parsed, and this preliminary check (${asked}${preliminary ? '' : recorded === null ? ', with no spec merge recorded' : ', not the recorded spec merge'}) would replace it; repair or move that file, or give another --receipt-dir`);
     }
     if (held === 'accepting') {
-      refuse('spec-base-would-replace-acceptance', `--spec-base ${given.slice(0, 12)} is ${recorded === null ? 'given while the run state records no spec merge commit' : `not the spec merge commit the run state records (${recorded.slice(0, 12)})`}, and the receipt held for ${full.slice(0, 12)} is an acceptance that this check would replace; for a preliminary check give another --receipt-dir, or leave --spec-base out to check against the recorded merge`);
+      refuse('spec-base-would-replace-acceptance', `${asked} is ${preliminary ? 'given' : recorded === null ? 'given while the run state records no spec merge commit' : `not the spec merge commit the run state records (${recorded.slice(0, 12)})`}, and the receipt held for ${full.slice(0, 12)} is an acceptance that this check would replace; for a preliminary check give another --receipt-dir, or leave ${preliminary ? '--preliminary' : '--spec-base'} out to check against the recorded merge`);
     }
     if (allowAxioms === '') refuse('usage', '--allow-axioms needs the path of the allowed-axioms file');
     const allowed = allowAxioms === undefined ? null : loadAllowedAxioms(allowAxioms);
@@ -3021,7 +3028,7 @@ export function buildCheck({ projectRoot, commit, specBase, specOnly = false, al
       return finish(receipts, full, {
         schema: RECEIPT_SCHEMA, kind: 'fvs-build-check', accepted: false, label: labelFailed(reason), commit: full, tree,
         leanRoot: path.join(sub, below) || '.', toolchain: toolchainOf(leanRoot), lake: null, packages: null, build: null,
-        specFiles: [], flags: [], warnings: [], specBase: specBaseFull, allowAxioms: allowedRecord, externals: externalsRecord, integrity: integrityRecord, checkedAt: new Date().toISOString(),
+        specFiles: [], flags: [], warnings: [], specBase: specBaseFull, preliminary: isPreliminary, allowAxioms: allowedRecord, externals: externalsRecord, integrity: integrityRecord, checkedAt: new Date().toISOString(),
       }, baseName);
     }
 
@@ -3143,7 +3150,7 @@ export function buildCheck({ projectRoot, commit, specBase, specOnly = false, al
       leanRoot: path.join(sub, below) || '.', toolchain: toolchainOf(leanRoot),
       lake: lakeVersion, packages: { source, copy, revisions },
       build: { argv: build.argv, exitCode: build.status, seconds, log: logFile, logSha256: sha256(logBytes) },
-      specFiles, flags, warnings, specBase: specBaseFull, allowAxioms: allowedRecord, externals: externalsRecord, integrity: integrityRecord, checkedAt: new Date().toISOString(),
+      specFiles, flags, warnings, specBase: specBaseFull, preliminary: isPreliminary, allowAxioms: allowedRecord, externals: externalsRecord, integrity: integrityRecord, checkedAt: new Date().toISOString(),
     };
     return finish(receipts, full, receipt, baseName);
   } catch (error) {
@@ -3279,6 +3286,7 @@ function reportLines(receipt, baseName = 'the merged spec') {
   lines.push(integrity.compared ? `spec base ${integrity.specBase}: statements, frozen paths and added code compared with ${baseName}`
     : 'spec base: none given or recorded, so the statements were not compared with a merged spec and this is not an acceptance');
   if (integrity.compared && baseName !== 'the merged spec') lines.push('this spec base is not the spec merge commit the run state records, so the engine does not count this receipt as an acceptance');
+  else if (integrity.compared && receipt.preliminary) lines.push('this check was made with --preliminary, so the engine does not count this receipt as an acceptance');
   lines.push(receipt.allowAxioms ? `allowed axioms: ${receipt.allowAxioms.names} names${receipt.allowAxioms.crates === undefined ? '' : ` in ${receipt.allowAxioms.crates} crate${receipt.allowAxioms.crates === 1 ? '' : 's'}`} from ${receipt.allowAxioms.file} (sha256 ${receipt.allowAxioms.sha256}); a statement that rests on any other non-standard axiom does not pass`
     : 'allowed axioms: no list given, so no statement is held to a list of axioms');
   const { folders, files } = integrity.extraction ?? { folders: [], files: [] };
@@ -3312,6 +3320,7 @@ function parseArguments(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--keep') options.keep = true;
     else if (argv[i] === '--spec-only') options.specOnly = true;
+    else if (argv[i] === '--preliminary') options.preliminary = true;
     else if (valued[argv[i]] && i + 1 < argv.length) { options[valued[argv[i]]] = argv[i + 1]; i += 1; } else refuse('usage', `unknown or incomplete argument ${argv[i]}`);
   }
   if (options.timeoutSeconds !== undefined) {

@@ -81,6 +81,22 @@ the extraction: the pinned installer covers a tested tuple only, so for another 
 tools and explicitly approves `--unverified`, or skips. A resumed project with an agreement and no `state.probe`
 still gets the question once.
 
+Commit identity is asked once too. When `git_identity` in `.formalising/fvs-config.json` is missing, or its
+`user_name`, `user_email` or `disclosure` is `null`, ask for the commit author and the AI disclosure (`"none"`,
+the recommended default, `"pipeline"` or `"custom"`), preview the exact section and trailer line, and only after the
+owner's yes write that one key and run `git config --local`, never `git config --global`. Never accept the anonymous
+container default `agent <agent@<sandbox-host>.docker.internal>`. A recorded identity is reused without a question;
+`/fvs:configure` changes it. On a fresh and on a resumed run, check `git var GIT_AUTHOR_IDENT` and
+`git var GIT_COMMITTER_IDENT` before the first commit, and stop when either one is anonymous or differs from the record.
+With no owner to ask, a recorded `disclosure` still holds, trailer included; add no AI trailer only when it is unset.
+Stop when the identity is unset or anonymous.
+
+Four more choices are asked once, as plain numbered options with the default first: the spec reviewer (FVS built-in, or
+a custom installed review skill), an optional council skill (none by default), the run mode (standard gated, 2-part
+snapshot or 3 stacked pull requests) and an optional fallback reviewer seat with a judge. Save the answers yourself
+in `spec_review` and with the engine; never hand the owner a command or a flag to remember. With no owner to ask,
+the defaults hold.
+
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and
 merges.
@@ -91,7 +107,7 @@ Finish with the workflow's report block, which always carries the `State:`, `Nex
 
 <codex_skill_adapter>
 On Codex, every owner question in this command (the choices, a confirmation of changed choices,
-the initial roadmap agreement, the permission check's answers and the allowlist confirmation) degrades
+the commit identity and disclosure, the reviewer, council, run mode and fallback seat, the initial roadmap agreement, the permission check's answers and the allowlist confirmation) degrades
 to a plain-text question and WAITS for the answer. It is fail-closed:
 it never picks a default for the owner, never runs `init-state` before the owner has answered,
 and never passes `--confirm-overwrite`, or `--confirm` for an allowlist, or records owner agreement/authority on the owner's behalf.
@@ -113,5 +129,7 @@ Applicable existing explicit responses are reused without another question; comp
 - [ ] A rules or settings file is written only after the owner's explicit yes on the exact preview, keeps every other key, and never writes a rule that allows a GitHub comment, review or merge, or a `git push`; the one push rule names the FVS push command, which pushes one branch under the namespace to the recorded destination and is a cooperative guard with hardening, not a security boundary (the owner is shown what it checks, hardens and trusts), and the destination is recorded after a separate yes. A write stops while a `git push` allow rule is in a project settings file, and a confirmation is bound to the project root, the real file path and the file's content.
 - [ ] A Codex write never replaces or merges an existing rules file, and its recheck waits for a new session.
 - [ ] The API coverage probe question is asked at most once, also on a resumed project with an agreement and no `state.probe`, and its answer recorded with `record-probe`; a `deferred` answer is settled once after the extraction, and `--allow-unverified` is recorded only on the owner's explicit approval; a missing or incompatible probe, or a skip, blocks no stage, and nothing is installed without an explicit yes.
+- [ ] The commit identity and AI disclosure are asked at most once, written as the one key `git_identity` and set with `git config --local` only after the owner confirms the exact preview; an anonymous container identity is never accepted.
+- [ ] The spec reviewer, council skill, run mode and fallback seat are asked at most once as numbered options, default first, and saved for the owner; a custom review skill is saved as complete non-interactive `full` and `delta` commands.
 - [ ] The report carries the State, Next action, Permissions and Pending decision lines.
 </success_criteria>

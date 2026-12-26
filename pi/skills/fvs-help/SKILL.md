@@ -32,10 +32,10 @@ Commands are grouped into six bundles. Each bundle has a router command (e.g. `/
 ## Quick Start
 
 **From a Rust crate — auto track (SWVF):**
-1. `/skill:fvs-auto-init` - Run compatibility profile, record scope and owner agreement, configure permissions or local branch handoff
-2. `/skill:fvs-auto-extract <crate path>` - Extract Rust → Lean 4 in translation-patch mode and record externals boundaries
-3. `/skill:fvs-auto-top-specs` - Author and freshly review top-level specs per Rust file, check `--spec-only`, and open draft Specs PR
-4. `/skill:fvs-auto-execute` - After owner merges Specs PR, prove in parallel worktrees, run clean-copy build check, and open draft Proofs PR
+1. `/skill:fvs-auto-init` - Run compatibility profile, record scope and agreement, choose commit identity/disclosure, optional `probe-aeneas` coverage, reviewer/council/fallback options, and run mode (gated, 2-part snapshot, or 3-stacked-PR)
+2. `/skill:fvs-auto-extract <crate path>` - Extract Rust → Lean 4 in translation-patch mode with adversarial patch audit (optional delegated council) and record externals boundaries
+3. `/skill:fvs-auto-top-specs` - Author `@[step]` top-level specs per Rust file, run bounded review-fix loop (built-in or custom review skill, optional council), check `--spec-only`, and open draft Specs PR
+4. `/skill:fvs-auto-execute` - Prove in parallel worktrees (after spec merge, or preliminary stacked proofs followed by merge-based restacking after spec merge), run clean-copy build check, and open draft Proofs PR (plus optional post-snapshot falsification swarm)
 
 **From a Rust crate — functional-correctness track:**
 1. `/skill:fvs-aeneas-extract <path>` - Extract Rust → Lean 4 via the bounded Aeneas repair loop
@@ -126,29 +126,44 @@ and changes through the shipped FVS helpers.
 
 **`/skill:fvs-auto-init`**
 Run the compatibility profile and reuse or record the initial roadmap agreement, source revision,
-configuration, bounded scope and worker limit. V2 supports an optional total budget; legacy per-node
-hours are recorded but not enforced, as there is no arbitrary per-node proof timeout. Reuse current
-owner choices without repeated interviewing; material changes need confirmation. Fresh setup
-requires the declared Aeneas/Charon locally even for a prepared extraction; see `auto-setup.md`. No
-probe is needed for setup or extraction, and a missing probe never stops it.
+configuration, bounded scope, worker limit, commit identity and optional AI disclosure, optional
+`probe-aeneas` API coverage choice (`enabled`, `deferred`, or `skipped`), spec reviewer choice
+(FVS built-in or a custom installed review skill), optional council skill, optional fallback
+reviewer seat, and run mode (standard gated, 2-part snapshot, or 3-stacked-PR). V2 supports an
+optional total budget; legacy per-node hours are recorded but not enforced, as there is no
+arbitrary per-node proof timeout. Reuse current owner choices without repeated interviewing;
+material changes need confirmation. Fresh setup requires the declared Aeneas/Charon locally even
+for a prepared extraction; see `auto-setup.md`. No probe is needed for setup or extraction, and a
+missing probe never stops it.
 
 **`/skill:fvs-auto-extract <crate path>`**
-Extract the recorded revision through `/skill:fvs-aeneas-extract` in translation-patch mode, record the
-result (derived by the script from the build exit status and the patch engine's checks, so a failed
-extraction is never recorded as success), the externals record and regeneration instructions.
-Extraction success is not a proof.
+Extract the recorded revision through `/skill:fvs-aeneas-extract` in translation-patch mode (with an
+adversarial patch-audit loop and optional owner-delegated council ratification for semantic
+Category B patches), record the result (derived by the script from the build exit status and the
+patch engine's checks, so a failed extraction is never recorded as success), the externals record,
+optional extraction PR (`record-pr --kind extract`), and regeneration instructions. Extraction
+success is not a proof.
 
 **`/skill:fvs-auto-top-specs`**
-List every public API item in the agreed scope. Per Rust file, an author writes the statements and a
-fresh adversarial reviewer checks them (at most three rounds). They go in `formal/specs/Specs/Defs`
-(definitions) and `formal/specs/Specs`, one file per Rust file, each restated with `recall` and a guarded
-`#print axioms` list; hand-written axioms go in `formal/trusted`. Opens the spec pull request as a
-draft on the project's own repository and stops: the owner reviews, prunes, marks it ready and merges.
+List every public API item in the agreed scope. Per Rust file, an author writes `@[step]`
+statements with non-vacuity and client-consequence checks, and a fresh blind reviewer (FVS
+built-in or the owner's selected review skill) checks them in a bounded review-fix loop (with
+merge-rule scoping, defect-class sweeps, optional council escalation, and safety-filter fallback).
+Statements go in `formal/specs/Specs/Defs` (definitions) and `formal/specs/Specs`, one file per
+Rust file, each restated with `recall` and a guarded `#print axioms` list; hand-written axioms go
+in `formal/trusted`. Unresolved items at the round cap keep their statement with `sorry` and an
+`open: F-<n>` docstring marker rather than weakening. Opens the spec pull request as a draft (with
+optional `probe-aeneas` coverage table) and stops in gated/snapshot mode, or continues to
+preliminary stacked proofs in 3-stacked-PR mode.
 
 **`/skill:fvs-auto-execute`**
-After the owner merges the spec pull request, workers prove one file per Rust item (complete first,
-improve later). FVS's build check in a fresh clean copy decides what is accepted. Opens the proof pull
-request as a draft; spec refactors found later arrive as new draft pull requests.
+In gated or 2-part snapshot mode, after the owner merges the spec pull request, workers prove one
+file per Rust item (complete first, improve later). In 3-stacked-PR mode, workers start preliminary
+proofs from the reviewed spec PR head and later merge-restack onto the real spec merge commit
+(using merge commits, not squash merges) for final verification. FVS's build check in a fresh clean
+copy decides what is accepted; preliminary receipts never count as final acceptance. Opens the
+proof pull request as a draft; spec refactors or an optional post-snapshot falsification swarm
+arrive as follow-up draft pull requests.
 
 Agents may open draft pull requests and edit a pull request body. They never post comments or reviews
 on GitHub, never mark a pull request ready and never merge: only the owner comments, marks ready and

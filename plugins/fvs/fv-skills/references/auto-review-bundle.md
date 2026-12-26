@@ -105,6 +105,27 @@ not in it, so the reviewers confirm that each external function a statement reac
 before the pull request opens. The list records no ruling. After the owner rules, the orchestrator
 records the decision with `record-externals`.
 
+### Open findings and parked questions
+
+The person or agent who writes the body of the spec pull request adds this list, outside the pasted ruling list. Its rows come from the
+review reports of "The spec review-fix loop" (`auto-top-specs.md`):
+
+| Id | Kind | File and theorem | What is open | Who decides |
+|---|---|---|---|---|
+| `F-3` | open finding (`MAJOR`) | `Specs/Foo.lean`, `foo_spec` | The error case is not stated | next round, or the owner |
+| `Q-1` | parked question | `Specs/Bar.lean`, `bar_spec` | Is a panic on empty input intended? | owner |
+
+An open finding has the marker `open: F-<n>` in the docstring of its theorem, so the list and the file agree. Below the table,
+give the head commit that the last review covered, the rounds held, each sweep with its number of hits, any switch to the
+fallback reviewer, and the follow-up list (`MINOR` findings and older defects). Write "none" for an empty part.
+
+### A preliminary build check
+
+When a proof commit was checked against the head of a spec pull request that is not merged yet, `trust` and `read-state` say
+`preliminary (checked against unmerged spec PR head <SHA>; re-verify after spec merge)`. It is not an acceptance and never
+makes a run `done`. Keep the line in the body. After the merge, run the build check again on the recorded merge commit
+(`auto-execute.md`, "Restack after the spec merge") and generate the section again.
+
 ## API coverage
 
 Both pull request bodies can carry an **API Coverage** table. It is optional and is not part of the trust

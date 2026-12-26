@@ -46,8 +46,8 @@ function usage() {
     '       node fvs-auto.mjs record-override --key KEY --value TEXT --reason TEXT [--project-root DIR]',
     '       node fvs-auto.mjs list-items [--translation PATH | --crate NAME] [--scope FILE|DIR|RUST_PATH[,...]] [--project-root DIR]',
     '       node fvs-auto.mjs allowed-axioms [--commit SHA] [--project-root DIR]',
-    '       node fvs-auto.mjs record-pr --kind spec|proof --branch B --head SHA [--url URL] [--project-root DIR]',
-    '       node fvs-auto.mjs record-pr --kind spec|proof --merged --merge-commit SHA [--project-root DIR]',
+    '       node fvs-auto.mjs record-pr --kind extract|spec|proof --branch B --head SHA [--url URL] [--project-root DIR]',
+    '       node fvs-auto.mjs record-pr --kind extract|spec|proof --merged --merge-commit SHA [--project-root DIR]',
     '',
     'profile reports what this host and project can do for the FVS auto track,',
     'one verdict per item: supported-and-tested, available-but-unverified,',
@@ -2078,15 +2078,16 @@ function specsFileErrors(value) {
     || !(value.prs === undefined || Array.isArray(value.prs))) {
     return ['schema must be fvs/auto-specs version 1 with a specs list and an optional prs list'];
   }
-  const prErrors = (value.prs ?? []).flatMap((pr, index) => {
+  const prErrors = (pr, name, kinds) => {
     const text = (field) => typeof pr[field] === 'string' && pr[field].length > 0;
     const changes = pr?.ownerChanges === undefined || (Array.isArray(pr.ownerChanges)
       && pr.ownerChanges.every((entry) => plainObject(entry) && typeof entry.specFile === 'string' && Object.hasOwn(OWNER_CHANGES, entry.change)));
-    const ok = plainObject(pr) && PR_KINDS.includes(pr.kind) && changes
+    const ok = plainObject(pr) && kinds.includes(pr.kind) && changes
       && (pr.merged === true ? text('mergeCommit') : text('branch') && text('head') && (pr.url === undefined || pr.url === null || text('url')));
-    return ok ? [] : [`prs[${index}] must be a ${PR_KINDS.join(' or ')} PR with a branch and head (a url is optional), or a merge with its merge commit (and owner changes ${Object.keys(OWNER_CHANGES).join(' or ')})`];
-  });
-  return [...prErrors, ...value.specs.flatMap((row, index) => {
+    return ok ? [] : [`${name} must be a ${kinds.join(' or ')} PR with a branch and head (a url is optional), or a merge with its merge commit (and owner changes ${Object.keys(OWNER_CHANGES).join(' or ')})`];
+  };
+  return [...(value.prs ?? []).flatMap((pr, index) => prErrors(pr, `prs[${index}]`, PR_KINDS)),
+    ...(value.extractPr === undefined ? [] : prErrors(value.extractPr, 'extractPr', ['extract'])), ...value.specs.flatMap((row, index) => {
     const ids = (list) => Array.isArray(list) && list.every((id) => typeof id === 'string' && id.length > 0);
     const ok = plainObject(row) && typeof row.specFile === 'string' && typeof row.review === 'string'
       && ids(row.items) && (row.items.length > 0 || isDefsFile(row.specFile)) && ids(row.outOfScope) && Number.isInteger(row.round) && row.round >= 1
@@ -2095,6 +2096,8 @@ function specsFileErrors(value) {
     return ok ? [] : [`specs[${index}] must name a spec file, items (none only for a Specs/Defs file), a round, a verdict (${Object.keys(SPEC_VERDICTS).join(', ')}) and both hashes`];
   })];
 }
+// The kinds of the `prs` list. An optional standalone extraction PR is one record beside it, `extractPr`, which decides no
+// phase; an engine that does not know the field still reads the file.
 const PR_KINDS = ['spec', 'proof'];
 // What the owner did to a reviewed spec file before merging the spec PR.
 const OWNER_CHANGES = { pruned: 'pruned by owner', 'owner-changed': 'changed by owner in review', superseded: 'superseded by another spec file' };
@@ -2103,7 +2106,11 @@ const isGone = (change) => change === 'pruned' || change === 'superseded';
 // A file of shared definitions: it may be reviewed with no items, because it states nothing about the Rust items.
 const isDefsFile = (file) => /(^|\/)Specs\/Defs\//.test(file);
 const currentSpecRows = (specs) => [...new Map((specs?.specs ?? []).map((row) => [row.specFile, row])).values()];
-const lastPr = (specs, kind) => (specs?.prs ?? []).filter((pr) => pr.kind === kind).at(-1);
+const lastPr = (specs, kind) => (kind === 'extract' ? specs?.extractPr : (specs?.prs ?? []).filter((pr) => pr.kind === kind).at(-1));
+const withPr = (specs, pr) => {
+  const base = specs ?? { schema: 'fvs/auto-specs', schemaVersion: 1, specs: [] };
+  return pr.kind === 'extract' ? { ...base, extractPr: pr } : { ...base, prs: [...(base.prs ?? []), pr] };
+};
 // How a recorded PR is named in text: its URL, or its branch while no URL is recorded (a PR the owner's tooling opens later).
 const prName = (pr) => (isText(pr.url) ? pr.url : isText(pr.branch) ? `branch ${pr.branch}` : 'the merged PR');
 // One record has one digest: the digest of its canonical JSON (keys in order), the same one the build
@@ -2157,6 +2164,12 @@ function staleReason(root, receipt) {
   const merged = recordedSpecMerge(specs);
   if (merged === null) return 'no spec merge is recorded, so a receipt cannot count as an acceptance of statements held to the merged spec';
   if (receipt.specBase !== merged) return `it was made ${typeof receipt.specBase === 'string' ? `against the spec base ${receipt.specBase}` : 'without a spec base'}, not against the recorded spec merge ${merged}`;
+  // The commit it was checked against may have been recorded as the merge only later. A value that is not a boolean is no better.
+  if (receipt.preliminary !== undefined && receipt.preliminary !== false) return `it is a preliminary receipt, made before the spec merge ${merged} was recorded or with --preliminary, and only a new build check can accept the commit`;
+  return evidenceStale(root, receipt);
+}
+// The part of that judgement that does not depend on which commit the statements were held to.
+function evidenceStale(root, receipt) {
   if (!hasLeanComparison(receipt.integrity?.semantic)) return 'it carries no Lean-level comparison of the statements with the merged spec (integrity.semantic)';
   const bound = receipt.externals;
   if (!bound || !Array.isArray(bound.records)) return 'it does not list the externals records it relied on (an older build check wrote it)';
@@ -2177,16 +2190,33 @@ function staleReason(root, receipt) {
   }
   return null;
 }
+// The label of a passing receipt that was made against the head of the spec PR while that PR is still open (a stacked
+// proof PR), or null. It names what was checked; the receipt stays not accepted until it is made against the merge.
+function preliminaryLabel(root, receipt) {
+  let specPr;
+  try { specPr = lastPr(loadSpecs(root), 'spec'); } catch { return null; }
+  if (receipt.schema !== BUILD_CHECK_RECEIPT_SCHEMA || !specPr || specPr.merged || specPr.head !== receipt.specBase || evidenceStale(root, receipt) !== null) return null;
+  return `preliminary (checked against unmerged spec PR head ${specPr.head}; re-verify after spec merge)`;
+}
 // The build check's receipt for a full commit SHA, or null when it is missing,
 // unreadable or for another commit. Only the receipt decides acceptance. An accepting receipt whose
-// externals records no longer hold comes back not accepting, with the reason in `stale`.
+// externals records no longer hold comes back not accepting, with the reason in `stale`, and with the label
+// above in `preliminary` when it fits. Both texts are worked out here: what the file holds under those names is dropped.
+// A rejected receipt must never display a stored label that claims acceptance.
+const safeRejectedLabel = (label) => (typeof label === 'string' && label.trim() !== '' && !/^(?:accepted\b|build check(?:\s+result)?\s*:\s*accepted\b)/i.test(label.trim())
+  ? label : 'not accepted (build check failed)');
+
 export function buildCheckReceipt(root, head) {
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head ?? '')) return null;
   try {
-    const receipt = JSON.parse(fs.readFileSync(path.join(root, '.formalising', 'auto-fv', 'build-check', `${head}.json`), 'utf8'));
-    if (!(receipt?.kind === 'fvs-build-check' && receipt.commit === head && typeof receipt.accepted === 'boolean' && typeof receipt.label === 'string')) return null;
-    const stale = receipt.accepted ? staleReason(root, receipt) : null;
-    return stale === null ? receipt : { ...receipt, accepted: false, stale };
+    const stored = JSON.parse(fs.readFileSync(path.join(root, '.formalising', 'auto-fv', 'build-check', `${head}.json`), 'utf8'));
+    const { preliminary: _preliminary, stale: _stale, ...receipt } = stored;
+    if (!(receipt.kind === 'fvs-build-check' && receipt.commit === head && typeof receipt.accepted === 'boolean' && typeof receipt.label === 'string')) return null;
+    if (!receipt.accepted) return { ...receipt, label: safeRejectedLabel(receipt.label) };
+    const stale = staleReason(root, stored);
+    if (stale === null) return receipt;
+    const preliminary = preliminaryLabel(root, stored);
+    return { ...receipt, accepted: false, stale, ...(preliminary ? { preliminary } : {}) };
   } catch {
     return null;
   }
@@ -2379,7 +2409,7 @@ const PUSH_STEP = 'push with the FVS push command (`node <FVS scripts folder>/fv
 // orchestrator starts workers and runs the engine steps itself, so no
 // execution grant, stage profile or permission install is asked for. A missing
 // or outdated agreement and a reduced or unverified stage are warnings only.
-function progress(root, state, specs = null) {
+function progress(root, state, specs = null, runMode = null) {
   const blocking = state.profile.items.filter((entry) => stops(entry, state));
   if (blocking.length > 0) {
     return { phase: 'setup', warnings: [], nextAction: `Setup is blocked: ${blocking.map((entry) => `${entry.id} is ${entry.verdict}`).join(', ')}. ${blocking.map((entry) => entry.nextStep).join(' ')} Then rerun /fvs:auto-init.` };
@@ -2409,6 +2439,14 @@ function progress(root, state, specs = null) {
     warnings.push('the recorded agreement covers earlier choices: a successor agreement is advised; the spec phase does not wait for it');
   }
   const specPr = lastPr(specs, 'spec');
+  // A proof PR stacked on a spec PR that is still open: its receipt is named for what it is and never moves the phase.
+  const stackedPr = lastPr(specs, 'proof');
+  const stacked = stackedPr && !stackedPr.merged;
+  if (stacked && specPr && !specPr.merged) {
+    const preliminary = buildCheckReceipt(root, stackedPr.head)?.preliminary;
+    if (preliminary) warnings.push(`the build check of the draft proof PR ${prName(stackedPr)} at ${stackedPr.head} is ${preliminary}`);
+    else if (!specMerge) warnings.push(`the draft proof PR ${prName(stackedPr)} at ${stackedPr.head} has no passing preliminary build check against the unmerged spec PR head ${specPr.head}`);
+  }
   if (specMerge) {
     if (!specPr.merged) warnings.push(`the spec refactor PR ${prName(specPr)} is open: after the owner merges it, record the merge with record-pr --kind spec --merged --merge-commit SHA`);
     const suffix = warnings.map((warning) => ` Warning: ${warning}.`).join('');
@@ -2418,7 +2456,9 @@ function progress(root, state, specs = null) {
     const proofMerge = proofs.at(-1)?.merged ? proofs.at(-1) : null;
     if (!proofPr) {
       return { phase: 'proofs', warnings,
-        nextAction: `The spec PR merge is recorded at ${specMerge.mergeCommit}. Run /fvs:auto-execute from the orchestrator session for the proof phase: workers prove the merged statements, and the orchestrator opens one draft proof PR on the project's own repository and records it with record-pr --kind proof. No execution grant, stage profile or permission install is needed.` + stitchedWork(state.extraction.run) + suffix };
+        nextAction: `The spec PR merge is recorded at ${specMerge.mergeCommit}. Run /fvs:auto-execute from the orchestrator session for the proof phase: workers prove the merged statements, and the orchestrator opens one draft proof PR on the project's own repository and records it with record-pr --kind proof. No execution grant, stage profile or permission install is needed.`
+          + (stacked ? ` The draft proof PR ${prName(stackedPr)} was recorded before this merge: do not open a second one. Merge ${specMerge.mergeCommit} into its branch, repair only the broken proofs, run the build check with --spec-base ${specMerge.mergeCommit} on the new head, and record that head with record-pr --kind proof.` : '')
+          + stitchedWork(state.extraction.run) + suffix };
     }
     const receipt = buildCheckReceipt(root, proofPr.head);
     // An accepting receipt counts only when the statements were held to the recorded spec merge: a
@@ -2468,16 +2508,31 @@ function progress(root, state, specs = null) {
           ? `The build check failed for the draft proof PR ${prName(proofPr)} at ${proofPr.head}: ${receipt.label}. Fix the proofs, ${PUSH_STEP}, record the new head with record-pr --kind proof, and rerun the build check on it.`
           : `The draft proof PR ${prName(proofPr)} is recorded at ${proofPr.head}. ${checkSteps}; read-state reports done when it accepts.`) + suffix };
   }
+  // In the stacked mode the run goes on to preliminary proofs. The phase stays `specs` until the real merge is recorded.
+  if (runMode === 'stacked' && specPr) {
+    const proofHead = stacked ? stackedPr.head : 'PROOF_HEAD';
+    const several = crateContextOf(state) !== null;
+    const check = (several ? `write the allowed axioms with node fvs-auto.mjs allowed-axioms --project-root ${root} --commit ${proofHead}, and then ` : '')
+      + `run node fvs-build-check.mjs --project-root ${root} --commit ${proofHead} --spec-base ${specPr.head}` + (several ? ` --allow-axioms ${allowedAxiomsPath(root)}` : '');
+    const checked = stacked && buildCheckReceipt(root, stackedPr.head)?.preliminary;
+    return { phase: 'specs', warnings,
+      nextAction: `The draft spec PR ${prName(specPr)} is recorded and the run mode is stacked: `
+        + (checked ? `the draft proof PR ${prName(stackedPr)} passed its preliminary build check, so pause once for the owner, who reviews the stacked PRs and merges them from the bottom up with merge commits.`
+          : `do not wait for its merge. After the spec review-fix loop, go on with /fvs:auto-execute ("Snapshot and stacked modes"): ${stacked ? `finish the draft proof PR ${prName(stackedPr)}` : `prove on a branch cut from the spec PR head ${specPr.head}`}, ${check}, and record the head with record-pr --kind proof.`)
+        + ' Every result is preliminary until the spec PR is really merged: only then record the merge with record-pr --kind spec --merged --merge-commit SHA, restack the proof branch and run the final build check.'
+        + stitchedWork(state.extraction.run) + warnings.map((warning) => ` Warning: ${warning}.`).join('') };
+  }
   return { phase: 'specs', warnings,
     nextAction: (specPr
       ? `The draft spec PR ${prName(specPr)} is recorded: the owner reviews and merges it. After the merge, read the merge commit with gh pr view and record it with record-pr --kind spec --merged --merge-commit SHA. A spec refactor is another review round recorded with record-spec, then another record-pr.`
-      : 'Run /fvs:auto-top-specs from the orchestrator session for the spec phase: the orchestrator lists the public API items in scope, starts workers to write the statements and review them adversarially, and opens one draft spec PR on the project\'s own repository for the owner to merge. No execution grant, stage profile or permission install is needed.')
+      : 'Run /fvs:auto-top-specs from the orchestrator session for the spec phase: the orchestrator lists the public API items in scope, starts workers to write the statements and review them adversarially, and opens one draft spec PR on the project\'s own repository for the owner to merge. No execution grant, stage profile or permission install is needed.'
+        + (runMode === 'stacked' ? ' The run mode is stacked: record the spec PR and go on with preliminary proofs, without waiting for its merge.' : ''))
       + stitchedWork(state.extraction.run) + warnings.map((warning) => ` Warning: ${warning}.`).join('') };
 }
 
 // What `read-state --brief` keeps: where the run is and what to do next, a few
 // lines instead of the recorded probe profile and every readiness row.
-const BRIEF_FIELDS = ['code', 'message', 'phase', 'nextAction', 'warnings', 'pendingDecisions', 'externals', 'crates', 'overrides', 'overridesNote', 'fvs'];
+const BRIEF_FIELDS = ['code', 'message', 'phase', 'nextAction', 'warnings', 'pendingDecisions', 'externals', 'crates', 'extractPr', 'overrides', 'overridesNote', 'fvs'];
 
 // The installed FVS this script belongs to: the folder that holds scripts/ and fv-skills/, and the
 // version its VERSION file names. Workers search global paths and find older installs, so every brief
@@ -2516,7 +2571,7 @@ function readFullState({ projectRoot, requireAgreement }) {
   // Only a succeeded extraction with several crates, a declared non-target or a crate decision has a crate view.
   const context = crateContextOf(state);
   const specs = loadSpecs(root);
-  const next = progress(root, state, specs);
+  const next = progress(root, state, specs, overrides['run-mode']?.value);
   return {
     code: 'ok',
     message: `auto-track state in ${statePath(root)}`,
@@ -2524,6 +2579,7 @@ function readFullState({ projectRoot, requireAgreement }) {
     roadmapPresent: state.roadmap?.path ? fs.existsSync(path.join(root, state.roadmap.path)) : false,
     externals,
     ...(context ? { crates: crateReport(context, proofAcceptance(root, state, specs, context)) } : {}),
+    ...(specs?.extractPr ? { extractPr: specs.extractPr } : {}),
     ...(Object.keys(overrides).length > 0 ? { overrides, overridesNote: OVERRIDES_NOTE } : {}),
     pendingDecisions: [...(requireAgreement || state.roadmap ? [] : ['roadmap']), ...(context ? crateDecisions(context) : [])],
     readiness: readiness(state.profile),
@@ -3553,16 +3609,29 @@ function unrecordedRecallFiles(root, commit, recorded) {
     ...(links.length === 0 ? {} : { problem: `${links.sort().join(', ')} ${links.length === 1 ? 'is a tracked symbolic link' : 'are tracked symbolic links'} to a Lean file, and no statement is read through a link: replace ${links.length === 1 ? 'it' : 'each'} with the file itself` }) };
 }
 
+function isHttpsUrl(text) {
+  try { return /^https:\/\/[^\s/]\S*$/.test(text) && Boolean(new URL(text)); } catch { return false; }
+}
+
 // Records a draft PR the orchestrator opened. Only a mismatch the engine can
 // see is reported, as a warning: it never calls GitHub and never refuses a PR.
 export function recordPr({ projectRoot, kind, url, branch, head, merged = false, mergeCommit }) {
   const root = projectDirectory(projectRoot);
-  if (!PR_KINDS.includes(kind)) refuse('usage', `--kind must be ${PR_KINDS.join(' or ')}`);
+  if (kind !== 'extract' && !PR_KINDS.includes(kind)) refuse('usage', `--kind must be extract, ${PR_KINDS.join(' or ')}`);
   if (merged) return recordMerge(root, kind, mergeCommit);
   for (const [flag, value] of [['--branch', branch], ['--head', head]]) if (!value) refuse('usage', `${flag} is required`);
   if (url !== undefined && !isText(url)) refuse('usage', '--url must be a URL');
   const warnings = [];
   const commit = resolveRevision(root, head);
+  if (kind === 'extract') {
+    const named = spawnSync('git', ['check-ref-format', '--branch', branch], { encoding: 'utf8' });
+    if (/[\s\p{White_Space}\p{Cc}]/u.test(branch) || named.status !== 0 || named.stdout !== `${branch}\n`) refuse('usage', `--branch ${JSON.stringify(branch)} is not a valid branch name`);
+    // A head that is not local yet is fine, but then only a full hash matching this repository's object format names it.
+    const fmt = spawnSync('git', ['-C', root, 'rev-parse', '--show-object-format'], { encoding: 'utf8' });
+    const hexLen = fmt.status === 0 && fmt.stdout.trim() === 'sha256' ? 64 : 40;
+    if (commit === null && !new RegExp(`^[0-9a-f]{${hexLen}}$`).test(head)) refuse('usage', `--head ${JSON.stringify(head)} is neither a local commit nor a full ${hexLen}-hex commit hash`);
+    if (url !== undefined && !isHttpsUrl(url)) refuse('usage', `--url ${JSON.stringify(url)} is not an https:// URL`);
+  }
   if (kind === 'spec') {
     // Readiness is judged at the PR head when it is local: the checkout need not hold the spec files.
     const status = specStatus({ projectRoot: root, ...(commit === null ? {} : { commit }) });
@@ -3588,10 +3657,10 @@ export function recordPr({ projectRoot, kind, url, branch, head, merged = false,
   const open = lastPr(base, kind);
   if (url !== undefined && open && !open.merged && !isText(open.url) && open.branch === branch && open.head === pr.head) {
     const completed = { ...open, url };
-    commitState(root, base, { ...base, prs: base.prs.map((entry) => (entry === open ? completed : entry)) }, specsPath(root));
+    commitState(root, base, kind === 'extract' ? withPr(base, completed) : { ...base, prs: base.prs.map((entry) => (entry === open ? completed : entry)) }, specsPath(root));
     return { code: 'recorded', message: `draft ${kind} PR URL recorded for branch ${branch}: ${url}`, pr: completed, warnings };
   }
-  commitState(root, base, { ...(base ?? { schema: 'fvs/auto-specs', schemaVersion: 1, specs: [] }), prs: [...(base?.prs ?? []), pr] }, specsPath(root));
+  commitState(root, base, withPr(base, pr), specsPath(root));
   return { code: 'recorded', message: `draft ${kind} PR recorded: ${prName(pr)}${url === undefined ? ' (no URL is recorded yet: record the same branch and head again with --url once there is one)' : ''}`, pr, warnings };
 }
 
@@ -3620,7 +3689,7 @@ function recordMerge(root, kind, mergeCommit) {
     if (currentSpecRows(base).length === 0) warnings.push('no reviewed spec file is recorded, so the merged statements were not compared with reviewed bytes');
     warnings.push(...pr.ownerChanges.map((entry) => `${entry.specFile}: ${OWNER_CHANGES[entry.change]}`));
   }
-  commitState(root, base, { ...(base ?? { schema: 'fvs/auto-specs', schemaVersion: 1, specs: [] }), prs: [...(base?.prs ?? []), pr] }, specsPath(root));
+  commitState(root, base, withPr(base, pr), specsPath(root));
   const ownerChanges = pr.ownerChanges?.map((entry) => ({ ...entry, label: OWNER_CHANGES[entry.change] }));
   return { code: 'recorded', message: `${kind} PR merge recorded at ${commit}`, pr: { ...pr, ...(ownerChanges ? { ownerChanges } : {}) }, warnings };
 }

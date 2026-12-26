@@ -23,7 +23,8 @@ No majority vote overrides these rules:
    (`fvs-build-check.mjs`).
 2. **Owner scope and trust boundaries stay closed.** Only the owner decides:
    - editing upstream Rust source outside recorded translation patches;
-   - ratifying a Category B semantic patch;
+   - ratifying a Category B semantic patch, unless the agreement holds the owner's
+     `Council delegation:` entry for it (`/fvs:auto-init` asks);
    - accepting, weakening, or retiring any `externals.json` record or `Trusted/` axiom;
    - weakening a theorem statement or shrinking scope;
    - changing the agreement or target crates;
