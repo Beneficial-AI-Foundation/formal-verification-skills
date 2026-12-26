@@ -6,26 +6,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [3.1.0-rc1] - 2026-12-26
+
+This is the first release candidate for FVS 3.1.0, preparing the selected-target SWVF workflow for
+its next end-to-end run. Identify it by the tag `v3.1.0-rc1` and its full commit SHA. This entry is
+a pre-release preview: it does not update the separate BAIF plugin catalog, does not claim Linux
+`x86_64` `probe-aeneas` runtime qualification, and leaves the new stacked run modes for field
+testing.
+
 ### Added
 
-- `/fvs:auto-init` asks once, as numbered options, for the spec reviewer (built-in or an installed review
-  skill), an optional council skill, the run mode and an optional fallback reviewer, and saves the answers.
-- Two opt-in run modes for the auto track: a 2-part snapshot (extraction and specs, then a pause) and 3
-  stacked pull requests with one gate at the end. The gated mode stays the default. `auto-execute.md`
-  describes the merge-based restack after the spec merge and an optional adversarial pass over the specs.
-- `record-pr --kind extract` records an optional extraction pull request. `read-state` and
-  `fvs-auto-bundle.mjs trust` label a build check against an unmerged spec head as preliminary; it is never
-  an acceptance. The receipt keeps `preliminary: true`, so recording that same commit as the spec merge later does not
-  accept it either: a new build check has to run. `fvs-build-check.mjs --preliminary` asks for such a receipt.
-- In the stacked mode `read-state` sends the run on to preliminary proofs, and the phase stays `specs` until the real merge.
-- A bounded review-fix loop for the whole spec pull request, and an audit of translation patches that can use a council
-  the owner delegated Category B patches to.
-- A host orchestrator playbook and four more `/goal` templates in `docs/examples/`.
+- **Specification style, non-vacuity and Aeneas proof patterns** (`#144`).
+  - `/fvs:auto-init` records the project's specification style guide, defaulting to SPQR-style
+    `@[step]` `<function>_spec` Hoare triples and honoring a repository `STYLE_GUIDE.md` or
+    `--style-guide` override. The functional-correctness track (`fv-skills/templates/spec-file.lean`,
+    `fv-skills/references/lean-spec-conventions.md`, `/fvs:lean-specify`) aligns on the same
+    `fun args ⦃ (result : T) => ... ⦄` form.
+  - Both authoring and review contracts add four non-triviality and non-vacuity rules, including
+    universal partial-contract witnesses that reject always-panicking functions, constructive client
+    consequences, and separate opaque-passthrough reporting in `auto-review-bundle`.
+  - Proof workflows discover pinned Aeneas skills in `.lake/packages/aeneas/.claude/skills/` and
+    `documentation/skills/` before falling back to `fv-skills/upstream/aeneas/`, with FVS policy
+    taking precedence. Added acyclic bottom-up callee-spec import rules, `StepAdapters` /
+    `spec_with_eq` guidance, `step*` tactic guidance, softened `omega` rules, and symlink/basename
+    handling in `/fvs:sync-aeneas-verif`.
+- **Optional Rust API coverage with `probe-aeneas`** (`#145`).
+  - `/fvs:auto-init`, `/fvs:auto-extract`, `/fvs:auto-top-specs`, and `/fvs:auto-execute` support
+    optional Rust API coverage tracking through `scripts/fvs-probe-inventory.mjs` and
+    `scripts/fvs-probe-linux.mjs`.
+  - Coverage runs use private staging, atomic publication, SHA-256 run receipts tied to both inputs
+    and outputs, full-log failure detection, and proof credit restricted to verified primary spec
+    theorems.
+- **Git identity, disclosure and interactive 3.1-RC workflow** (`#146`).
+  - `/fvs:configure`, `/fvs:auto-init`, `/fvs:aeneas-extract`, and `/fvs:checkpoint` record explicit
+    git author/committer identity and AI disclosure settings so automated commits follow repository
+    policy without modifying global git config.
+  - `/fvs:auto-init` asks once, as numbered options, for the spec reviewer (built-in or an installed
+    review skill), an optional council skill, the run mode and an optional fallback reviewer, and
+    saves the answers.
+  - Two opt-in run modes for the auto track: a 2-part snapshot (extraction and specs, then a pause)
+    and 3 stacked pull requests with one gate at the end. The gated mode stays the default.
+    `auto-execute.md` describes the merge-based restack after the spec merge and an optional
+    adversarial pass over the specs.
+  - `record-pr --kind extract` records an optional extraction pull request. `read-state` and
+    `fvs-auto-bundle.mjs trust` label a build check against an unmerged spec head as preliminary; it
+    is never an acceptance. The receipt keeps `preliminary: true`, so recording that same commit as
+    the spec merge later does not accept it either: a new build check has to run.
+    `fvs-build-check.mjs --preliminary` asks for such a receipt.
+  - In the stacked mode `read-state` sends the run on to preliminary proofs, and the phase stays
+    `specs` until the real merge.
+  - A bounded review-fix loop for the whole spec pull request, and an audit of translation patches
+    that can use a council the owner delegated Category B patches to.
+  - A host orchestrator playbook and four more `/goal` templates in `docs/examples/`, plus updated
+    guidance in `/fvs:ask-baif`, `/fvs:auto`, and `/fvs:help`.
 
 ### Fixed
 
-- `read-state` and the trust section never print the text a receipt file holds under `preliminary` or `stale`.
-- `/fvs:checkpoint` in a linked worktree takes the disclosure trailer from the worker brief or the primary checkout.
+- `read-state` and the trust section never print the text a receipt file holds under `preliminary`
+  or `stale`.
+- `/fvs:checkpoint` in a linked worktree takes the disclosure trailer from the worker brief or the
+  primary checkout.
 - The build check ignores git replace refs and treats `coinductive` as a Lean declaration.
 
 ## [3.0.0] - 2026-11-30
